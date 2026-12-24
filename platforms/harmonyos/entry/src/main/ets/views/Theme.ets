@@ -1,0 +1,14 @@
+export const COLOR_BG: string = '#F7F4EF';
+export const COLOR_CARD: string = '#FFFFFF';
+export const COLOR_INK: string = '#25243B';
+export const COLOR_SUB: string = '#6E6B80';
+export const COLOR_BRAND: string = '#E9788C';
+export const COLOR_BRAND_LIGHT: string = '#FBE6EB';
+export const COLOR_GREEN: string = '#2F8A5B';
+export const COLOR_GREEN_BG: string = '#E5F5EC';
+export const COLOR_AMBER: string = '#B37418';
+export const COLOR_AMBER_BG: string = '#FCF2DC';
+export const COLOR_RED: string = '#D94B4B';
+export const COLOR_RED_BG: string = '#FCE8E8';
+export const COLOR_BORDER: string = '#ECE7E0';
+export const COLOR_INPUT_BG: string = '#F5F3F0';

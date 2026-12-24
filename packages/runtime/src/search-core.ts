@@ -115,6 +115,7 @@ export class SearchCore {
   private connectorSearch: SearchConnectorChannel[];
   private timeoutMs: number;
   private queryExpand: boolean;
+  private defaultLimit: number;
   readonly deliveryClass = 'official_core';
 
   constructor(opts: {
@@ -124,11 +125,13 @@ export class SearchCore {
     connectorManager?: any;
     timeoutMs?: number;
     queryExpand?: boolean;
+    defaultLimit?: number;
   } = {}) {
     this.dataCore = opts.dataCore;
     this.memory = opts.memory;
     this.timeoutMs = opts.timeoutMs ?? 2000;
     this.queryExpand = Boolean(opts.queryExpand);
+    this.defaultLimit = opts.defaultLimit ?? 20;
 
     const explicit = Array.isArray(opts.connectorSearch) ? opts.connectorSearch : [];
     const channels = [...explicit];
@@ -180,6 +183,23 @@ export class SearchCore {
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  /** Incremental runtime configuration; defaults match original values. */
+  configure(opts: { sourceTimeoutMs?: number; defaultLimit?: number; queryExpandDefault?: boolean } = {}): void {
+    if (typeof opts.sourceTimeoutMs === 'number' && Number.isFinite(opts.sourceTimeoutMs) && opts.sourceTimeoutMs > 0) {
+      this.timeoutMs = opts.sourceTimeoutMs;
+    }
+    if (typeof opts.defaultLimit === 'number' && Number.isFinite(opts.defaultLimit) && opts.defaultLimit > 0) {
+      this.defaultLimit = Math.floor(opts.defaultLimit);
+    }
+    if (typeof opts.queryExpandDefault === 'boolean') {
+      this.queryExpand = opts.queryExpandDefault;
+    }
+  }
+
+  getSettings(): { sourceTimeoutMs: number; defaultLimit: number; queryExpandDefault: boolean } {
+    return { sourceTimeoutMs: this.timeoutMs, defaultLimit: this.defaultLimit, queryExpandDefault: this.queryExpand };
   }
 
   async search(opts: {
@@ -323,7 +343,7 @@ export class SearchCore {
     }
     const results = Array.from(merged.values())
       .sort((a, b) => b._rrf - a._rrf)
-      .slice(0, opts.limit ?? 20)
+      .slice(0, opts.limit ?? this.defaultLimit)
       .map(({ _rrf, ...rest }) => {
         const normalizedScore = 1 - Math.exp(-_rrf * 61);
         return {

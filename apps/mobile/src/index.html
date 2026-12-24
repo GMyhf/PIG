@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <base href="/mobile/">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#211842">
+  <meta name="description" content="PIG 猪伙伴移动客户端 — 手机与平板优先的对话、语音、场景桥接、审批与官方插件生态。">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PIG">
+  <title>PIG 猪伙伴 · 移动智控</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="sidebar-brand">
+        <img src="./icons/icon-192.png" alt="PIG" class="brand-logo">
+        <div>
+          <div class="brand-word">PIG</div>
+          <div class="brand-sub">私有智能体生态</div>
+        </div>
+      </div>
+      <div class="sidebar-node">
+        <span class="status-dot" id="side-status-dot"></span>
+        <span class="node-name" id="side-node-name">PIG 节点</span>
+      </div>
+      <nav class="side-nav" id="side-nav"></nav>
+      <div class="sidebar-foot">
+        <button type="button" class="btn btn-ghost btn-block" id="btn-theme-side">切换深浅色</button>
+        <div class="privacy-mini">owned_nodes_only · 数据仅在自有节点流转</div>
+      </div>
+    </aside>
+
+    <div class="main-shell">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <img src="./icons/icon-192.png" alt="" class="topbar-logo">
+          <span class="brand-word-sm">PIG</span>
+        </div>
+        <div class="topbar-status" id="topbar-status" role="status">
+          <span class="status-dot" id="top-status-dot"></span>
+          <span class="node-name" id="top-node-name">连接中…</span>
+          <span class="offline-badge hidden" id="top-offline-badge">离线</span>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" class="icon-btn" id="btn-theme-top" title="切换深浅色" aria-label="切换深浅色">◐</button>
+        </div>
+      </header>
+
+      <div class="offline-banner hidden" id="offline-banner">
+        离线模式：当前显示本地缓存的场景 / 插件 / 会话数据，连接恢复后将自动刷新。
+      </div>
+
+      <main class="view-root" id="view-root" aria-live="polite"></main>
+    </div>
+
+    <nav class="bottom-nav" id="bottom-nav" aria-label="底部导航"></nav>
+  </div>
+
+  <!-- 配对引导遮罩 -->
+  <div class="modal-overlay hidden" id="pair-modal" role="dialog" aria-modal="true" aria-labelledby="pair-modal-title">
+    <div class="pair-card">
+      <div class="pair-head">
+        <img src="./icons/icon-192.png" alt="" class="pair-logo">
+        <div>
+          <h2 id="pair-modal-title">连接 PIG 电脑节点</h2>
+          <p class="muted" id="pair-modal-desc">在电脑端控制面板打开「移动配对」获取 6 位 SAS 配对码，手机输入即可安全连接。</p>
+        </div>
+      </div>
+      <form id="pair-form" class="stack-form">
+        <label class="field">
+          <span>节点地址</span>
+          <input type="url" id="pair-base-url" placeholder="http://192.168.1.10:端口" autocomplete="url" required>
+        </label>
+        <label class="field">
+          <span>配对会话 ID（选填，只输 6 位码即可）</span>
+          <input type="text" id="pair-pairing-id" placeholder="mp_…（选填）" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>6 位 SAS 配对码</span>
+          <input type="text" id="pair-sas-code" class="sas-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required>
+        </label>
+        <label class="field">
+          <span>设备名称</span>
+          <input type="text" id="pair-device-name" placeholder="华为手机" maxlength="60" required>
+        </label>
+        <div class="form-error hidden" id="pair-error"></div>
+        <div class="pair-actions">
+          <button type="submit" class="btn btn-primary" id="pair-submit">配对并连接</button>
+          <button type="button" class="btn btn-ghost" id="pair-dismiss">稍后 / 取消</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 通用底部抽屉 / 详情面板 -->
+  <div class="sheet-overlay hidden" id="sheet-overlay">
+    <div class="sheet-panel" role="dialog" aria-modal="true" id="sheet-panel"></div>
+  </div>
+
+  <div class="toast-root" id="toast-root" aria-live="polite"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

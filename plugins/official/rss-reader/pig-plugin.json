@@ -1,0 +1,50 @@
+{
+  "manifestVersion": 1,
+  "pluginId": "official.rss-reader",
+  "name": "RSS / Atom 订阅与主题摘要",
+  "version": "1.0.0",
+  "kind": "connector",
+  "deliveryClass": "official_plugin",
+  "description": "抓取并解析 RSS 2.0 与 Atom 订阅源，结合用户兴趣关键词进行新鲜度与相关度排序摘要。",
+  "defaultEnabled": true,
+  "permissions": ["network:external"],
+  "configSchema": [
+    { "key": "feeds", "label": "默认订阅源列表（逗号分隔）", "type": "string", "default": "", "help": "未传入 input.urls 时作为默认订阅地址" }
+  ],
+  "capabilities": [
+    {
+      "capabilityId": "rss.fetch_feed",
+      "script": "adapters/fetch-feed.mjs",
+      "riskClass": "read_only",
+      "description": "抓取并解析 RSS 2.0 或 Atom 订阅源条目",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "maxItems": { "type": "number" }
+        },
+        "required": ["url"]
+      }
+    },
+    {
+      "capabilityId": "rss.digest_topics",
+      "script": "adapters/digest-topics.mjs",
+      "riskClass": "read_only",
+      "description": "按兴趣关键词和新鲜度对多个 RSS 条目做主题筛选与排序",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "urls": { "type": "array" },
+          "feedText": { "type": "string" },
+          "interests": { "type": "array" },
+          "query": { "type": "string" },
+          "limit": { "type": "number" }
+        }
+      }
+    }
+  ]
+}

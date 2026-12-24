@@ -1,0 +1,10 @@
+{
+  "exitCode": 0,
+  "testFilesPassed": 72,
+  "testFilesTotal": 72,
+  "testsPassed": 437,
+  "testsTotal": 437,
+  "failed": 0,
+  "durationMs": 245100,
+  "logPath": "tmp/vitest-clean-final.log"
+}

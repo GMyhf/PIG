@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { PigException } from '@pig/contract';
 import { SqliteDb, HlcClock } from '@pig/storage';
 import { PolicyEngine } from '@pig/policy';
@@ -46,6 +46,12 @@ import { createPowerPcSampler } from './power-sampler.js';
 import { loadOrCreateVaultIdentity } from './setup-core.js';
 import { LanDiscovery } from './lan-discovery.js';
 import { signRequestHeaders } from './node-transport-auth.js';
+import { spawn } from 'node:child_process';
+import { PluginEcosystemManager } from './plugin-ecosystem.js';
+import { ScenarioBridgeEngine } from './scenario-bridge.js';
+import { CoreConfigService } from './core-config.js';
+import { CoreInspector } from './core-inspector.js';
+import { MobileAuthService } from './mobile-auth.js';
 import { RuntimeHttpServer } from './http-server.js';
 
 export interface NodeRuntimeOptions {
@@ -289,6 +295,23 @@ function toMemoryCandidate(m: any): Record<string, unknown> {
   };
 }
 
+function resolveBundledPluginsDir(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'plugins', 'official'),
+  ];
+  try {
+    let dir = path.dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 6; i++) {
+      candidates.push(path.join(dir, 'plugins', 'official'));
+      dir = path.dirname(dir);
+    }
+  } catch { /* ignore */ }
+  for (const c of candidates) {
+    try { if (fs.existsSync(c)) return c; } catch { /* ignore */ }
+  }
+  return candidates[0];
+}
+
 export class NodeRuntime {
   readonly dataDir: string;
   readonly nodeId: string;
@@ -337,6 +360,11 @@ export class NodeRuntime {
   readonly pet: PetOrchestrator;
   readonly camera: CameraManager;
   readonly discoveredLanPeers: Map<string, Record<string, unknown>> = new Map();
+  pluginEcosystem!: PluginEcosystemManager;
+  scenarioBridge!: ScenarioBridgeEngine;
+  coreConfig!: CoreConfigService;
+  coreInspector!: CoreInspector;
+  mobileAuth!: MobileAuthService;
   lanDiscovery?: LanDiscovery;
   private calcProbeTimer?: NodeJS.Timeout;
 
@@ -830,6 +858,7 @@ export class NodeRuntime {
       });
       this.unitHosts.push(this.asrUnitHost);
     }
+    this.initializeEcosystemServices();
   }
 
   private writeUnitWrappers(): void {
@@ -837,6 +866,92 @@ export class NodeRuntime {
     fs.writeFileSync(path.join(this.unitWrappersDir, 'code-exec-runner.mjs'), CODE_EXEC_RUNNER_MJS, 'utf8');
     fs.writeFileSync(path.join(this.unitWrappersDir, 'embedding-runner.mjs'), EMBEDDING_RUNNER_MJS, 'utf8');
     fs.writeFileSync(path.join(this.unitWrappersDir, 'echo-runner.mjs'), ECHO_RUNNER_MJS, 'utf8');
+  }
+
+  private initializeEcosystemServices(): void {
+    // ---- 生态、Core 可视化/配置与移动鉴权服务（Lead 集成） ----
+    this.mobileAuth = new MobileAuthService({ db: this.db, nodeId: this.nodeId, dataDir: this.dataDir });
+    this.coreConfig = new CoreConfigService({ dataDir: this.dataDir, runtime: this });
+    this.coreInspector = new CoreInspector({ runtime: this });
+    const transcribeBridge = async (wavOrObj: any): Promise<string> => {
+      let inp: any = {};
+      if (typeof wavOrObj === 'string') {
+        if (wavOrObj.startsWith('data:audio')) inp.audioBase64 = wavOrObj.replace(/^data:audio\/[^;]+;base64,/, '');
+        else if (!wavOrObj.includes('\\') && !wavOrObj.includes('/') && !fs.existsSync(wavOrObj) && wavOrObj.length > 64) inp.audioBase64 = wavOrObj;
+        else inp.wavPath = wavOrObj;
+      } else if (Buffer.isBuffer(wavOrObj)) inp.audioBase64 = wavOrObj.toString('base64');
+      else inp = wavOrObj || {};
+      return this.transcribeWav(inp);
+    };
+    this.pluginEcosystem = new PluginEcosystemManager({
+      dataDir: this.dataDir,
+      nodeId: this.nodeId,
+      vault: this.vault,
+      capabilities: this.capabilities,
+      gateway: this.gateway,
+      bundledDir: resolveBundledPluginsDir(),
+      runtimeServices: {
+        dataCore: this.data,
+        memory: this.memory,
+        provider: this.provider,
+        chat: this.chat,
+        gateway: this.gateway,
+        workflow: this.workflow,
+        routine: this.routine,
+        vault: this.vault,
+        policy: this.policy,
+        transcribeWav: transcribeBridge,
+        asrTranscribe: transcribeBridge,
+        ttsSynthesize: (text: string) => this.synthesizeTtsWav(text),
+      },
+    });
+    this.scenarioBridge = new ScenarioBridgeEngine({ runtime: this, pluginEcosystem: this.pluginEcosystem, bundledPluginsDir: resolveBundledPluginsDir() });
+  }
+
+
+
+  /** Windows 本地 SAPI 语音合成输出 WAV 字节（供统一语音插件 TTS 服务与多平台客户端返回音频使用）。 */
+  synthesizeTtsWav(text: string, voiceRegex = 'Chinese|Huihui|Yaoyao|zh-CN'): Promise<{ audioBase64: string | null; format: 'wav'; engine?: string; ttsUnavailable?: boolean; reason?: string }> {
+    const clean = String(text || '').replace(/[*#`~>\[\]]/g, '').trim().slice(0, 600);
+    if (!clean || process.platform !== 'win32') return Promise.resolve({ audioBase64: null, format: 'wav', ttsUnavailable: true, reason: 'non_windows_or_empty' });
+    const dir = path.join(this.dataDir, 'voice', 'tts');
+    fs.mkdirSync(dir, { recursive: true });
+    const outFile = path.join(dir, `tts_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.wav`);
+    const esc = clean.replace(/'/g, "''");
+    const rxEsc = String(voiceRegex || 'Chinese|Huihui').replace(/'/g, '');
+    const ps = [
+      '$ErrorActionPreference = "Stop"',
+      '$v = New-Object -ComObject SAPI.SpVoice',
+      `$rx = '${rxEsc}'`,
+      '$vs = $v.GetVoices()',
+      'foreach ($vo in $vs) { if ($vo.GetDescription() -match $rx) { $v.Voice = $vo; break } }',
+      `$s = New-Object -ComObject SAPI.SpFileStream`,
+      `$s.Open('${outFile}', 3, $false)`,
+      '$v.AudioOutputStream = $s',
+      `$null = $v.Speak('${esc}')`,
+      '$s.Close()',
+    ].join('; ');
+    return new Promise((resolve) => {
+      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr?.on('data', (d) => { stderr += String(d); });
+      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } }, 30_000);
+      const finish = (code: number | null) => {
+        clearTimeout(timer);
+        try {
+          if (code === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 44) {
+            const b64 = fs.readFileSync(outFile).toString('base64');
+            fs.rmSync(outFile, { force: true });
+            resolve({ audioBase64: b64, format: 'wav', engine: 'sapi' });
+            return;
+          }
+        } catch { /* ignore */ }
+        try { fs.rmSync(outFile, { force: true }); } catch { /* ignore */ }
+        resolve({ audioBase64: null, format: 'wav', ttsUnavailable: true, reason: (stderr || `sapi_exit_${code}`).slice(0, 160) });
+      };
+      child.once('error', () => finish(null));
+      child.once('exit', (code) => finish(code));
+    });
   }
 
   registerCapability(
@@ -1077,6 +1192,11 @@ export class NodeRuntime {
     this.registerLifecycleModules();
     await this.lifecycle.start();
     this.started = true;
+    try {
+      await (this.pluginEcosystem as any).startEnabledOnBoot();
+    } catch (err) {
+      try { this.logger.warn?.({ err: String((err as Error)?.message ?? err) }, 'official plugin auto-enable skipped on boot'); } catch { /* ignore */ }
+    }
 
     const httpPort = opts?.port ?? (this.startHttpOpt || this.portOpt !== undefined ? (this.portOpt ?? 0) : undefined);
     if (httpPort !== undefined) {
@@ -1180,11 +1300,13 @@ export class NodeRuntime {
     callOn(this.workflow, 'close');
     callOn(this.remote, 'close');
     callOn(this.chat, 'close');
+    try { (this.pluginEcosystem as any).disposeModels?.(); } catch { /* ignore */ }
     callOn(this.evolution, 'close');
     callOn(this.events, 'stopAutoFlush');
     callOn(this.events, 'close');
     callOn(this.policy, 'close');
     // DataCore owns manifest.db and search index DB handles — must close before directory removal.
+    callOn(this.scenarioBridge, 'close');
     callOn(this.data, 'close');
 
     // Finally close shared SQLite handles (Windows file lock release).

@@ -11,6 +11,7 @@ import { McpServerBridge } from '@pig/adapter-mcp';
 import { A2AJsonRpcAdapter } from '@pig/adapter-a2a';
 import { AgUiStreamMapper } from '@pig/adapter-ag-ui';
 import { handleUiHttpRequest } from './ui-api.js';
+import { handleEcosystemHttpRequest, isLoopbackRequest, requiredScopeForRequest, requiredScopeForCapability } from './ecosystem-api.js';
 
 const STATUS_BY_CODE: Record<string, number> = {
   PIG_INVALID_ARGUMENT: 400,
@@ -40,6 +41,7 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 }
 
 async function readRawBody(req: http.IncomingMessage): Promise<string> {
+  if ((req as any)._prefetchedRawBody !== undefined) return String((req as any)._prefetchedRawBody);
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -94,6 +96,44 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
+      // ---- 局域网移动设备权限门：非回环请求除健康检查/移动静态壳/配对确认外，必须持有有效 Bearer 设备令牌 ----
+      const loopbackClient = isLoopbackRequest(req);
+      if (!loopbackClient && pathname.startsWith('/v1/')) {
+        const publicAllowed = pathname === '/v1/mobile/pair/confirm' || pathname === '/v1/mobile/pair/start';
+        if (!publicAllowed) {
+          const authHeader = String(req.headers.authorization || '');
+          const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+          const ma: any = (runtime as any).mobileAuth;
+          const authInfo = ma ? ma.verifyToken(token) : { ok: false, reason: 'mobile_auth_unavailable' };
+          if (!authInfo || !authInfo.ok) {
+            sendJson(res, 401, {
+              ok: false,
+              error: { code: 'PIG_UNAUTHENTICATED', message: '局域网访问需要有效设备令牌：请在电脑控制台「设备/配对」获取 6 位 SAS 码完成配对' },
+            });
+            return;
+          }
+          let requiredScope = requiredScopeForRequest(method, pathname);
+          if (pathname === '/v1/capabilities/invoke') {
+            const rawCap = await readRawBody(req);
+            (req as any)._prefetchedRawBody = rawCap;
+            let capId = '';
+            try { capId = String(JSON.parse(rawCap)?.capabilityId || ''); } catch { /* invalid json handled downstream */ }
+            requiredScope = requiredScopeForCapability(capId);
+          }
+          if (!ma.hasScope(authInfo, requiredScope)) {
+            sendJson(res, 403, {
+              ok: false,
+              error: { code: 'PIG_FORBIDDEN', message: `当前设备权限不足：需要权限作用域 ${requiredScope}`, details: { requiredScope, scopes: authInfo.scopes } },
+            });
+            return;
+          }
+          (req as any)._pigDeviceAuth = authInfo;
+        }
+      }
+
+      // 新生态接口（插件市场、场景桥接、Core 可视化与配置、移动配对/设备管理、/mobile PWA 静态资源）
+      if (await handleEcosystemHttpRequest(runtime, req, res, method, pathname, url)) return;
+
       const remoteAddr = String(req.socket?.remoteAddress || '');
       const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1' || remoteAddr === '';
       const requirePeerSig = !isLoopback || Boolean((runtime.config as any).requireSignedRemote);
@@ -146,9 +186,12 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           throw new PigException('PIG_INVALID_ARGUMENT', 'capabilityId is required');
         }
         // 若请求经过可信节点私钥验签，强制使用认证出的节点身份作为 caller，防止远端伪造 caller 主体提权
+        const devAuth = (req as any)._pigDeviceAuth;
         const authedCaller = vSig.nodeId
           ? { type: 'node', id: vSig.nodeId, principalType: 'node', principalId: vSig.nodeId, authenticatedNode: vSig.nodeId }
-          : body.caller;
+          : (devAuth
+            ? { type: 'device', id: devAuth.deviceId, principalType: 'device', principalId: devAuth.deviceId, scopes: devAuth.scopes, deviceName: devAuth.name }
+            : body.caller);
         const result = await runtime.gateway.invoke(body.capabilityId, body.input ?? {}, {
           targetNodeId: body.targetNodeId,
           caller: authedCaller,

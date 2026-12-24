@@ -416,6 +416,8 @@ export class EvolutionCore {
   shadowRun?: EvolutionCoreOptions['shadowRun'];
   autoUpdateHold = false;
   autoHotSwap: boolean;
+  failureRateThreshold = 0.3;
+  errorRateRollbackThreshold = 0.2;
   lastRollbackPromise: Promise<any> | null = null;
   lastRollbackError?: string;
   readonly deliveryClass = 'official_core';
@@ -459,6 +461,25 @@ export class EvolutionCore {
     }
     const persistedHold = this.getKv<boolean>('autoUpdateHold');
     if (persistedHold === true) this.autoUpdateHold = true;
+  }
+
+  /** Incremental runtime tuning; defaults match historical constants. */
+  configure(opts: {
+    autoHotSwap?: boolean;
+    failureRateThreshold?: number;
+    errorRateRollbackThreshold?: number;
+    versionRetention?: number;
+  } = {}): void {
+    if (typeof opts.autoHotSwap === 'boolean') this.autoHotSwap = opts.autoHotSwap;
+    if (typeof opts.failureRateThreshold === 'number' && Number.isFinite(opts.failureRateThreshold)) {
+      this.failureRateThreshold = opts.failureRateThreshold;
+    }
+    if (typeof opts.errorRateRollbackThreshold === 'number' && Number.isFinite(opts.errorRateRollbackThreshold)) {
+      this.errorRateRollbackThreshold = opts.errorRateRollbackThreshold;
+    }
+    if (typeof opts.versionRetention === 'number' && Number.isFinite(opts.versionRetention)) {
+      this.versionRetention = Math.max(3, Math.floor(opts.versionRetention));
+    }
   }
 
   private rawDb(): any {
@@ -1287,7 +1308,7 @@ export class EvolutionCore {
     const consecutiveCrashes = Number(summary.consecutive_crashes ?? summary.consecutiveCrashes ?? 0);
     const errorRate = total > 0 ? failures / total : 0;
 
-    if ((total >= 10 && errorRate > 0.2) || consecutiveCrashes >= 3) {
+    if ((total >= 10 && errorRate > this.errorRateRollbackThreshold) || consecutiveCrashes >= 3) {
       // Anti-flapping: while autoUpdateHold is active for this connector, do not repeatedly roll back the restored stable version.
       if (this.getAutoUpdateHold(input.connectorId)) {
         return { action: 'continue', autoUpdateHold: true, suppressedByHold: true };
@@ -1300,7 +1321,7 @@ export class EvolutionCore {
         reason:
           consecutiveCrashes >= 3
             ? `consecutive_crashes=${consecutiveCrashes} 达到阈值 3`
-            : `错误率 ${errorRate.toFixed(3)} > 0.20（样本 ${total}）`,
+            : `错误率 ${errorRate.toFixed(3)} > ${this.errorRateRollbackThreshold.toFixed(2)}（样本 ${total}）`,
         total,
         failures,
         errorRate,
@@ -1336,8 +1357,8 @@ export class EvolutionCore {
     autoHotSwap?: boolean;
   }): Promise<Record<string, any>> {
     const reasons: string[] = [];
-    if (!(args.failureRate >= 0.3)) {
-      reasons.push(`failureRate=${args.failureRate} 未达到 0.30 自动修复触发阈值`);
+    if (!(args.failureRate >= this.failureRateThreshold)) {
+      reasons.push(`failureRate=${args.failureRate} 未达到 ${this.failureRateThreshold.toFixed(2)} 自动修复触发阈值`);
     }
     if (!(args.sampleCount >= 10)) {
       reasons.push(`sampleCount=${args.sampleCount} 样本数不足 10`);
@@ -2103,4 +2124,3 @@ function normalizeGeneratedManifest(
     trustTier: merged.trustTier ?? 'AI Generated',
   };
 }
-

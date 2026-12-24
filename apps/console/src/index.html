@@ -31,6 +31,9 @@
         <div class="brand-sub">个人智能网格</div>
       </div>
     </div>
+    <div class="nav-item" data-tab="cores"><div class="nav-left">Core 中心</div></div>
+    <div class="nav-item" data-tab="scenarios"><div class="nav-left">场景桥接</div></div>
+    <div class="nav-item" data-tab="plugins"><div class="nav-left">插件市场</div></div>
     <div class="nav-item active" data-tab="overview"><div class="nav-left">总览总控</div></div>
     <div class="nav-item" data-tab="mesh"><div class="nav-left">组网拓扑</div></div>
     <div class="nav-item" data-tab="chat"><div class="nav-left">对话与任务</div></div>
@@ -51,6 +54,117 @@
   <main class="main">
     <div id="panic-banner" class="banner err"><span>系统处于急停保护中：外部写入与高耗操作已暂停。</span><button class="btn sm danger" id="btn-panic-off-top">解除急停</button></div>
     <div id="offline-banner" class="banner warn"><span>尚未连接外部大模型：本地记忆、计算、组网与审批照常可用；需要大模型时会先挂起等待，绝不编造回答。</span><button class="btn sm" data-goto="settings">配置模型</button></div>
+
+    <!-- Core 可视化中心 -->
+    <section id="page-cores" class="page">
+      <div class="topbar">
+        <div><h1>Core 可视化中心</h1><p class="sub-plain">内核与横向服务依赖拓扑、内部运行结构透视与在线参数配置</p></div>
+        <div class="topbar-actions">
+          <button class="btn" id="btn-core-config-goto">参数配置</button>
+          <button class="btn primary" id="btn-cores-refresh">全部刷新</button>
+        </div>
+      </div>
+      <div class="core-upper-grid">
+        <div class="card core-topology-card">
+          <h3 class="space-between">
+            <span>Core 依赖拓扑画布</span>
+            <span class="row" style="gap:8px">
+              <label class="kv-text core-auto-label"><input type="checkbox" id="core-topo-auto" checked /> 自动刷新 (3s)</label>
+              <button class="btn sm" id="btn-core-topology-refresh">刷新拓扑</button>
+            </span>
+          </h3>
+          <div id="core-topology-meta" class="kv-text" style="margin-bottom:8px">正在读取拓扑…</div>
+          <div class="core-topology-wrap">
+            <svg id="core-topology-svg" viewBox="0 0 1000 560" role="img" aria-label="Core 依赖拓扑图"></svg>
+          </div>
+          <div class="core-legend">
+            <div class="core-legend-row"><strong>分层：</strong><span><i style="background:#7c5cff"></i>基础设施与横向服务</span><span><i style="background:#0d9488"></i>数据与记忆</span><span><i style="background:#d97706"></i>调度与能源</span><span><i style="background:#db2777"></i>智能与自动化</span><span><i style="background:#2563eb"></i>交互展示</span></div>
+            <div class="core-legend-row"><strong>状态：</strong><span><b class="core-dot green"></b>已实例化</span><span><b class="core-dot gray"></b>未实例化</span><span><b class="core-dot purple"></b>脉冲高亮 / 角标 = 正在活跃调用</span></div>
+            <div class="core-legend-row"><strong>deliveryClass：</strong><span class="pill brand">official_core 官方内核</span><span class="pill ok">official_plugin 官方插件</span><span class="pill info">unit 单元</span><span class="pill warn">test_fixture 测试桩</span></div>
+          </div>
+        </div>
+        <div class="card core-summary-card">
+          <div id="core-summary-head"></div>
+          <div class="core-active-box">
+            <div class="kv-text" style="font-weight:700;margin-bottom:6px">当前活跃调用</div>
+            <div id="core-active-calls"></div>
+          </div>
+          <h3 style="margin-top:14px;font-size:16px">快速测试小工具</h3>
+          <div id="core-quick-test"></div>
+        </div>
+      </div>
+
+      <div class="card core-lower-card">
+        <div class="space-between" style="margin-bottom:12px">
+          <div class="viz-subtabs" id="core-subtabs">
+            <button class="viz-subtab active" data-core-subtab="inspect">内部可视化</button>
+            <button class="viz-subtab" data-core-subtab="config">参数配置</button>
+          </div>
+          <span class="kv-text" id="core-inspect-title"></span>
+        </div>
+        <div id="core-sub-inspect">
+          <div class="row" style="justify-content:flex-end;margin-bottom:10px">
+            <button class="btn sm" id="btn-core-inspect-refresh">刷新内部数据</button>
+          </div>
+          <div id="core-inspect-body"></div>
+        </div>
+        <div id="core-sub-config" style="display:none">
+          <div class="space-between" style="margin-bottom:12px">
+            <div class="row" style="flex:1">
+              <label class="kv-text" for="core-config-select" style="white-space:nowrap;font-weight:700">选择 Core / 横向服务</label>
+              <select id="core-config-select" style="max-width:360px"></select>
+            </div>
+            <button class="btn sm" id="btn-core-config-reload">重新读取配置</button>
+          </div>
+          <div id="core-config-status" style="margin-bottom:10px"></div>
+          <div id="core-config-form"></div>
+          <div class="row space-between" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+            <div class="row">
+              <button class="btn primary" id="btn-core-config-save">保存并应用到运行实例</button>
+              <button class="btn" id="btn-core-config-reset">恢复默认</button>
+            </div>
+            <span class="kv-text" id="core-config-saved-at"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 场景桥接 Studio -->
+    <section id="page-scenarios" class="page">
+      <div class="topbar">
+        <div><h1>场景桥接 Studio</h1><p class="sub-plain">能力覆盖矩阵对照、Core 与官方插件自动编排、真实链路与沙箱夹具透明标注</p></div>
+        <div class="topbar-actions"><button class="btn primary" id="btn-scenarios-refresh">全部刷新状态</button></div>
+      </div>
+      <div class="banner info show" style="align-items:flex-start;line-height:1.65">
+        <span>对照 PIG 基线应用场景能力覆盖矩阵，自动匹配当前 Core 与官方插件能力并组装执行链；外部平台参数缺失时明确标注沙箱夹具，绝不冒充真实外网连接。</span>
+      </div>
+      <div id="scenario-catalog-error"></div>
+      <div class="scenario-grid" id="scenario-catalog-grid"></div>
+      <div id="scenario-workbench" style="margin-top:18px">
+        <div class="card"><div class="empty">点击上方任一「场景卡片」查看桥接映射计划、填写输入并执行自主桥接。</div></div>
+      </div>
+      <div class="card" style="margin-top:18px">
+        <h3 class="space-between"><span>最近桥接记录</span><button class="btn sm" id="btn-scenario-runs-refresh">刷新记录</button></h3>
+        <div id="scenario-runs-list"><div class="kv-text">进入本页后自动加载…</div></div>
+      </div>
+    </section>
+
+    <!-- 官方插件市场 -->
+    <section id="page-plugins" class="page">
+      <div class="topbar">
+        <div><h1>官方插件市场</h1><p class="sub-plain">官方插件安装、启停、回滚、Vault 密钥配置与能力实测 · 一个模型底座可共享支撑多种插件能力</p></div>
+        <div class="topbar-actions"><button class="btn primary" id="btn-plugins-refresh">重新扫描目录</button></div>
+      </div>
+      <div class="grid grid-3" id="plugin-stats" style="margin-bottom:16px"></div>
+      <div class="card plugin-toolbar-card">
+        <div class="plugin-toolbar">
+          <input id="plugin-search" placeholder="搜索插件名称、pluginId、描述或能力 ID…" style="flex:1;min-width:220px" />
+          <select id="plugin-kind-filter" style="max-width:200px"><option value="">全部类型</option></select>
+        </div>
+      </div>
+      <div id="plugin-catalog-error"></div>
+      <div class="plugin-grid" id="plugin-catalog-grid"></div>
+    </section>
 
     <!-- 1. Overview -->
     <section id="page-overview" class="page active">

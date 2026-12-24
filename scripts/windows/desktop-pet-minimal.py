@@ -2116,7 +2116,22 @@ class MinimalDesktopPet:
                         continue
                     self.voice_status = '小猪正在回答…'
                     user32.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)
-                    self._speak_sapi(reply)
+                    played_tts = False
+                    tts_b64 = r.get('audioBase64')
+                    if tts_b64:
+                        try:
+                            tts_wav = str(Path(r'D:\Work\PIG\data\voice') / f'tts_reply_{int(time.time() * 1000)}.wav')
+                            Path(tts_wav).write_bytes(base64.b64decode(tts_b64))
+                            # 同步阻塞播放（放完再听下一句，防止麦克风录到小猪自己的声音）
+                            SND_FILENAME_SYNC = 0x00020000
+                            winmm.PlaySoundW(tts_wav, None, SND_FILENAME_SYNC)
+                            played_tts = True
+                            try: Path(tts_wav).unlink(missing_ok=True)
+                            except Exception: pass
+                        except Exception:
+                            played_tts = False
+                    if not played_tts:
+                        self._speak_sapi(reply)
                 except Exception as e:
                     self.voice_status = '语音服务未就绪：' + str(e)[:18]
                     user32.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)

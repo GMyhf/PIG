@@ -1,0 +1,24 @@
+# HarmonyOS / hvigor build artifacts
+oh_modules/
+node_modules/
+.hvigor/
+entry/build/
+build/
+**/build/
+build-logs/
+
+# Local SDK path configuration (machine-specific)
+local.properties
+
+# IDE and OS files
+.idea/
+*.iml
+*.log
+Thumbs.db
+.DS_Store
+
+# Signing material must never be committed
+*.cer
+*.p12
+*.p7b
+.signing.local.json

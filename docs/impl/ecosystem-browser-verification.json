@@ -1,0 +1,90 @@
+{
+  "startedAt": "2026-12-24T18:55:40.226Z",
+  "baseUrl": "http://127.0.0.1:17890",
+  "pages": {
+    "consoleOverviewErrors": [],
+    "coreTabClick": {
+      "ok": true,
+      "text": "Core 中心"
+    },
+    "coreTopologyStats": {
+      "svgCount": 4,
+      "svgNodes": 61,
+      "bodyHasCoreText": true,
+      "bodyLen": 2549
+    },
+    "memoryNodeClicked": true,
+    "coreConfigForm": {
+      "inputsCount": 39,
+      "hasSaveBtn": true
+    },
+    "coreConfigSubClick": {
+      "ok": true,
+      "text": "参数配置"
+    },
+    "coreConsoleErrors": [],
+    "scenarioTabClick": {
+      "ok": true,
+      "text": "场景桥接"
+    },
+    "scenarioCardsInfo": {
+      "scenarioLabelOccurrences": 25,
+      "bodyLen": 3670
+    },
+    "scenarioCardClicked": "\n      场景 02可自主桥接\n      查询体育课地点\n      日程与校园生活\n      导入 ICS/教务课表到 RoutineCore 并持久",
+    "bridgeBtnClick": {
+      "ok": true,
+      "text": "正在执行桥接…"
+    },
+    "bridgeExecWait": {
+      "ready": true,
+      "iter": 0
+    },
+    "bridgeResultSummaryText": "⚠️ 已完成沙箱夹具桥接（含明确标注的本地夹具数据，未冒充外部真实平台）\nstatus：succeeded（已完成）\n执行结论摘要 summary runId: sbr_cc996ffaec36\n场景2《查询体育课地点》Workflow DAG 执行成功（Workflow 状态 succeeded），桥接模式 bridged_with_sandbox_fixture；步骤共 2 个（成功 2、部分/跳过 0、失败 0）。核心输出：根据本地已导入课表，查询时刻正在进行的体育课「体育课羽毛球专项」上课地点是 五四体育馆羽毛球馆（周一 15:00 上课）。（地点：五四体育馆羽毛球馆）。使用显式 mock/夹具来源：ics.import_text、scenario-2-builtin-course-ics、routine.scheduleAt、scenario-2-course-answer-derived-from-fixture-ics（mockOrFixture=true，绝不冒充纯真实链路）。\n缺失的外部参数（1）：\nreal_jw_course_ics_export(已用本地课程导入闭环)\n明确使用的 mock / fixture（4）\nics.import_text\nscenario-2-builtin-course-ics\nroutine.scheduleAt\nscenari",
+    "scenarioStudioErrors": [],
+    "pluginTabClick": {
+      "ok": true,
+      "text": "插件市场"
+    },
+    "pluginMarketStats": {
+      "hasSpeech": true,
+      "hasFeishu": true,
+      "hasEmail": true,
+      "len": 1802
+    },
+    "pluginMarketErrors": [],
+    "mobileChatInfo": {
+      "title": "PIG 猪伙伴 · 移动智控",
+      "hasVoiceBtn": true,
+      "textLen": 159
+    },
+    "mobileChatErrors": [],
+    "mobileScenariosErrors": [],
+    "mobileEcosystemErrors": [],
+    "tabletLayout": {
+      "innerWidth": 1180,
+      "innerHeight": 820,
+      "textLen": 568
+    },
+    "tabletScenariosErrors": []
+  },
+  "screenshots": [
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-overview.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-core-topology.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-core-memory.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-core-config.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-scenario-studio.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-scenario-plan.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-scenario-result.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-scenario-trace.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-console-plugin-market.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-mobile-phone-chat.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-mobile-phone-scenarios.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-mobile-phone-ecosystem.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-tablet-landscape-chat.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\eco-tablet-landscape-scenarios.png"
+  ],
+  "jsErrors": {},
+  "totalJsErrors": 0,
+  "finishedAt": "2026-12-24T18:56:09.946Z"
+}

@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "pluginId": "official.speech-suite",
+  "name": "PIG 官方语音套件",
+  "version": "1.0.0",
+  "kind": "capability-suite",
+  "deliveryClass": "official_plugin",
+  "description": "同一语音模型底座驱动语音输入、语音通话、会议转写",
+  "defaultEnabled": true,
+  "permissions": ["audio:microphone", "network:external", "vault:read", "vault:write", "data:write"],
+  "models": [
+    { "ref": "speech-model", "role": "speech-foundation", "entry": "model/speech-model.mjs", "sharedBy": ["speech.transcribe", "speech.voice_turn", "speech.transcribe_file"], "description": "统一语音识别+TTS+VAD 模型会话（单例）" }
+  ],
+  "configSchema": [
+    { "key": "ttsEnabled", "label": "启用 TTS 语音合成", "type": "boolean", "default": true },
+    { "key": "ttsVoiceRegex", "label": "TTS 音色匹配关键字", "type": "string", "default": "Chinese|Huihui|Yaoyao|zh-CN" }
+  ],
+  "capabilities": [
+    { "capabilityId": "speech.transcribe", "script": "adapters/asr-input.mjs", "riskClass": "read_only", "description": "语音输入转写（适合短句输入）", "modelRef": "speech-model" },
+    { "capabilityId": "speech.voice_turn", "script": "adapters/voice-call.mjs", "riskClass": "read_only", "description": "语音通话单轮编排（VAD+ASR+ChatCore+TTS WAV）", "modelRef": "speech-model" },
+    { "capabilityId": "speech.transcribe_file", "script": "adapters/file-transcribe.mjs", "riskClass": "read_only", "description": "长音频/会议文件切句转写并归档", "modelRef": "speech-model" }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "PIG 猪伙伴"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "PIG 猪伙伴 HarmonyOS 原生客户端（手机与平板自适应）"
+    },
+    {
+      "name": "permission_mic_reason",
+      "value": "用于与猪伙伴进行语音对话，仅在你主动点击麦克风按钮时采集录音，并发送至你配对的电脑节点处理。"
+    }
+  ]
+}

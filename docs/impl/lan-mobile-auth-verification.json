@@ -1,0 +1,10 @@
+{
+  "lan_no_token_status": 401,
+  "loopback_no_token_status": 200,
+  "lan_pair_start_status": 403,
+  "lan_with_token_cores_status": 200,
+  "lan_with_token_config_write_status": 403,
+  "lan_with_token_memory_query_status": 200,
+  "lan_with_token_code_exec_status": 403,
+  "lan_after_revoke_status": 401
+}

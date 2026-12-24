@@ -1,0 +1,68 @@
+{
+  "manifestVersion": 1,
+  "pluginId": "official.ics-calendar",
+  "name": "ICS 日历与课表同步",
+  "version": "1.0.0",
+  "kind": "connector",
+  "deliveryClass": "official_plugin",
+  "description": "解析 ICS 日历文本与订阅 URL（含重复规则展开），与 RoutineCore 双向同步日程规则。",
+  "defaultEnabled": true,
+  "permissions": ["network:external"],
+  "configSchema": [
+    { "key": "defaultFeedUrl", "label": "默认 ICS 日历订阅 URL", "type": "string", "default": "", "help": "用于 ics.import_url 未显式传入 url 时的默认订阅" }
+  ],
+  "capabilities": [
+    {
+      "capabilityId": "ics.import_text",
+      "script": "adapters/import-text.mjs",
+      "riskClass": "read_only",
+      "description": "解析 ICS 文本中的 VEVENT 并展开 RRULE 未来重复实例",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "ics": { "type": "string" }
+        }
+      }
+    },
+    {
+      "capabilityId": "ics.import_url",
+      "script": "adapters/import-url.mjs",
+      "riskClass": "read_only",
+      "description": "从 URL 拉取真实 ICS 日历并解析事件",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": { "url": { "type": "string" } },
+        "required": ["url"]
+      }
+    },
+    {
+      "capabilityId": "ics.sync_to_routine",
+      "script": "adapters/sync-to-routine.mjs",
+      "riskClass": "local_write",
+      "description": "把 ICS 日历或课表事件同步为 RoutineCore 日程提醒规则",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "url": { "type": "string" }
+        }
+      }
+    },
+    {
+      "capabilityId": "ics.export_rules",
+      "script": "adapters/export-rules.mjs",
+      "riskClass": "read_only",
+      "description": "将 RoutineCore 当前日程规则导出为标准 VCALENDAR ICS 文本",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ]
+}

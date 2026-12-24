@@ -34,9 +34,11 @@ import type {
 } from './types.js';
 import {
   DORMANT_THRESHOLD,
+  HALF_LIFE_DAYS,
   FUNCTIONAL_PREDICATES,
   ITEM_COLUMNS,
   MEMORY_KINDS,
+  PROVISIONAL_DISCOUNT,
   SENSITIVE_NAMESPACE_RE,
   SOURCE_PRIORITY,
   SOURCE_KINDS,
@@ -47,7 +49,6 @@ import {
   hashHex,
   isBlacklistedCandidate,
   jaccard,
-  maturityDiscountFor,
   normalizeEdge,
   normalizeText,
   patternKeyFor,
@@ -93,6 +94,10 @@ export class MemoryCore {
   private readonly embeddingModelIdOpt?: string;
   private readonly aclCheck?: (caller: any, item: any) => boolean | Promise<boolean>;
   private readonly logger?: any;
+  provisionalDiscount: number = PROVISIONAL_DISCOUNT;
+  preferenceHalfLifeDays: number = HALF_LIFE_DAYS.provisionalPreference;
+  experienceHalfLifeDays: number = HALF_LIFE_DAYS.experience;
+  defaultQueryLimit = 20;
 
   readonly skill: {
     listCandidates: (q?: { keywords?: string[]; contextSummary?: string; tags?: string[]; limit?: number } | string) => Array<SkillIndexCard & { score?: number }>;
@@ -134,6 +139,43 @@ export class MemoryCore {
 
   get embeddingModelId(): string {
     return this.embeddingModelIdOpt ?? this.kvGet('embeddingModelId') ?? 'default';
+  }
+
+  /** Incremental runtime tuning; defaults match the historical hardcoded constants. */
+  configure(opts: {
+    provisionalDiscount?: number;
+    preferenceHalfLifeDays?: number;
+    experienceHalfLifeDays?: number;
+    defaultQueryLimit?: number;
+  } = {}): void {
+    if (typeof opts.provisionalDiscount === 'number' && Number.isFinite(opts.provisionalDiscount)) {
+      this.provisionalDiscount = opts.provisionalDiscount;
+    }
+    if (typeof opts.preferenceHalfLifeDays === 'number' && Number.isFinite(opts.preferenceHalfLifeDays) && opts.preferenceHalfLifeDays > 0) {
+      this.preferenceHalfLifeDays = opts.preferenceHalfLifeDays;
+    }
+    if (typeof opts.experienceHalfLifeDays === 'number' && Number.isFinite(opts.experienceHalfLifeDays) && opts.experienceHalfLifeDays > 0) {
+      this.experienceHalfLifeDays = opts.experienceHalfLifeDays;
+    }
+    if (typeof opts.defaultQueryLimit === 'number' && Number.isFinite(opts.defaultQueryLimit) && opts.defaultQueryLimit > 0) {
+      this.defaultQueryLimit = Math.floor(opts.defaultQueryLimit);
+    }
+  }
+
+  private discountForMaturity(maturity: string): number {
+    return maturity === 'provisional' ? this.provisionalDiscount : 1;
+  }
+
+  private decayForItem(kind: string, maturity: string, lastReinforcedAt: string, nowMs: number): number {
+    if (kind !== 'preference' && kind !== 'experience') return computeDecay(kind, maturity, lastReinforcedAt, nowMs);
+    const halfLife = kind === 'preference'
+      ? (maturity === 'provisional' ? this.preferenceHalfLifeDays : HALF_LIFE_DAYS.confirmedPreference)
+      : this.experienceHalfLifeDays;
+    if (!Number.isFinite(halfLife) || halfLife <= 0) return 1;
+    const ts = Date.parse(lastReinforcedAt);
+    if (!Number.isFinite(ts)) return 1;
+    const ageDays = Math.max(0, (nowMs - ts) / 86_400_000);
+    return Math.pow(0.5, ageDays / halfLife);
   }
 
   private kvGet(key: string): string | null {
@@ -1330,8 +1372,8 @@ export class MemoryCore {
       if (item.status === 'tombstoned') continue;
       if (!q.includeContested && item.maturity === 'contested') continue;
 
-      const maturityDiscount = maturityDiscountFor(item.maturity);
-      const decay = computeDecay(item.kind, item.maturity, item.lastReinforcedAt, nowMs);
+      const maturityDiscount = this.discountForMaturity(item.maturity);
+      const decay = this.decayForItem(item.kind, item.maturity, item.lastReinforcedAt, nowMs);
       const effectiveWeight = maturityDiscount * decay;
       const dormant = effectiveWeight < DORMANT_THRESHOLD;
       if (dormant && !q.includeDormant) continue;
@@ -1364,7 +1406,7 @@ export class MemoryCore {
     }
 
     results.sort((a, b) => (b.score - a.score) || (a.recordedAt < b.recordedAt ? 1 : a.recordedAt > b.recordedAt ? -1 : 0));
-    const limit = q.limit && q.limit > 0 ? q.limit : 20;
+    const limit = q.limit && q.limit > 0 ? q.limit : this.defaultQueryLimit;
     return results.slice(0, limit);
   }
 
@@ -2172,7 +2214,7 @@ export class MemoryCore {
       .map(rowToItem)
       .filter((it) => {
         if (opts?.includeDormant !== false) return true;
-        const eff = maturityDiscountFor(it.maturity) * computeDecay(it.kind, it.maturity, it.lastReinforcedAt, nowMs);
+        const eff = this.discountForMaturity(it.maturity) * this.decayForItem(it.kind, it.maturity, it.lastReinforcedAt, nowMs);
         return eff >= DORMANT_THRESHOLD;
       });
   }

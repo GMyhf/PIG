@@ -44,3 +44,14 @@ design/assets/pig-logo-front/3d/pig-3d-viewer.html
 
 __pycache__/
 *.pyc
+
+# HarmonyOS / DevEco build & local machine signing material
+platforms/harmonyos/**/build/
+platforms/harmonyos/**/oh_modules/
+platforms/harmonyos/**/.hvigor/
+platforms/harmonyos/**/.idea/
+platforms/harmonyos/build-logs/
+platforms/harmonyos/local.properties
+*.p12
+*.p7b
+*.keystore

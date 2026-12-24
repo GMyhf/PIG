@@ -1,0 +1,75 @@
+{
+  "manifestVersion": 1,
+  "pluginId": "official.email",
+  "name": "电子邮件收发（SMTP/IMAP）",
+  "version": "1.0.0",
+  "kind": "connector",
+  "deliveryClass": "official_plugin",
+  "description": "纯 Node 原生 SMTP 与 IMAP 协议实现邮件发送、未读拉取和关键词检索，并支持本地 .eml 夹具导入。",
+  "defaultEnabled": false,
+  "permissions": ["network:external"],
+  "configSchema": [
+    { "key": "host", "label": "IMAP 服务器地址", "type": "string", "default": "", "help": "如 imap.qq.com、imap.gmail.com" },
+    { "key": "imapPort", "label": "IMAP 端口", "type": "number", "default": 993 },
+    { "key": "smtpHost", "label": "SMTP 服务器地址", "type": "string", "default": "", "help": "留空时自动使用 IMAP host；如 smtp.qq.com" },
+    { "key": "smtpPort", "label": "SMTP 端口", "type": "number", "default": 465 },
+    { "key": "secure", "label": "使用 TLS/SSL 加密连接", "type": "boolean", "default": true, "help": "465/993 端口设为 true；本地明文测试可设为 false" },
+    { "key": "user", "label": "邮箱账号", "type": "string", "default": "" },
+    { "key": "pass", "label": "邮箱授权码/密码", "type": "secret", "default": "", "help": "建议填写邮箱服务商生成的授权码，保存在 Vault 中" },
+    { "key": "from", "label": "发件人地址", "type": "string", "default": "", "help": "默认同邮箱账号" },
+    { "key": "mode", "label": "运行模式（auto/live/local_fixture）", "type": "string", "default": "auto" },
+    { "key": "fixtureDir", "label": "本地 .eml 夹具目录", "type": "string", "default": "", "help": "仅 local_fixture 演示模式使用" }
+  ],
+  "capabilities": [
+    {
+      "capabilityId": "mail.send",
+      "script": "adapters/send.mjs",
+      "riskClass": "external_side_effect",
+      "description": "通过真实 SMTP 协议发送纯文本或 HTML 邮件",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "to": { "type": ["string", "array"] },
+          "cc": { "type": ["string", "array"] },
+          "subject": { "type": "string" },
+          "text": { "type": "string" },
+          "html": { "type": "string" }
+        },
+        "required": ["to"]
+      }
+    },
+    {
+      "capabilityId": "mail.list_unread",
+      "script": "adapters/list-unread.mjs",
+      "riskClass": "read_only",
+      "description": "通过 IMAP 拉取收件箱未读邮件（或从 local_fixture 目录读取 .eml）",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "number" },
+          "fixtureDir": { "type": "string" }
+        }
+      }
+    },
+    {
+      "capabilityId": "mail.search",
+      "script": "adapters/search.mjs",
+      "riskClass": "read_only",
+      "description": "按关键词检索邮件主题、发件人与正文摘要",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string" },
+          "limit": { "type": "number" }
+        },
+        "required": ["query"]
+      }
+    }
+  ]
+}

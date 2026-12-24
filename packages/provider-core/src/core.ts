@@ -2,6 +2,7 @@ import { PigException } from '@pig/contract';
 import type { DataFlowClass } from '@pig/contract';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
+  DEFAULT_TIMEOUT_MS,
   ProviderConfigSchema,
   collectHeaderSecrets,
   collectSecretStrings,
@@ -59,7 +60,9 @@ export class ProviderCore {
   private readonly policy: any;
   private readonly events: any;
   private readonly fetchFn: typeof fetch;
-  private readonly circuitCooldownMs: number;
+  private circuitCooldownMs: number;
+  defaultTimeoutMs: number = DEFAULT_TIMEOUT_MS;
+  preferOwnedDefault = true;
 
   constructor(opts: ProviderCoreOptions = {}) {
     this.vault = opts.vault;
@@ -70,6 +73,23 @@ export class ProviderCore {
 
     for (const cfg of opts.configs ?? []) {
       this.addProvider(cfg);
+    }
+  }
+
+  /** Incremental runtime defaults; defaults preserve historical behavior. */
+  configure(opts: {
+    defaultTimeoutMs?: number;
+    circuitCooldownMs?: number;
+    preferOwnedDefault?: boolean;
+  } = {}): void {
+    if (typeof opts.defaultTimeoutMs === 'number' && Number.isFinite(opts.defaultTimeoutMs) && opts.defaultTimeoutMs > 0) {
+      this.defaultTimeoutMs = opts.defaultTimeoutMs;
+    }
+    if (typeof opts.circuitCooldownMs === 'number' && Number.isFinite(opts.circuitCooldownMs) && opts.circuitCooldownMs > 0) {
+      this.circuitCooldownMs = opts.circuitCooldownMs;
+    }
+    if (typeof opts.preferOwnedDefault === 'boolean') {
+      this.preferOwnedDefault = opts.preferOwnedDefault;
     }
   }
 
@@ -314,7 +334,7 @@ export class ProviderCore {
       const url = this.buildCompletionUrl(cfg);
       const headers = this.buildHeaders(cfg, apiKey, false);
       const body = this.buildRequestBody(cfg, target.modelId, req, false);
-      const signal = this.combineSignal(req.timeoutMs ?? cfg.timeoutMs, req.signal);
+      const signal = this.combineSignal(req.timeoutMs ?? (this.defaultTimeoutMs !== DEFAULT_TIMEOUT_MS ? this.defaultTimeoutMs : cfg.timeoutMs), req.signal);
 
       let res: Response;
       try {
@@ -400,7 +420,7 @@ export class ProviderCore {
       const url = this.buildCompletionUrl(cfg);
       const headers = this.buildHeaders(cfg, apiKey, true);
       const body = this.buildRequestBody(cfg, target.modelId, req, true);
-      const signal = this.combineSignal(req.timeoutMs ?? cfg.timeoutMs, req.signal);
+      const signal = this.combineSignal(req.timeoutMs ?? (this.defaultTimeoutMs !== DEFAULT_TIMEOUT_MS ? this.defaultTimeoutMs : cfg.timeoutMs), req.signal);
 
       let res: Response;
       try {
@@ -661,7 +681,7 @@ export class ProviderCore {
       });
     }
 
-    if (opts.preferOwned !== false) {
+    if (opts.preferOwned ?? this.preferOwnedDefault) {
       healthy.sort((a, b) => Number(b.target.isOwnedNode) - Number(a.target.isOwnedNode));
     }
     return healthy;

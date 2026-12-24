@@ -613,9 +613,44 @@ export async function handleUiHttpRequest(
         sendJson(res, 200, { ok: true, result: out });
         return true;
       }
-      // 真语音通话：ASR（wavPath/录音 base64）-> ChatCore（多轮人格记忆）-> 返回回复文本（桌面端 SAPI 朗读）
+      // 语音通话统一入口：优先走官方语音插件 speech.voice_turn（同一语音模型实例驱动多脚本能力）并返回 TTS WAV
       if (method === 'POST' && pathname === '/v1/pet/voice') {
         const body = await readBody(req);
+        try {
+          const pe: any = (runtime as any).pluginEcosystem;
+          if (pe) {
+            try { await pe.ensureEnabled('official.speech-suite', { approvedBy: 'voice-gateway' }); } catch { /* try existing registration below */ }
+          }
+          const capRec = (runtime.capabilities as any).resolve('speech.voice_turn', (runtime as any).nodeId);
+          if (capRec) {
+            const pluginOut: any = await (runtime as any).gateway.invoke('speech.voice_turn', {
+              audioBase64: body.audioBase64, wavPath: body.wavPath, text: body.text,
+              threadId: body.threadId, personaId: body.personaId || 'companion',
+            }, { timeoutMs: 180_000 });
+            if (pluginOut && pluginOut.ok !== false) {
+              const transcript = String(pluginOut.transcript || '').trim();
+              const reply = String(pluginOut.reply || '').trim();
+              if (transcript && reply) runtime.display?.emitUiEvent?.('pet.bubble', { text: reply.slice(0, 120), durationMs: 7000 });
+              sendJson(res, 200, {
+                ok: true, transcript, reply,
+                threadId: pluginOut.threadId || body.threadId || null,
+                audioBase64: pluginOut.audioBase64 || null,
+                audioFormat: pluginOut.audioFormat || 'wav',
+                ttsUnavailable: Boolean(pluginOut.ttsUnavailable),
+                via: 'official.speech-suite/speech.voice_turn',
+                modelInstanceId: pluginOut.modelInstanceId,
+              });
+              return true;
+            }
+          }
+        } catch (e) {
+          const pe = toPigException(e);
+          if (pe.code !== 'PIG_CAPABILITY_UNAVAILABLE') {
+            sendJson(res, 200, { ok: false, error: pe.code, transcript: '', reply: '', message: pe.message.slice(0, 140) });
+            return true;
+          }
+          // 语音模型/ASR 不可用时继续走下方兜底以给出明确转写失败原因
+        }
         let transcript = String(body.text || '').trim();
         try {
           if (!transcript) {
@@ -643,7 +678,7 @@ export async function handleUiHttpRequest(
           void (runtime as any).memoryExtractor?.maybeAutoExtract?.({
             threadId: out.threadId, messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
           })?.catch?.(() => {});
-          sendJson(res, 200, { ok: true, transcript, reply: out.reply, threadId: out.threadId, emotionTone: out.emotionTone });
+          sendJson(res, 200, { ok: true, transcript, reply: out.reply, threadId: out.threadId, emotionTone: out.emotionTone, via: 'fallback.chat-core' });
         } catch (e) {
           const pe = toPigException(e);
           sendJson(res, 200, { ok: false, error: pe.code, transcript, reply: '', message: pe.message });

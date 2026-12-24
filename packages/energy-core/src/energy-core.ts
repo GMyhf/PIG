@@ -164,8 +164,8 @@ function isAcPowerSource(s: PowerSnapshot): boolean {
 export class EnergyCore {
   readonly nodeId: string;
   readonly db: SqliteDb;
-  readonly reservePercent: number;
-  readonly defaultFullCapacityWh: number;
+  reservePercent: number;
+  defaultFullCapacityWh: number;
 
   private readonly ownsDb: boolean;
   private sampler?: () => Promise<PowerSnapshot | Record<string, unknown>> | PowerSnapshot | Record<string, unknown>;
@@ -200,6 +200,16 @@ export class EnergyCore {
     this.baselineWatts = 20;
     this.onRecalibrate = opts.onRecalibrate;
     this.db.migrate(MIGRATIONS);
+  }
+
+  /** Incremental runtime tuning; defaults preserve historical values (0.2 / 60Wh). */
+  configure(opts: { reservePercent?: number; defaultFullCapacityWh?: number } = {}): void {
+    if (typeof opts.reservePercent === 'number' && Number.isFinite(opts.reservePercent)) {
+      this.reservePercent = opts.reservePercent;
+    }
+    if (typeof opts.defaultFullCapacityWh === 'number' && Number.isFinite(opts.defaultFullCapacityWh) && opts.defaultFullCapacityWh > 0) {
+      this.defaultFullCapacityWh = opts.defaultFullCapacityWh;
+    }
   }
 
   close(): void {

@@ -1,0 +1,140 @@
+{
+  "voice_plugin": {
+    "httpStatus": 200,
+    "ok": true,
+    "via": "official.speech-suite/speech.voice_turn",
+    "transcript": "今天我们讨论冷原子物理与激光制冷技术以及玻色爱因斯坦凝聚",
+    "replyPreview": "1. 三者是递进强关联：冷原子物理是总领域，激光制冷是核心降温技术，BEC（玻色-爱因斯坦凝聚）是该技术达成的标志性nK级量子物态。\n2. 可展开的三个讨论维度：\n   - 基础原理：多普勒制冷机制、BEC的量子统计前提\n   - 实验技术",
+    "modelInstanceId": "speech-model-1-f2a94cb94e85",
+    "ttsWavBytes": 2129526,
+    "ttsWavMagicOk": true
+  },
+  "speech_transcribe_input": {
+    "httpStatus": 200,
+    "text": "今天我们讨论冷原子物理与激光制冷技术以及玻色爱因斯坦凝聚",
+    "modelInstanceId": "speech-model-1-f2a94cb94e85",
+    "sharedSameInstanceAsVoiceTurn": true
+  },
+  "scenarioLiveBridge": {
+    "6": {
+      "httpStatus": 200,
+      "bridgeMode": "autonomous_full",
+      "status": "succeeded",
+      "stepsCount": 3,
+      "mockUsed": [],
+      "missingExternalParams": [],
+      "summaryPreview": "场景6《会议录音转写总结》Workflow DAG 执行成功（Workflow 状态 succeeded），桥接模式 autonomous_full；步骤共 3 个（成功 3、部分/跳过 0、失败 0）。核心输出：{\"meetingObjectId\":\"01MAMPFC870PZSZ6ZH0V0S0ASN\",\"meetingObjectNamespace\":\"meetings\",\"archivedChars\":270,\"reminderRuleId\":\"meeting_2d05f1edf9\",\"llmUsed\":t",
+      "resultObjectRef": "pig://scenario-runs/01MAMPFC8SYH8ZRD9CE8T38SXG@sha256:6b38a2c99afdf7d32c4151e277543aca6b2b67c9e0816615a6251b689280cf2d",
+      "durationMs": 9291,
+      "stepsBrief": [
+        {
+          "title": "语音桥接转写会议 WAV 音频",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "speech.transcribe_file"
+        },
+        {
+          "title": "提取会议要点、决策与行动项",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "model.complete"
+        },
+        {
+          "title": "会议笔记写入 DataCore 与可选 Routine 提醒",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "data.put_object"
+        }
+      ]
+    },
+    "5": {
+      "httpStatus": 200,
+      "bridgeMode": "autonomous_full",
+      "status": "succeeded",
+      "stepsCount": 3,
+      "mockUsed": [],
+      "missingExternalParams": [],
+      "summaryPreview": "场景5《解题和调配计算资源》Workflow DAG 执行成功（Workflow 状态 succeeded），桥接模式 autonomous_full；步骤共 3 个（成功 3、部分/跳过 0、失败 0）。核心输出：--- ### 解题结论 针对n=1000的验证场景，整数平方和公式完全成立，公式计算结果与实际逐次累加的平方和无任何偏差。 ### 数值校验明细 1. 实际累加值：对1至1000的所有整数做平方逐次求和，得到的真实平方和为333833500； 2. 公式计算值：将n=1000代入平方和公式$\\sum_",
+      "resultObjectRef": "pig://scenario-runs/01MAMPGD8KPRGR5VDF858SNVJN@sha256:e2a6881e0a2ba19d2709c10e149a958518e3e6a0d31568c0427b66066ca638fb",
+      "durationMs": 33781,
+      "stepsBrief": [
+        {
+          "title": "AnalysisCore 拆解解题与验证子任务",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "analysis.decomposeTask"
+        },
+        {
+          "title": "Calc 选址与 code-exec 沙箱数值计算验证",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "compute.code.exec"
+        },
+        {
+          "title": "汇总数值验证与解题结论",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "model.complete"
+        }
+      ]
+    },
+    "13": {
+      "httpStatus": 200,
+      "bridgeMode": "autonomous_full",
+      "status": "succeeded",
+      "stepsCount": 2,
+      "mockUsed": [],
+      "missingExternalParams": [],
+      "summaryPreview": "场景13《活动感知与主动提醒》Workflow DAG 执行成功（Workflow 状态 succeeded），桥接模式 autonomous_full；步骤共 2 个（成功 2、部分/跳过 0、失败 0）。核心输出：{\"notificationId\":\"ntf_9161fb842f064b09b15d\",\"displayStatus\":\"delivered_popup\",\"displayChannel\":\"popup\",\"selectedActiveScreens\":[\"pc-primary-active-scr",
+      "resultObjectRef": "pig://scenario-runs/01MAMPGDBFJNRQWTXXR06ZMV4B@sha256:2f498717040e7841df467e45bf1f4ad39abeb97abe0aeb3a283237176f70e692",
+      "durationMs": 90,
+      "stepsBrief": [
+        {
+          "title": "免打扰/静默/冷却/过期/紧急白名单策略矩阵裁决",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "routine.evaluateProactive"
+        },
+        {
+          "title": "向当前活跃屏幕标识投送真实提醒",
+          "status": "succeeded",
+          "mockOrFixture": false,
+          "capabilityId": "display.sendNotification"
+        }
+      ]
+    },
+    "10": {
+      "httpStatus": 200,
+      "bridgeMode": "bridged_with_sandbox_fixture",
+      "status": "succeeded",
+      "stepsCount": 2,
+      "mockUsed": [
+        "mail.list_unread",
+        "mail.list_unread(mock=true)",
+        "routine.scheduleAt",
+        "homework-reminders-derived-from-mail-fixture"
+      ],
+      "missingExternalParams": [
+        "live_imap_account_credentials_or_oauth"
+      ],
+      "summaryPreview": "场景10《作业网站和邮件接入》Workflow DAG 执行成功（Workflow 状态 succeeded），桥接模式 bridged_with_sandbox_fixture；步骤共 2 个（成功 2、部分/跳过 0、失败 0）。核心输出：1. å¤§å­¦ç©ççµç£å­¦ä½ä¸æªæ­¢æé｜科目：综合课程｜截止（本地时区）：2026年12月28日 23:59。使用显式 mock/夹具来源：mail.list_unread、mail.list_unread(mock=true)、",
+      "resultObjectRef": "pig://scenario-runs/01MAMPGDP6ERPG2X8PHQW0YMP7@sha256:3695b2d2917112bc26e99e65c51e41aa87d75b7c6baf8159a0caa8482fa3cd4b",
+      "durationMs": 341,
+      "stepsBrief": [
+        {
+          "title": "邮件插件拉取未读/作业邮件（支持 .eml 夹具）",
+          "status": "succeeded",
+          "mockOrFixture": true,
+          "capabilityId": "mail.list_unread"
+        },
+        {
+          "title": "截止时间/科目提取与幂等 Routine 提醒写入",
+          "status": "succeeded",
+          "mockOrFixture": true,
+          "capabilityId": "routine.scheduleAt"
+        }
+      ]
+    }
+  },
+  "cleanupDisabledNewRoutineRules": 2
+}

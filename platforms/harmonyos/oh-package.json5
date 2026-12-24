@@ -1,0 +1,7 @@
+{
+  "name": "pig-companion",
+  "version": "1.0.0",
+  "description": "PIG 猪伙伴 HarmonyOS 原生客户端（手机 + 平板）",
+  "modelVersion": "6.1.0",
+  "dependencies": {}
+}

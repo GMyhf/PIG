@@ -118,6 +118,9 @@ export class WorkflowEngine {
   readonly events?: any;
   readonly provider?: any;
   readonly dataCore?: any;
+  defaultLeaseTtlMs = 90_000;
+  defaultStepTimeoutMs = 0;
+  defaultMaxStepAttempts = 2;
 
   private readonly ownsDb: boolean;
   private readonly maxBufferChunks: number;
@@ -162,6 +165,23 @@ export class WorkflowEngine {
 
   registerTransform(name: string, fn: (input: any, ctx: any) => any): void {
     this.transforms.set(name, fn);
+  }
+
+  /** Incremental runtime defaults; default values preserve historical behavior. */
+  configure(opts: {
+    defaultLeaseTtlMs?: number;
+    defaultStepTimeoutMs?: number;
+    maxStepAttempts?: number;
+  } = {}): void {
+    if (typeof opts.defaultLeaseTtlMs === 'number' && Number.isFinite(opts.defaultLeaseTtlMs) && opts.defaultLeaseTtlMs > 0) {
+      this.defaultLeaseTtlMs = opts.defaultLeaseTtlMs;
+    }
+    if (typeof opts.defaultStepTimeoutMs === 'number' && Number.isFinite(opts.defaultStepTimeoutMs) && opts.defaultStepTimeoutMs >= 0) {
+      this.defaultStepTimeoutMs = opts.defaultStepTimeoutMs;
+    }
+    if (typeof opts.maxStepAttempts === 'number' && Number.isFinite(opts.maxStepAttempts) && opts.maxStepAttempts >= 1) {
+      this.defaultMaxStepAttempts = Math.floor(opts.maxStepAttempts);
+    }
   }
 
   close(): void {
@@ -651,7 +671,7 @@ export class WorkflowEngine {
   // Leases & fencing
   // ---------------------------------------------------------------------------
 
-  claimLease(taskId: string, holderNodeId: string, ttlMs = 90_000): LeaseInfo {
+  claimLease(taskId: string, holderNodeId: string, ttlMs?: number): LeaseInfo {
     const result = this.db.tx(() => {
       const task = this.mustTaskRow(taskId);
       const lease = this.db.raw.prepare('SELECT * FROM wf_leases WHERE task_id = ?').get(taskId) as any;
@@ -666,7 +686,7 @@ export class WorkflowEngine {
       const leaseEpoch = lease ? Number(lease.lease_epoch) + 1 : Math.max(1, Number(task.lease_epoch ?? 1));
       const baseToken = Math.max(Number(task.fencing_token), lease ? Number(lease.fencing_token) : 0);
       const fencingToken = baseToken + 1;
-      const expiresAt = now + ttlMs;
+      const expiresAt = now + (ttlMs ?? this.defaultLeaseTtlMs);
 
       if (lease) {
         this.db.raw
@@ -694,7 +714,7 @@ export class WorkflowEngine {
     return result;
   }
 
-  renewLease(taskId: string, holderNodeId: string, fencingToken: number, ttlMs = 90_000): boolean {
+  renewLease(taskId: string, holderNodeId: string, fencingToken: number, ttlMs?: number): boolean {
     return this.db.tx(() => {
       const task = this.mustTaskRow(taskId);
       const lease = this.db.raw.prepare('SELECT * FROM wf_leases WHERE task_id = ?').get(taskId) as any;
@@ -708,7 +728,7 @@ export class WorkflowEngine {
       }
       if (Number(lease.expires_at) <= now) return false;
 
-      const expiresAt = now + ttlMs;
+      const expiresAt = now + (ttlMs ?? this.defaultLeaseTtlMs);
       this.db.raw
         .prepare('UPDATE wf_leases SET expires_at = ?, updated_at = ? WHERE task_id = ?')
         .run(expiresAt, now, taskId);
@@ -1350,7 +1370,7 @@ export class WorkflowEngine {
     | { outcome: 'failed'; error: PigException }
     | { outcome: 'cancelled' }
   > {
-    const maxAttempts = Math.max(1, Number(step.retry?.maxAttempts ?? 2));
+    const maxAttempts = Math.max(1, Number(step.retry?.maxAttempts ?? this.defaultMaxStepAttempts));
     const baseBackoffMs = Math.max(1, Number(step.retry?.backoffMs ?? 50));
     const isLlm = step.kind === 'llm' || Boolean(step.requiresModel);
 
@@ -1571,6 +1591,7 @@ export class WorkflowEngine {
   > {
     const row = this.mustTaskRow(taskId);
     const kind = step.kind ?? 'capability';
+    const stepTimeoutMs = step.timeoutMs ?? (this.defaultStepTimeoutMs > 0 ? this.defaultStepTimeoutMs : undefined);
 
     if (kind === 'approval') {
       if (approvedEntry) {
@@ -1610,7 +1631,7 @@ export class WorkflowEngine {
         if (this.provider && typeof this.provider.complete === 'function') {
           raw = await withTimeout(
             this.provider.complete({ ...req, signal: ctx.signal }),
-            step.timeoutMs,
+            stepTimeoutMs,
             ctx.signal,
           );
         } else {
@@ -1620,7 +1641,7 @@ export class WorkflowEngine {
               caller: ctx.caller,
               permitTicket: approvedEntry?.record.permitTicket,
             }),
-            step.timeoutMs,
+            stepTimeoutMs,
             ctx.signal,
           );
         }
@@ -1773,10 +1794,10 @@ export class WorkflowEngine {
           permitTicket,
           fencingToken: ctx.fencingToken,
           idempotencyKey: `${taskId}:${stepIndex}:${step.stepId}`,
-          timeoutMs: step.timeoutMs,
+          timeoutMs: stepTimeoutMs,
           riskClass: step.sideEffectClass,
         }),
-        step.timeoutMs,
+        stepTimeoutMs,
         ctx.signal,
       );
       return { kind: 'output', output };

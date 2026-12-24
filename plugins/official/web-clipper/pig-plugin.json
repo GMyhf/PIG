@@ -1,0 +1,47 @@
+{
+  "manifestVersion": 1,
+  "pluginId": "official.web-clipper",
+  "name": "网页正文剪藏与归档",
+  "version": "1.0.0",
+  "kind": "capability-suite",
+  "deliveryClass": "official_plugin",
+  "description": "抓取网页并剔除脚本与导航噪音提取干净正文，自动归档 Markdown 到 DataCore 并支持带来源摘要。",
+  "defaultEnabled": true,
+  "permissions": ["network:external", "vault:write"],
+  "configSchema": [
+    { "key": "namespace", "label": "DataCore 归档命名空间", "type": "string", "default": "knowledge", "help": "剪藏正文 Markdown 写入的 DataCore namespace" }
+  ],
+  "capabilities": [
+    {
+      "capabilityId": "web.extract",
+      "script": "adapters/extract.mjs",
+      "riskClass": "read_only",
+      "description": "提取网页干净正文并归档 Markdown 到 DataCore（归档失败不阻断返回）",
+      "timeoutMs": 30000,
+      "defaultConfig": { "namespace": "knowledge" },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "html": { "type": "string" },
+          "namespace": { "type": "string" }
+        }
+      }
+    },
+    {
+      "capabilityId": "web.summarize_source",
+      "script": "adapters/summarize-source.mjs",
+      "riskClass": "read_only",
+      "description": "提取网页正文并用 LLM 生成带来源链接的摘要（LLM 不可用时诚实回退前 600 字）",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "html": { "type": "string" }
+        }
+      }
+    }
+  ]
+}

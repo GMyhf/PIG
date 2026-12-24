@@ -1,0 +1,107 @@
+{
+  "ok": true,
+  "verifiedAt": "2026-12-24T18:47:03.059Z",
+  "startedAt": "2026-12-24T18:46:47.505Z",
+  "durationMs": 15115,
+  "exitCode": 0,
+  "signed": false,
+  "emulatorConnected": false,
+  "hdcListTargets": "[Empty]",
+  "tree": "tree-fa3bdabe8eb6ca71",
+  "task": "harmony-arkts-build",
+  "project": {
+    "dir": "D:\\Work\\PIG\\platforms\\harmonyos",
+    "bundleName": "com.pig.companion",
+    "versionName": "1.0.0",
+    "deviceTypes": [
+      "phone",
+      "tablet"
+    ],
+    "sdkTarget": "6.1.1(24)",
+    "permissions": [
+      "ohos.permission.INTERNET",
+      "ohos.permission.MICROPHONE"
+    ]
+  },
+  "toolchain": {
+    "devEcoHome": "D:\\Code\\DevEco Studio",
+    "nodeVersion": "v18.20.1",
+    "hvigorVersion": "6.24.3",
+    "hvigorOhosPluginVersion": "6.24.3",
+    "sdk": {
+      "displayName": "HarmonyOS 6.1.1",
+      "apiVersion": "24",
+      "version": "6.1.1.125",
+      "releaseType": "Release",
+      "sdkDir": "D:\\Code\\DevEco Studio\\sdk\\default"
+    }
+  },
+  "build": {
+    "exitCode": 0,
+    "command": "D:\\Code\\DevEco Studio\\tools\\node\\node.exe D:\\Code\\DevEco Studio\\tools\\hvigor\\bin\\hvigorw.js assembleHap --mode module -p product=default -p buildMode=debug --no-daemon",
+    "args": [
+      "assembleHap",
+      "--mode",
+      "module",
+      "-p",
+      "product=default",
+      "-p",
+      "buildMode=debug",
+      "--no-daemon"
+    ],
+    "cwd": "D:\\Work\\PIG\\platforms\\harmonyos",
+    "buildMode": "debug",
+    "signingConfigInRepo": false,
+    "externalSigningInjected": false,
+    "signed": false,
+    "hap": {
+      "path": "D:\\Work\\PIG\\platforms\\harmonyos\\entry\\build\\default\\outputs\\default\\entry-default-unsigned.hap",
+      "relativePath": "platforms/harmonyos/entry/build/default/outputs/default/entry-default-unsigned.hap",
+      "fileName": "entry-default-unsigned.hap",
+      "sizeBytes": 1878767,
+      "sizeKB": 1834.73,
+      "sha256": "df61d85803fbfa060687cbb07976780393f6af2fc4447c742faeb81c4eb124ed",
+      "signed": false
+    },
+    "logFile": "platforms/harmonyos/build-logs/hvigor-2026-12-24T18-46-47-505Z.log",
+    "buildSuccessLineFound": true,
+    "errorLines": [],
+    "tailOutput": [
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:187:21",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:189:7",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:191:7",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:193:22",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:195:18",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:201:28",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[33mWARN: \u001b[33m\u001b[33mArkTS:WARN File: D:/Work/PIG/platforms/harmonyos/entry/src/main/ets/common/MediaUtils.ets:216:11",
+      " Function may throw exceptions. Special handling is required.",
+      "\u001b[39m\u001b[39m",
+      "\u001b[39m",
+      "> hvigor \u001b[33mWARN: No signingConfig found for product default\u001b[39m"
+    ]
+  },
+  "hdc": {
+    "hdcAvailable": true,
+    "hdcCommand": "D:\\Code\\DevEco Studio\\sdk\\default\\openharmony\\toolchains\\hdc.exe list targets",
+    "hdcExitCode": 0,
+    "hdcRawOutput": "[Empty]",
+    "targets": [],
+    "deviceConnected": false,
+    "emulatorConnected": false
+  },
+  "notes": "未配置 signingConfigs 的未签名 debug HAP 编译验证通过（signed: false）。真机安装需在 DevEco Studio Signing Configs 中配置自动签名后构建/运行。"
+}

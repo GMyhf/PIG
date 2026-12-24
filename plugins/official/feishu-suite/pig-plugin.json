@@ -1,0 +1,84 @@
+{
+  "manifestVersion": 1,
+  "pluginId": "official.feishu",
+  "name": "飞书消息与群机器人",
+  "version": "1.0.0",
+  "kind": "connector",
+  "deliveryClass": "official_plugin",
+  "description": "支持飞书自定义群机器人 Webhook（含签名校验）与应用机器人收发消息、群列表查询。",
+  "defaultEnabled": false,
+  "permissions": ["network:external"],
+  "configSchema": [
+    { "key": "mode", "label": "连接模式（auto/webhook/app）", "type": "string", "default": "auto", "help": "auto 优先使用显式传入的 webhook 或应用参数" },
+    { "key": "webhookUrl", "label": "飞书群机器人 Webhook 地址", "type": "string", "default": "", "help": "形如 https://open.feishu.cn/open-apis/bot/v2/hook/xxxx" },
+    { "key": "webhookSecret", "label": "群机器人签名校验密钥", "type": "secret", "default": "", "help": "可选；填写后请求自动附带 timestamp 与 sign" },
+    { "key": "appId", "label": "飞书自建应用 App ID", "type": "string", "default": "" },
+    { "key": "appSecret", "label": "飞书自建应用 App Secret", "type": "secret", "default": "" },
+    { "key": "defaultChatId", "label": "默认会话 chat_id", "type": "string", "default": "", "help": "发消息或拉取聊天记录未传 chatId 时使用" },
+    { "key": "baseUrl", "label": "飞书 OpenAPI 基础地址", "type": "string", "default": "https://open.feishu.cn/open-apis", "help": "默认官方地址，仅测试时可指向本地模拟服务器" }
+  ],
+  "capabilities": [
+    {
+      "capabilityId": "feishu.webhook_send",
+      "script": "adapters/webhook-send.mjs",
+      "riskClass": "external_side_effect",
+      "description": "通过飞书群自定义机器人 Webhook 发送文本或交互卡片消息",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "title": { "type": "string" },
+          "card": { "type": ["object", "boolean"] },
+          "webhookUrl": { "type": "string" }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "capabilityId": "feishu.send_message",
+      "script": "adapters/send-message.mjs",
+      "riskClass": "external_side_effect",
+      "description": "使用飞书应用身份（tenant_access_token）向指定会话或用户发送消息",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "receiveId": { "type": "string" },
+          "chatId": { "type": "string" },
+          "receiveIdType": { "type": "string", "enum": ["chat_id", "open_id"] },
+          "msgType": { "type": "string", "enum": ["text", "interactive"] },
+          "text": { "type": "string" },
+          "title": { "type": "string" }
+        },
+        "required": ["text"]
+      }
+    },
+    {
+      "capabilityId": "feishu.list_chats",
+      "script": "adapters/list-chats.mjs",
+      "riskClass": "read_only",
+      "description": "获取飞书应用机器人所在的群聊列表",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "capabilityId": "feishu.get_messages",
+      "script": "adapters/get-messages.mjs",
+      "riskClass": "read_only",
+      "description": "获取指定飞书群会话的历史消息并解析文本摘要",
+      "timeoutMs": 30000,
+      "defaultConfig": {},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "chatId": { "type": "string" },
+          "limit": { "type": "number" }
+        }
+      }
+    }
+  ]
+}
