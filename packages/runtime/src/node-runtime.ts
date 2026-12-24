@@ -290,6 +290,7 @@ export class NodeRuntime {
   readonly config: Record<string, any>;
   readonly embeddingModelId: string;
   private transformersEmbeddingHost?: SubprocessUnitHost;
+  private asrUnitHost?: SubprocessUnitHost;
   readonly logger: any;
 
   readonly db: SqliteDb;
@@ -410,12 +411,40 @@ export class NodeRuntime {
       events: this.events,
     });
 
-    // Optional real BGE-M3 neural embedder via isolated SubprocessUnitHost when explicitly configured
+    // 本地已下载模型自动发现：优先 data/models/<key>，其次工作区缓存 .poc-cache/models/<key>，并建立 junction 让 ModelStore 可识别
+    const repoRoot = path.resolve(this.dataDir, '..');
+    const cacheModels = path.join(repoRoot, '.poc-cache', 'models');
+    const modelsDir = path.join(this.dataDir, 'models');
+    fs.mkdirSync(modelsDir, { recursive: true });
+    const linkCachedModel = (key: string, marker: string): string => {
+      const localDir = path.join(modelsDir, key);
+      if (fs.existsSync(path.join(localDir, marker))) return localDir;
+      const cachedDir = path.join(cacheModels, key);
+      if (fs.existsSync(path.join(cachedDir, marker))) {
+        try {
+          if (!fs.existsSync(localDir)) fs.symlinkSync(cachedDir, localDir, 'junction');
+          return localDir;
+        } catch { return cachedDir; }
+      }
+      return localDir;
+    };
+    const bgeResolvedDir = linkCachedModel('embedding-bge-m3-q8', 'config.json');
+    const asrResolvedDir = linkCachedModel('asr-paraformer-zh-int8', 'model.int8.onnx');
+    const asrCfg = (this.config as Record<string, any>).asr ?? {};
     const embCfg = (this.config as Record<string, any>).embedding ?? {};
-    const useTransformersEmbed = embCfg.backend === 'transformers';
-    this.embeddingModelId = useTransformersEmbed ? String(embCfg.modelId || 'Xenova/bge-m3') : DEFAULT_HASH_MODEL_ID;
+
+    // transformers.js 运行库路径（隔离目录安装，核心包零原生依赖）
+    let tfMjsPath = String(embCfg.modulePath || '');
+    if (!tfMjsPath || !fs.existsSync(tfMjsPath)) {
+      const cand = path.join(repoRoot, '.poc-cache', 'embedding-runtime', 'node_modules', '@huggingface', 'transformers', 'dist', 'transformers.node.mjs');
+      if (fs.existsSync(cand)) tfMjsPath = cand;
+    }
+    const bgeModelReady = fs.existsSync(path.join(bgeResolvedDir, 'config.json')) || fs.existsSync(path.join(bgeResolvedDir, 'onnx'));
+    const useTransformersEmbed = embCfg.backend !== 'hash-fallback'
+      && (embCfg.backend === 'transformers' || (bgeModelReady && Boolean(tfMjsPath)));
+    this.embeddingModelId = useTransformersEmbed ? String(embCfg.modelId || 'bge-m3-local-onnx') : DEFAULT_HASH_MODEL_ID;
     if (useTransformersEmbed) {
-      const bgeModelDir = String(embCfg.modelDir || path.join(this.dataDir, 'models', 'embedding-bge-m3-q8'));
+      const bgeModelDir = bgeResolvedDir;
       let unitEntryPath = '';
       try {
         unitEntryPath = pathToFileURL(createRequire(import.meta.url).resolve('@pig/unit-embedding-bge')).href;
@@ -438,7 +467,7 @@ export class NodeRuntime {
         entryPath: tfWrapperPath,
         modelDir: bgeModelDir,
         requestTimeoutMs: 120_000,
-        env: embCfg.modulePath ? { PIG_TRANSFORMERS_MODULE_PATH: String(embCfg.modulePath) } : {},
+        env: tfMjsPath ? { PIG_TRANSFORMERS_MODULE_PATH: pathToFileURL(tfMjsPath).href } : {},
       });
       this.unitHosts.push(this.transformersEmbeddingHost);
     }
@@ -689,6 +718,37 @@ export class NodeRuntime {
     this.unitHostMap['code-exec'] = this.codeExecHost;
     this.unitHostMap['embedding-bge'] = this.embeddingHost;
     this.unitHostMap['echo-unit'] = this.echoHost;
+
+    // 真实本地 Paraformer ASR（sherpa-onnx 原生 ONNX，隔离子进程；仅当模型与原生库都在本机时才挂载）
+    const asrModelDir = asrResolvedDir;
+    const sherpaPkgDir = String(asrCfg.sherpaDir || path.join(repoRoot, '.poc-cache', 'sherpa-runtime', 'node_modules', 'sherpa-onnx-node'));
+    let sherpaMain = '';
+    try {
+      if (fs.existsSync(path.join(sherpaPkgDir, 'package.json'))) {
+        sherpaMain = createRequire(path.join(sherpaPkgDir, 'package.json')).resolve('sherpa-onnx-node');
+      }
+    } catch { sherpaMain = ''; }
+    if (fs.existsSync(path.join(asrModelDir, 'model.int8.onnx')) && sherpaMain) {
+      const asrEntryUrl = pathToFileURL(path.resolve(process.cwd(), 'units/asr-paraformer/dist/index.js')).href;
+      const wrapperPath = path.join(this.unitWrappersDir, 'asr-sherpa-runner.mjs');
+      fs.writeFileSync(wrapperPath, [
+        `import { AsrParaformerUnit } from ${JSON.stringify(asrEntryUrl)};`,
+        'let unit = null;',
+        'export async function run(input, ctx) {',
+        '  if (!unit) unit = new AsrParaformerUnit({ backend: "sherpa", numThreads: 2 });',
+        '  return unit.run({ ...input, backend: "sherpa" }, { modelDir: ctx?.modelDir || input?.modelDir, signal: ctx?.signal });',
+        '}',
+      ].join('\n'), 'utf8');
+      this.asrUnitHost = new SubprocessUnitHost({
+        unitId: 'asr-paraformer-real-onnx',
+        entryPath: wrapperPath,
+        modelDir: asrModelDir,
+        capabilities: ['ai.pig.asr.transcribe'],
+        requestTimeoutMs: 120_000,
+        env: { PIG_SHERPA_MODULE_PATH: pathToFileURL(sherpaMain).href },
+      });
+      this.unitHosts.push(this.asrUnitHost);
+    }
   }
 
   private writeUnitWrappers(): void {
@@ -759,7 +819,7 @@ export class NodeRuntime {
       { networkDependency: 'offline_capable', modelReady: true },
     );
     this.registerCapability(
-      { capabilityId: 'ai.pig.embedding.embed', riskClass: 'read_only', hostOpId: 'embed', timeoutMs: 20_000, unitHost: this.embeddingHost, networkDependency: 'offline_capable' },
+      { capabilityId: 'ai.pig.embedding.embed', riskClass: 'read_only', hostOpId: 'embed', timeoutMs: 120_000, unitHost: this.transformersEmbeddingHost ?? this.embeddingHost, networkDependency: 'offline_capable' },
       { networkDependency: 'offline_capable', modelReady: true },
     );
     this.registerCapability(
@@ -783,6 +843,7 @@ export class NodeRuntime {
     this.registerCapability({
       capabilityId: 'ai.pig.asr.transcribe',
       riskClass: 'read_only',
+      timeoutMs: 120_000,
       handler: async (input: any) => {
         if (input?.backend === 'mock') {
           return {
@@ -792,6 +853,10 @@ export class NodeRuntime {
             text: input?.mockText ?? '',
             transcript: input?.mockText ?? '',
           };
+        }
+        if (this.asrUnitHost) {
+          const out: any = await this.asrUnitHost.execute({ ...input, backend: 'sherpa' }, { timeoutMs: 120_000 });
+          return { ...out, ok: true, backend: 'sherpa', isMock: false };
         }
         throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'ASR sherpa 模型/后端未安装或模型文件缺失（演示请显式使用 ai.pig.asr.transcribe.local-mock）', {
           details: { reason: 'asr_model_unavailable', backend: input?.backend ?? 'sherpa' },
@@ -807,7 +872,12 @@ export class NodeRuntime {
       id: 'subprocess-units',
       dependsOn: [],
       start: async () => {
-        await Promise.allSettled([this.codeExecHost.start(), this.embeddingHost.start()]);
+        await Promise.allSettled([
+          this.codeExecHost.start(),
+          this.embeddingHost.start(),
+          ...(this.transformersEmbeddingHost ? [this.transformersEmbeddingHost.start()] : []),
+          ...(this.asrUnitHost ? [this.asrUnitHost.start()] : []),
+        ]);
       },
       stop: async () => {
         await Promise.allSettled(this.unitHosts.map((h) => h.stop()));

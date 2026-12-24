@@ -442,22 +442,20 @@ EYE_SCALE = {'bead': (1.0, 1.0, 1.0), 'wide': (1.12, 1.12, 1.12), 'half': (1.0, 
 
 def update_eyes(spec):
     mode = spec.get('mode', 'bead')
+    # 'wide' / 'half' 是圆珠眼的缩放变体，不是独立网格键（此前单独写进 EYE_SCALE 却没映射回 bead，导致倾听/思考两眼全空）
+    base_mode = 'bead' if mode in EYE_SCALE else mode
     body_pb = arm.pose.bones['body']
     M = arm.matrix_world @ body_pb.matrix @ body_pb.bone.matrix_local.inverted()
     for side in (0, 1):
         for m, (obj, rest) in EYE_OBJS[side].items():
             objs = obj if isinstance(obj, list) else [obj]
-            show = (m == mode)
+            show = (m == base_mode)
             for o in objs:
                 o.hide_render = not show
             if show:
-                if m in EYE_SCALE:
-                    sx, sy, sz = EYE_SCALE[m]
-                    for o in objs:
-                        o.matrix_world = M @ rest @ Matrix.Diagonal((sx, sy, sz, 1.0))
-                else:
-                    for o in objs:
-                        o.matrix_world = M @ rest
+                sx, sy, sz = EYE_SCALE.get(mode, (1.0, 1.0, 1.0))
+                for o in objs:
+                    o.matrix_world = M @ rest @ Matrix.Diagonal((sx, sy, sz, 1.0))
 
 
 def update_core(spec):
