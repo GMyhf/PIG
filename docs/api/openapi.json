@@ -1,0 +1,4361 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "PIG Runtime Local HTTP, SSE & External Protocol API",
+    "version": "0.1.0",
+    "description": "PIG 非视觉核心运行时本机 HTTP 接口规范。所有请求与响应均基于 JSON，错误统一返回 PigError（code/message/retryable/details）。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:17890",
+      "description": "本地默认端口（pig start --port 17890）"
+    }
+  ],
+  "tags": [
+    {
+      "name": "系统"
+    },
+    {
+      "name": "能力"
+    },
+    {
+      "name": "记忆"
+    },
+    {
+      "name": "上下文"
+    },
+    {
+      "name": "数据"
+    },
+    {
+      "name": "工作流"
+    },
+    {
+      "name": "流式"
+    },
+    {
+      "name": "模型"
+    },
+    {
+      "name": "运维"
+    },
+    {
+      "name": "治理"
+    },
+    {
+      "name": "事件"
+    },
+    {
+      "name": "外部协议"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "本机健康检查（毫秒级同步路径）",
+        "tags": [
+          "系统"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/capabilities": {
+      "get": {
+        "summary": "列出已注册能力描述",
+        "tags": [
+          "能力"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "能力管理（同路径扩展说明）",
+        "tags": [
+          "能力"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/capabilities/invoke": {
+      "post": {
+        "summary": "统一能力调用（经 CapabilityGateway 权限门控与 Once 票核销）",
+        "tags": [
+          "能力"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "capabilityId"
+                ],
+                "properties": {
+                  "capabilityId": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": "object"
+                  },
+                  "permitTicket": {
+                    "type": "string"
+                  },
+                  "targetNodeId": {
+                    "type": "string"
+                  }
+                }
+              },
+              "example": {
+                "capabilityId": "compute.code.exec",
+                "input": {
+                  "language": "node",
+                  "code": "console.log(1+1)"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/propose": {
+      "post": {
+        "summary": "提交记忆（走 Provisional 五护栏）",
+        "tags": [
+          "记忆"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "body"
+                ],
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "sourceKind": {
+                    "type": "string",
+                    "enum": [
+                      "user_stated",
+                      "tool_derived",
+                      "inferred",
+                      "imported"
+                    ]
+                  }
+                }
+              },
+              "example": {
+                "body": "喜欢量子光学",
+                "sourceKind": "user_stated"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/query": {
+      "post": {
+        "summary": "记忆混合检索（支持 channels: hybrid/vector/bm25、slot: memory_core）",
+        "tags": [
+          "记忆"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "query": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer"
+                  },
+                  "channels": {
+                    "type": "string",
+                    "enum": [
+                      "hybrid",
+                      "vector",
+                      "bm25"
+                    ]
+                  },
+                  "slot": {
+                    "type": "string"
+                  }
+                }
+              },
+              "example": {
+                "text": "量子光学",
+                "limit": 5
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/feedback": {
+      "post": {
+        "summary": "记忆反馈（确认/否定/编辑/墓碑）",
+        "tags": [
+          "记忆"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "memoryId": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/memory/graph": {
+      "post": {
+        "summary": "记忆图谱多跳遍历",
+        "tags": [
+          "记忆"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "startEntityId": {
+                    "type": "string"
+                  },
+                  "entityIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/context/snapshot": {
+      "post": {
+        "summary": "组装 ContextSnapshot（7 槽预算与 DataFlow Gate）",
+        "tags": [
+          "上下文"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "profile": {
+                    "type": "string"
+                  },
+                  "totalBudget": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/context/environment": {
+      "post": {
+        "summary": "上报环境情境 Context Broker",
+        "tags": [
+          "上下文"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/data/objects": {
+      "post": {
+        "summary": "创建 Data Core 数据对象（支持 dataBase64）",
+        "tags": [
+          "数据"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "namespace": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "dataBase64": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/data/object": {
+      "get": {
+        "summary": "按 ObjectRef 读取对象正文与元数据",
+        "tags": [
+          "数据"
+        ],
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/data/search": {
+      "post": {
+        "summary": "全文检索（实时复核 ACL 与版本）",
+        "tags": [
+          "数据"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "query"
+                ],
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks": {
+      "post": {
+        "summary": "创建任务（run: true 后台、'sync' 同步等待、false 仅建单）",
+        "tags": [
+          "工作流"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "goal"
+                ],
+                "properties": {
+                  "goal": {
+                    "type": "string"
+                  },
+                  "dag": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "run": {
+                    "oneOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "sync"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "列出任务",
+        "tags": [
+          "工作流"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}": {
+      "get": {
+        "summary": "查询任务详情与步骤状态",
+        "tags": [
+          "工作流"
+        ],
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}/execute": {
+      "post": {
+        "summary": "执行任务 DAG",
+        "tags": [
+          "工作流"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}/resume": {
+      "post": {
+        "summary": "恢复挂起任务（权限批准可附 permitTicket）",
+        "tags": [
+          "工作流"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "interruptId": {
+                    "type": "string"
+                  },
+                  "userDecision": {
+                    "type": "string"
+                  },
+                  "permitTicket": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}/cancel": {
+      "post": {
+        "summary": "协作式取消任务",
+        "tags": [
+          "工作流"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/stream/{taskId}": {
+      "get": {
+        "summary": "订阅任务流式事件（支持 lastSeq 断线补传）",
+        "tags": [
+          "流式"
+        ],
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lastSeq",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（含 : ping 15s 心跳；断线重连用 lastSeq 补传）",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{taskId}/stream": {
+      "get": {
+        "summary": "任务流式事件别名端点",
+        "tags": [
+          "流式"
+        ],
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lastSeq",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（含 : ping 15s 心跳；断线重连用 lastSeq 补传）",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ag-ui/stream/{taskId}": {
+      "get": {
+        "summary": "AG-UI 标准事件流（SSE）",
+        "tags": [
+          "外部协议"
+        ],
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（含 : ping 15s 心跳；断线重连用 lastSeq 补传）",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers": {
+      "get": {
+        "summary": "列出已配置外部模型 Provider（脱敏）",
+        "tags": [
+          "模型"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "添加外部模型 Provider",
+        "tags": [
+          "模型"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "providerId": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "baseUrl": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers/probe": {
+      "post": {
+        "summary": "探测 Provider 可用性",
+        "tags": [
+          "模型"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "providerId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/preflight": {
+      "post": {
+        "summary": "离线 9 项预检报告",
+        "tags": [
+          "运维"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "offlineMode": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/energy": {
+      "get": {
+        "summary": "当前电源快照与能源账本",
+        "tags": [
+          "运维"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/energy/report": {
+      "post": {
+        "summary": "外部/手机电源遥测上报 PowerSnapshot",
+        "tags": [
+          "运维"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "nodeId": {
+                    "type": "string"
+                  },
+                  "batteryPercent": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/policy/audit": {
+      "get": {
+        "summary": "查询审计哈希链与完整性校验结果",
+        "tags": [
+          "治理"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/policy/panic": {
+      "post": {
+        "summary": "急停触发/解除（{ active: true|false }）",
+        "tags": [
+          "治理"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events:ingest": {
+      "post": {
+        "summary": "批量接收远端 CloudEvents（Inbox 幂等去重，返回 deliveredEventIds）",
+        "tags": [
+          "事件"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "consumerId": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "MCP JSON-RPC 2.0 端点（initialize / tools/list / tools/call）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "id": {},
+                  "method": {
+                    "type": "string"
+                  },
+                  "params": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mcp": {
+      "post": {
+        "summary": "MCP JSON-RPC 2.0 别名端点",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/a2a": {
+      "post": {
+        "summary": "A2A JSON-RPC 2.0 端点（message/send / tasks/get / tasks/cancel）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/a2a": {
+      "post": {
+        "summary": "A2A JSON-RPC 2.0 别名端点",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "jsonrpc": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ui/overview": {
+      "get": {
+        "summary": "总控制台聚合概览",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ui/chat": {
+      "post": {
+        "summary": "控制台/猪球对话（chat 或 agent 模式）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ui/demo-approval-task": {
+      "post": {
+        "summary": "一键创建权限审批演示任务",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/approvals": {
+      "get": {
+        "summary": "列出挂起待审批的任务与精确参数",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/approvals/resolve": {
+      "post": {
+        "summary": "审批四按钮恢复/拒绝（签发 Once 票或 deny）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "taskId",
+                  "decision"
+                ],
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approve_once",
+                      "approve_task",
+                      "approve_persistent",
+                      "deny"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/display/inbox": {
+      "get": {
+        "summary": "通知收件箱列表",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/display/notify": {
+      "post": {
+        "summary": "发送测试通知（经主动服务免打扰路由）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/display/events": {
+      "get": {
+        "summary": "DisplayCore UI 事件 SSE 实时流（气泡/通知/换肤）",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE 事件流（含 : ping 15s 心跳；断线重连用 lastSeq 补传）",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pet/state": {
+      "get": {
+        "summary": "读取悬浮球状态与皮肤",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pet/skin": {
+      "post": {
+        "summary": "切换猪球皮肤（mecha / mochi）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "skin": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pet/bubble": {
+      "post": {
+        "summary": "推送猪球气泡消息到所有悬浮球窗口",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pet/chat": {
+      "post": {
+        "summary": "猪球快捷对话（支持免模型本地指令）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "summary": "垂类模型目录、已安装与拉取任务进度",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/pull": {
+      "post": {
+        "summary": "显式启动垂类模型下载或本地文件导入",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "modelKey": {
+                    "type": "string"
+                  },
+                  "filePath": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/routines": {
+      "get": {
+        "summary": "自动化日程规则列表",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "新建自动化日程规则",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/routines/toggle": {
+      "post": {
+        "summary": "启停日程规则",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "ruleId": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/settings": {
+      "get": {
+        "summary": "读取脱敏系统配置与 UI 偏好",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "合并保存非秘密系统配置与 UI 偏好",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/topology": {
+      "get": {
+        "summary": "组网拓扑实时探测（节点、链路、延迟）",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/probe": {
+      "post": {
+        "summary": "立即重新探测拓扑并广播事件",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/nodes": {
+      "post": {
+        "summary": "添加自定义组网节点",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/remove-node": {
+      "post": {
+        "summary": "移除组网节点",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/test-link": {
+      "post": {
+        "summary": "对目标节点执行真实链路/远程调用测试",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [
+                  "nodeId"
+                ],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/ssh-aliases": {
+      "get": {
+        "summary": "读取本机 SSH config 可用别名",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mesh/demo": {
+      "get": {
+        "summary": "三方模拟网格运行状态",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "启动/停止三方模拟网格（子进程自动回收）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/wallpaper": {
+      "get": {
+        "summary": "桌面壁纸叠加动画状态",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "开启/关闭壁纸接入动画并自动恢复",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/wallpaper/preview": {
+      "post": {
+        "summary": "生成壁纸叠加预览图（不改桌面）",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pet/history": {
+      "get": {
+        "summary": "读取浮窗持久化聊天与审批历史",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "追加或清空浮窗历史记录",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pet/radial-actions": {
+      "get": {
+        "summary": "获取小猪右键圆环已注册动作",
+        "tags": [
+          "外部协议"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "注册/移除/执行圆环动作（供 Unit 与插件自动注册）",
+        "tags": [
+          "外部协议"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PigErrorResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "details": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

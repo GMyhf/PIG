@@ -1,0 +1,26 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>PIG 界面视觉 Demo 对比台</title>
+<style>
+body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:#ECEEF1;color:#17191E}
+header{position:sticky;top:0;z-index:10;background:#fff;border-bottom:1px solid #D6DAE1;padding:12px 20px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header strong{font-size:16px;margin-right:12px}
+button{padding:8px 14px;border:1px solid #C8CDD5;background:#F7F8FA;border-radius:5px;font-size:13px;font-weight:600;cursor:pointer;color:#23272F}
+button.on{background:#17191E;color:#fff;border-color:#17191E}
+.wrap{padding:16px 20px}
+.info-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.info-card{background:#fff;border:1px solid #D6DAE1;border-radius:6px;padding:12px;font-size:12px;line-height:1.5}
+.info-card p{margin:5px 0;color:#555D69}.info-card p.b{color:#23272F}
+.info-card a{color:#1D4ED8;text-decoration:none;font-weight:600}
+.stage{width:100%;height:82vh;min-height:680px;border:1px solid #C8CDD5;border-radius:8px;background:#fff;overflow:hidden}
+iframe{width:100%;height:100%;border:0;transform-origin:0 0;}
+</style></head><body>
+<header><strong>PIG 视觉 Demo 对比台</strong><button data-f="A-swiss-instrument.html" class="on">A · 瑞士仪器 · 中性浅灰软件</button><button data-f="B-precision-tool.html" class="">B · 精密工具 · 白灰面板蓝选</button><button data-f="C-dark-instrument.html" class="">C · 暗室专业台 · 深灰琥珀仪器</button><button data-f="D-modular-colorkey.html" class="">D · 工业色标 · OP-1 功能色键</button><button data-f="brand-pet-board.html">标志与猪球近看板</button></header>
+<div class="wrap">
+  <div class="info-grid"><div class="info-card"><b>A · 瑞士仪器 · 中性浅灰软件</b><p>参照：Linear（2020–2021 中性灰键盘流界面）+ Braun 仪器面板 + Müller-Brockmann 网格</p><p class="b">最像一台精密桌面软件：浅冷灰工作区、白面板、细灰线、墨黑主按钮，钴蓝只给焦点与链接。</p><a href="A-swiss-instrument.html" target="_blank">单独全屏打开 A →</a></div><div class="info-card"><b>B · 精密工具 · 白灰面板蓝选</b><p>参照：Figma UI2 设计系统（2020–2021 公开版）+ 经典桌面设计工具画布/工具栏分离</p><p class="b">主画布纯白、侧栏冷灰、小圆角紧凑控件，用软件用户熟悉的亮蓝做选中与主操作色。</p><a href="B-precision-tool.html" target="_blank">单独全屏打开 B →</a></div><div class="info-card"><b>C · 暗室专业台 · 深灰琥珀仪器</b><p>参照：Ableton Live 11（2020–2021）扁平功能面板 + Braun 深色仪器（琥珀键色而非霓虹蓝）</p><p class="b">深石墨灰分层、琥珀色功能键高亮，适合终端旁挂和夜间值守；无发光霓虹、无纯黑刺眼反差。</p><a href="C-dark-instrument.html" target="_blank">单独全屏打开 C →</a></div><div class="info-card"><b>D · 工业色标 · OP-1 功能色键</b><p>参照：Teenage Engineering OP-1（2011–2012）固定功能色编码 + 工业模块面板（色随功能走，不做装饰彩虹）</p><p class="b">机器灰外壳感面板 + 白模块，给四个固定领域绑定专属色签（蓝=上下文、绿=能源、橙=权限、墨黑=执行）。</p><a href="D-modular-colorkey.html" target="_blank">单独全屏打开 D →</a></div></div>
+  <div class="stage"><iframe id="fr" src="A-swiss-instrument.html" scrolling="no"></iframe></div>
+</div>
+<script>
+const btns=[...document.querySelectorAll('header button')], fr=document.getElementById('fr');
+btns.forEach(b=>b.onclick=()=>{btns.forEach(x=>x.classList.remove('on'));b.classList.add('on');fr.src=b.dataset.f;});
+function fit(){const w=fr.parentElement.clientWidth, h=fr.parentElement.clientHeight;const isBrand=fr.src.includes('brand-pet');const W=isBrand?1440:1600,H=isBrand?900:1000;const s=Math.min(w/W,h/H);fr.style.width=W+'px';fr.style.height=H+'px';fr.style.transform='scale('+s+')';fr.style.position='absolute';fr.style.left=Math.max(0,(w-W*s)/2)+'px';fr.style.top=Math.max(0,(h-H*s)/2)+'px';}
+window.addEventListener('resize',fit);fr.onload=fit;fit();
+</script></body></html>

@@ -1,0 +1,137 @@
+{
+  "body": {
+    "w": 118,
+    "h": 125,
+    "piv": [
+      0.5,
+      0.5
+    ],
+    "anchor": [
+      0,
+      0
+    ],
+    "base_angle": 0,
+    "space": "body",
+    "layer": 3
+  },
+  "leg_l": {
+    "w": 61,
+    "h": 68,
+    "piv": [
+      0.48,
+      0.16
+    ],
+    "anchor": [
+      -25,
+      30
+    ],
+    "base_angle": 3,
+    "space": "body",
+    "layer": 1
+  },
+  "leg_r": {
+    "w": 61,
+    "h": 68,
+    "piv": [
+      0.52,
+      0.16
+    ],
+    "anchor": [
+      25,
+      30
+    ],
+    "base_angle": -3,
+    "space": "body",
+    "layer": 1
+  },
+  "tail": {
+    "w": 46,
+    "h": 38,
+    "piv": [
+      0.14,
+      0.76
+    ],
+    "anchor": [
+      48,
+      22
+    ],
+    "base_angle": 0,
+    "space": "body",
+    "layer": 0
+  },
+  "arm_l": {
+    "w": 41,
+    "h": 62,
+    "piv": [
+      0.5,
+      0.18
+    ],
+    "anchor": [
+      -48,
+      -24
+    ],
+    "base_angle": -10,
+    "space": "body",
+    "layer": 4
+  },
+  "arm_r": {
+    "w": 41,
+    "h": 62,
+    "piv": [
+      0.5,
+      0.18
+    ],
+    "anchor": [
+      48,
+      -24
+    ],
+    "base_angle": 10,
+    "space": "body",
+    "layer": 4
+  },
+  "ear_l": {
+    "w": 62,
+    "h": 59,
+    "piv": [
+      0.5,
+      0.78
+    ],
+    "anchor": [
+      -40,
+      -106
+    ],
+    "base_angle": -12,
+    "space": "head",
+    "layer": 2
+  },
+  "ear_r": {
+    "w": 62,
+    "h": 59,
+    "piv": [
+      0.5,
+      0.78
+    ],
+    "anchor": [
+      40,
+      -106
+    ],
+    "base_angle": 12,
+    "space": "head",
+    "layer": 2
+  },
+  "head": {
+    "w": 176,
+    "h": 128,
+    "piv": [
+      0.5,
+      0.88
+    ],
+    "anchor": [
+      0,
+      -36
+    ],
+    "base_angle": 0,
+    "space": "head_self",
+    "layer": 5
+  }
+}

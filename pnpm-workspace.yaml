@@ -1,0 +1,11 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "adapters/*"
+  - "units/*"
+
+strictDepBuilds: false
+allowBuilds:
+  esbuild: true
+onlyBuiltDependencies:
+  - "esbuild"

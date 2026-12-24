@@ -1,0 +1,23 @@
+{
+  "insertMiddle": {
+    "text": "abcdXef",
+    "cursorPos": 5
+  },
+  "clickPos2": 2,
+  "dragSelectExact": {
+    "selStart": 2,
+    "cursorPos": 5,
+    "selected": "cdX"
+  },
+  "afterDeleteSel": "abef",
+  "imeComposingState": {
+    "composing": "",
+    "inputText": "abef"
+  },
+  "imeAfterSpace": {
+    "inputText": "abef",
+    "cursorPos": 2
+  },
+  "closedByEsc": null,
+  "noTraceback": true
+}

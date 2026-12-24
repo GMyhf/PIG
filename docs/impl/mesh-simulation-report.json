@@ -1,0 +1,119 @@
+{
+  "startedAt": "2026-12-24T04:33:01.457Z",
+  "topologyParticipants": [
+    {
+      "role": "本机主节点",
+      "nodeId": "node_pc_hub",
+      "type": "真实本机 NodeRuntime 进程",
+      "bridge": "HTTP + L2 HTTP/2"
+    },
+    {
+      "role": "SSH WebServer 节点",
+      "nodeId": "ssh:webserver",
+      "type": "真实远端服务器（SSH 别名 webserver）",
+      "bridge": "真实 SSH 加密连接（远端内存执行，零落盘文件）"
+    },
+    {
+      "role": "模拟器节点",
+      "nodeId": "node_emulator_device",
+      "type": "模拟器设备画像节点（独立 OS 进程 NodeRuntime）",
+      "bridge": "HTTP + L2 HTTP/2",
+      "honestNote": "电脑当前未安装 ADB、未运行安卓模拟器进程，故以独立 Node 进程承载移动设备画像（如实标注为进程级模拟）"
+    }
+  ],
+  "checks": [
+    {
+      "name": "1. 本机与真实 SSH WebServer 建立加密连接",
+      "passed": true,
+      "evidence": {
+        "远端主机名": "webserver",
+        "系统架构": "linux/x64",
+        "CPU核数": 4,
+        "负载load1": 0.37,
+        "远端桥PID": 769499,
+        "本机PID": 19768,
+        "首连RTT毫秒": 720
+      }
+    },
+    {
+      "name": "2. 本机 Gateway 经 SSH 调用远端服务器真实计算",
+      "passed": true,
+      "evidence": {
+        "计算结果平方和": 385,
+        "远端计算进程PID": 769499,
+        "远端主机": "webserver"
+      }
+    },
+    {
+      "name": "3. 本机与模拟器节点跨 OS 进程 HTTP 能力互通",
+      "passed": true,
+      "evidence": {
+        "模拟器进程PID": 20360,
+        "本机进程PID": 19768,
+        "电量模拟读数": 86,
+        "调用延迟ms": 18
+      }
+    },
+    {
+      "name": "4. 本机经 L2 HTTP/2 通道调用模拟器节点",
+      "passed": true,
+      "evidence": {
+        "远端返回PID": 20360,
+        "传输通道": "h2:// HTTP/2"
+      }
+    },
+    {
+      "name": "5. 跨节点 Once 执行票审批与防重放执行闭环",
+      "passed": true,
+      "evidence": {
+        "审批前状态": "paused_input_required",
+        "签发Once票恢复后": "succeeded",
+        "模拟器远端副作用实际次数": 1,
+        "核销位置": "模拟器执行端原子核销"
+      }
+    },
+    {
+      "name": "6a. 模拟器掉线后本机探测到离线，本机与 SSH 服务器仍保持在线",
+      "passed": true,
+      "evidence": {
+        "模拟器端口探测": "离线",
+        "本机健康": true,
+        "SSH节点在线": true
+      }
+    },
+    {
+      "name": "6b. 模拟器重启后跨节点调用自动恢复",
+      "passed": true,
+      "evidence": {
+        "新模拟器PID": 26300,
+        "恢复后电量读取": 86
+      }
+    }
+  ],
+  "topologyTimeline": [
+    {
+      "t": "三方在线",
+      "local": "online",
+      "ssh": "online",
+      "emulator": "online"
+    },
+    {
+      "t": "模拟器节点掉线（进程终止模拟断网）",
+      "local": "online",
+      "ssh": "online",
+      "emulator": "offline"
+    },
+    {
+      "t": "模拟器节点重启并重新入网格",
+      "local": "online",
+      "ssh": "online",
+      "emulator": "online"
+    }
+  ],
+  "summary": {
+    "total": 7,
+    "passed": 7,
+    "failed": 0
+  },
+  "finishedAt": "2026-12-24T04:33:03.595Z"
+}

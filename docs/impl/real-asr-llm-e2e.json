@@ -1,0 +1,31 @@
+{
+  "testedAt": "2026-12-23T19:16:17.838Z",
+  "modelKey": "asr-paraformer-zh-int8",
+  "modelFileSha256Verified": true,
+  "modelPullSeconds": 27.6,
+  "sha256VerifiedFlagOnPull": true,
+  "wavFile": "tts-zh-16k.wav",
+  "subprocessIsolation": {
+    "childPid": 7044,
+    "parentPid": 13036,
+    "pidSeparated": true
+  },
+  "asrLatencyMs": 2621,
+  "asrModelId": "paraformer-zh-int8",
+  "isMockAsr": false,
+  "transcribedText": "今天我们讨论冷原子物理与激光制冷技术以及玻色爱因斯坦凝聚",
+  "rawText": "今天我们讨论冷原子物理与激光遇冷技术以及波瑟爱因斯坦凝聚",
+  "segments": 2,
+  "correctionsApplied": [
+    "玻色爱因斯坦",
+    "激光制冷"
+  ],
+  "mainProcessHeartbeatDuringAsr": {
+    "samples": 68,
+    "meanMs": 0.3,
+    "maxMs": 11.31
+  },
+  "memoryQueryHitCount": 1,
+  "externalLlmModelUsed": "doubao-seed-2-1-lite-260915",
+  "externalLlmSummary": "本次会议围绕冷原子物理、激光制冷技术以及玻色-爱因斯坦凝聚相关学术主题展开讨论。"
+}

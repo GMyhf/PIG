@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1600px; height: 1120px; overflow: hidden;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: radial-gradient(1200px 700px at 20% -10%, #3d2b75 0%, #241b45 48%, #191332 100%);
+    color: #f5f1ff; padding: 38px 44px;
+  }
+  .head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 26px; }
+  .head h1 { font-size: 32px; font-weight: 800; letter-spacing: 1px; }
+  .head h1 span { color: #ffd966; }
+  .head p { font-size: 15px; color: #c9bdef; margin-top: 8px; }
+  .ref-chip { display: flex; align-items: center; gap: 12px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14); border-radius: 14px; padding: 8px 16px 8px 10px; }
+  .ref-chip img { width: 52px; height: 48px; object-fit: contain; border-radius: 8px; background: #fff; }
+  .ref-chip div { font-size: 13px; color: #e3d8ff; line-height: 1.45; }
+
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; }
+  .card {
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14);
+    border-radius: 24px; padding: 22px 22px 20px; position: relative;
+    box-shadow: 0 18px 40px rgba(10,5,30,.35);
+  }
+  .badge { position: absolute; top: 18px; left: 18px; z-index: 2; background: #7c5cff; color: #fff; font-weight: 700; font-size: 14px; padding: 4px 12px; border-radius: 999px; }
+  .icon-stage { display: flex; align-items: center; justify-content: center; padding: 10px 0 14px; }
+  .icon-stage img { width: 256px; height: 256px; object-fit: contain; border-radius: 56px; filter: drop-shadow(0 18px 26px rgba(0,0,0,.35)); }
+  .card h2 { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+  .card .sub { font-size: 13.5px; color: #cbbef2; line-height: 1.5; height: 42px; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .tags span { font-size: 12px; color: #e9e2ff; background: rgba(124,92,255,.28); border: 1px solid rgba(164,140,255,.35); padding: 3px 9px; border-radius: 999px; }
+
+  .sizes { margin-top: 16px; border-top: 1px dashed rgba(255,255,255,.16); padding-top: 14px; }
+  .sizes-label { font-size: 12px; color: #b7a7e8; margin-bottom: 10px; }
+  .size-row { display: flex; align-items: center; justify-content: space-between; }
+  .taskbar { display: flex; align-items: center; gap: 12px; background: #171129; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; padding: 7px 12px; }
+  .taskbar img { display: block; }
+  .light-chip { background: #f3efff; border-radius: 10px; padding: 6px 10px; display: flex; gap: 10px; align-items: center; }
+
+  .bottom { margin-top: 24px; display: grid; grid-template-columns: 1.15fr 1fr; gap: 24px; }
+  .panel { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: 20px; padding: 18px 24px; display: flex; align-items: center; gap: 24px; }
+  .panel h3 { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+  .panel p { font-size: 13px; color: #cbbef2; line-height: 1.55; }
+  .bubble-wrap { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+  .bubble { position: relative; background: #fff; color: #4b2e83; border-radius: 18px; padding: 10px 14px; box-shadow: 0 10px 24px rgba(0,0,0,.3); }
+  .bubble img { width: 112px; height: 104px; object-fit: contain; display: block; }
+  .bubble::after { content: ''; position: absolute; bottom: -10px; left: 34px; border-width: 10px 10px 0 0; border-style: solid; border-color: #fff transparent transparent transparent; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1><span>“猪降临…”</span> 灵感 Logo / 图标方案</h1>
+      <p>提取经典梗图三要素：金色天使光环 · 深紫舞台幕布 V 字拉开 · 四芒星闪光 ｜ 全部无英文字母</p>
+    </div>
+    <div class="ref-chip">
+      <img src="../references/ref-meme-zhujianglin.png" alt="原梗图">
+      <div>参考原型<br>经典表情包「猪降临…」</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <span class="badge">A</span>
+      <div class="icon-stage"><img src="ai-gen/logo-zhujianglin/clean/A-icon.png"></div>
+      <h2>奶白圣光猪 · 无字图标</h2>
+      <div class="sub">奶白圆润小猪踏在云朵上，头顶金环，深紫幕布与光束打底，圣洁又呆萌。</div>
+      <div class="tags"><span>白色主猪</span><span>深紫渐变</span><span>无文字</span></div>
+      <div class="sizes">
+        <div class="sizes-label">任务栏 64px / 32px · 托盘 32px</div>
+        <div class="size-row">
+          <div class="taskbar"><img src="ai-gen/logo-zhujianglin/clean/A-64.png" width="40" height="40"><img src="ai-gen/logo-zhujianglin/clean/A-32.png" width="24" height="24"></div>
+          <div class="light-chip"><img src="ai-gen/logo-zhujianglin/clean/A-32.png" width="22" height="22"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <span class="badge">B</span>
+      <div class="icon-stage"><img src="ai-gen/logo-zhujianglin/clean/B-icon.png"></div>
+      <h2>经典粉猪 · 原梗精修图标</h2>
+      <div class="sub">最接近原梗构图：粉猪居中、两侧深紫幕布束起、白底十字星光，干净对称。</div>
+      <div class="tags"><span>粉色原梗</span><span>构图最正</span><span>无文字</span></div>
+      <div class="sizes">
+        <div class="sizes-label">任务栏 64px / 32px · 托盘 32px</div>
+        <div class="size-row">
+          <div class="taskbar"><img src="ai-gen/logo-zhujianglin/clean/B-64.png" width="40" height="40"><img src="ai-gen/logo-zhujianglin/clean/B-32.png" width="24" height="24"></div>
+          <div class="light-chip"><img src="ai-gen/logo-zhujianglin/clean/B-32.png" width="22" height="22"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <span class="badge">C</span>
+      <div class="icon-stage"><img src="ai-gen/logo-zhujianglin/clean/C-icon.png"></div>
+      <h2>机械猪球 · 桌宠联动降临</h2>
+      <div class="sub">默认皮肤机械猪球戴天使光环悬浮登场，粉色耳麦 + 蓝眼面罩辨识度高。</div>
+      <div class="tags"><span>机械猪球</span><span>IP 一致</span><span>无文字</span></div>
+      <div class="sizes">
+        <div class="sizes-label">任务栏 64px / 32px · 托盘 32px</div>
+        <div class="size-row">
+          <div class="taskbar"><img src="ai-gen/logo-zhujianglin/clean/C-64.png" width="40" height="40"><img src="ai-gen/logo-zhujianglin/clean/C-32.png" width="24" height="24"></div>
+          <div class="light-chip"><img src="ai-gen/logo-zhujianglin/clean/C-32.png" width="22" height="22"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <span class="badge">D</span>
+      <div class="icon-stage"><img src="ai-gen/logo-zhujianglin/clean/D-icon.png"></div>
+      <h2>原梗复刻贴纸 · 带手写字</h2>
+      <div class="sub">高清重绘原梗，手写字“猪降临…”书写准确；也有纯透明底贴纸文件可用。</div>
+      <div class="tags"><span>手写原梗</span><span>彩蛋贴纸</span><span>透明底已出</span></div>
+      <div class="sizes">
+        <div class="sizes-label">任务栏 64px / 32px · 托盘 32px</div>
+        <div class="size-row">
+          <div class="taskbar"><img src="ai-gen/logo-zhujianglin/clean/D-64.png" width="40" height="40"><img src="ai-gen/logo-zhujianglin/clean/D-32.png" width="24" height="24"></div>
+          <div class="light-chip"><img src="ai-gen/logo-zhujianglin/clean/D-32.png" width="22" height="22"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <div class="panel">
+      <div class="bubble-wrap">
+        <div class="bubble"><img src="ai-gen/logo-zhujianglin/clean/D-sticker.png"></div>
+      </div>
+      <div>
+        <h3>彩蛋玩法建议：图标与“降临贴纸”分开用</h3>
+        <p>软件主 Logo 选 A / B / C 里干净的无字图标；D 这张「猪降临…」透明贴纸留给猪球上线问候、开机启动气泡、任务完成庆祝或表情面板——梗用在最妙的地方，Logo 缩小也不被字拖累。</p>
+      </div>
+    </div>
+    <div class="panel" style="justify-content: space-between;">
+      <div>
+        <h3>深紫主色无缝衔接</h3>
+        <p>幕布深紫（#3B2A6E）+ 金环奶黄（#FFD966）+ 粉猪/粉耳点缀，正好接上你之前选的紫粉柔色系界面。</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

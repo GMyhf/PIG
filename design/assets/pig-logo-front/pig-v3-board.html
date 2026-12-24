@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1600px; height: 1260px; overflow: hidden; padding: 34px 40px;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #f7f3ff;
+    background: radial-gradient(1100px 700px at 15% 0%, #3f2c7a 0%, #261b49 50%, #1b1334 100%); }
+  h1 { font-size: 29px; font-weight: 800; }
+  h1 em { color: #ffb9a8; font-style: normal; }
+  .sub { font-size: 14px; color: #cbbef2; margin-top: 6px; }
+  .layout { display: grid; grid-template-columns: 0.92fr 1.45fr; gap: 24px; margin-top: 22px; }
+  .card { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: 22px; padding: 20px 22px; }
+  .card h2 { font-size: 18px; font-weight: 700; margin-bottom: 12px; }
+  .ba { display: grid; grid-template-rows: 1fr 1fr; gap: 14px; }
+  .shot { background: #f6f2ff; border-radius: 16px; overflow: hidden; text-align: center; position: relative; }
+  .shot img { width: 100%; height: 360px; object-fit: contain; display: block; }
+  .shot .lbl { position: absolute; top: 10px; left: 10px; font-size: 12.5px; font-weight: 700; padding: 4px 11px; border-radius: 999px; background: rgba(59,42,110,.88); color: #fff; }
+  .shot .lbl.bad { background: rgba(190,60,90,.88); }
+  .shot .lbl.good { background: rgba(48,160,110,.9); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .mini { background: #f6f2ff; border-radius: 14px; overflow: hidden; text-align: center; }
+  .mini img { width: 100%; height: 236px; object-fit: contain; display: block; }
+  .mini div { font-size: 13px; font-weight: 700; color: #4b2e83; padding: 6px 0 8px; }
+  .files { margin-top: 16px; font-size: 13.5px; color: #e6deff; line-height: 1.8; }
+  code { background: rgba(0,0,0,.26); color: #ffd2c5; padding: 1px 7px; border-radius: 6px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+  <div>
+    <h1>耳朵折叠修复 + 身体拉长版 · <em>耳朵特写前后对比</em></h1>
+    <div class="sub">耳根嵌进头里、整片耳壳悬在头表外约 0.09~0.20 单位再向前下折，粉色在凹面内部，外圈肉色厚卷边 ｜ 身体前后拉长 30%</div>
+  </div>
+
+  <div class="layout">
+    <div class="card">
+      <h2>你指出的局部问题 → 现在这一版</h2>
+      <div class="ba">
+        <div class="shot"><span class="lbl bad">之前：耳片陷进头里，粉挂外棱</span><img src="../../references/ref-ear-issue-crop.png" style="object-fit:cover;"></div>
+        <div class="shot"><span class="lbl good">现在：立起的折叠耳瓣 + 内部粉凹面</span><img src="3d/blender-ear-closeup.png"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>拉长身体后的整体五视角（Blender Cycles 实渲）</h2>
+      <div class="grid2">
+        <div class="mini"><img src="3d/blender-front.png"><div>正面</div></div>
+        <div class="mini"><img src="3d/blender-side.png"><div>侧面（拉长体型、四腿前后拉开）</div></div>
+        <div class="mini"><img src="3d/blender-iso.png"><div>前 45° 立体</div></div>
+        <div class="mini"><img src="3d/blender-back.png"><div>背面（卷尾在新屁股位置）</div></div>
+      </div>
+      <div class="files">
+        <div>通用模型：<code>3d/pig-meme-model.glb</code>（约 4.3 MB，5 材质槽 + 亮面眼珠）</div>
+        <div>原生工程：<code>3d/pig-meme-sculpt.blend</code>（Blender 5.2 直接打开改雕刻）</div>
+        <div>离线旋转查看：<code>3d/pig-3d-viewer.html</code>（双击即开，已内嵌新模型）</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

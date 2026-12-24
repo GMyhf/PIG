@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1600px; height: 1320px; overflow: hidden; padding: 34px 40px;
+    font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #f7f3ff;
+    background: radial-gradient(1100px 700px at 15% 0%, #3f2c7a 0%, #261b49 50%, #1b1334 100%); }
+  h1 { font-size: 29px; font-weight: 800; }
+  h1 em { color: #ffb9a8; font-style: normal; }
+  .sub { font-size: 14px; color: #cbbef2; margin-top: 6px; }
+  .card { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: 22px; padding: 20px 24px; margin-top: 20px; }
+  .card h2 { font-size: 18px; font-weight: 700; margin-bottom: 12px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .item { background: linear-gradient(180deg, #f6f2ff, #e9e0ff); border-radius: 16px; text-align: center; overflow: hidden; position: relative; }
+  .item img { width: 100%; height: 268px; object-fit: contain; background: #f6f2ff; }
+  .tag { font-size: 14px; font-weight: 700; color: #4b2e83; padding: 8px 0 10px; }
+  .tag.ref { color: #6a5a95; }
+  .cols2 { display: grid; grid-template-columns: 1.1fr 1fr; gap: 22px; margin-top: 20px; }
+  .iso-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .iso-pair .item img { height: 256px; }
+  ul { list-style: none; margin-top: 8px; }
+  li { font-size: 14px; color: #eae2ff; line-height: 1.85; }
+  code { background: rgba(0,0,0,.25); color: #ffd2c5; padding: 1px 7px; border-radius: 6px; font-size: 13px; }
+  .pill { display: inline-block; background: rgba(124,92,255,.28); border: 1px solid rgba(164,140,255,.4); color: #ece6ff; font-size: 12.5px; border-radius: 999px; padding: 4px 12px; margin: 8px 6px 0 0; }
+</style>
+</head>
+<body>
+  <div>
+    <h1>Blender 精修版三维猪模型 · <em>SDF 一体雕刻 + 折叠壳体垂耳 + Cycles 渲染</em></h1>
+    <div class="sub">腿改为圆台并通过平滑圆角融进肚皮（四腿独立同地线）｜ 身体非椭球 ｜ 耳朵向前向两侧折叠、粉色在内层凹面 ｜ 真实挖空鼻孔</div>
+  </div>
+
+  <div class="card">
+    <h2>正面对照：上排 = 你的三视图参考（AI 原画） ｜ 下排 = Blender Cycles 实渲（同正交机位）</h2>
+    <div class="grid3">
+      <div class="item"><img src="three-view-sprites/pig-front-view.png"><div class="tag ref">参考 · 正面</div></div>
+      <div class="item"><img src="three-view-sprites/pig-side-view.png"><div class="tag ref">参考 · 侧面</div></div>
+      <div class="item"><img src="three-view-sprites/pig-back-view.png"><div class="tag ref">参考 · 背面</div></div>
+    </div>
+    <div class="grid3" style="margin-top:14px;">
+      <div class="item"><img src="3d/blender-front.png" style="object-fit:contain;"><div class="tag">模型 · 正面</div></div>
+      <div class="item"><img src="3d/blender-side.png" style="object-fit:contain;"><div class="tag">模型 · 侧面（头朝左）</div></div>
+      <div class="item"><img src="3d/blender-back.png" style="object-fit:contain;"><div class="tag">模型 · 背面</div></div>
+    </div>
+  </div>
+
+  <div class="cols2">
+    <div class="card" style="margin-top:0;">
+      <h2>立体角度渲染</h2>
+      <div class="iso-pair">
+        <div class="item"><img src="3d/blender-iso.png" style="object-fit:contain;"><div class="tag">前 45° 立体</div></div>
+        <div class="item"><img src="3d/blender-iso-back.png" style="object-fit:contain;"><div class="tag">后 45° 立体</div></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:0;">
+      <h2>交付文件与可继续编辑性</h2>
+      <ul>
+        <li><code>3d/pig-meme-sculpt.blend</code> — Blender 5.2 原生工程（带材质、棚灯、正交相机），可直接打开细调</li>
+        <li><code>3d/pig-meme-model.glb</code> — 导出的通用三维模型（约 4.0 MB，17 万面，5 种 PBR 材质槽 + 亮面眼珠）</li>
+        <li><code>3d/pig-3d-viewer.html</code> — 离线交互查看器（双击打开即可拖动旋转缩放，已内嵌最新模型）</li>
+      </ul>
+      <div>
+        <span class="pill">一体平滑雕刻网格</span><span class="pill">5 材质槽</span><span class="pill">带棚灯 .blend</span><span class="pill">可继续改</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

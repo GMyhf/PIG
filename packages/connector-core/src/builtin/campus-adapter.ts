@@ -1,0 +1,353 @@
+import fs from 'node:fs';
+import type { ConnectorModule, ConnectorResult } from '../types.js';
+
+export type CampusPlatform = 'treehole' | 'pkuknow' | 'homework_email';
+
+export interface CampusConnectorOptions {
+  connectorId?: string;
+  platform: CampusPlatform;
+  baseUrl?: string;
+  fixtureFile?: string;
+  defaultData?: unknown;
+  allowedHosts?: string[];
+  vault?: any;
+  credentialRef?: string;
+  headerName?: string;
+  timeoutMs?: number;
+  endpoints?: Partial<Record<'list_items' | 'fetch_latest', string>>;
+}
+
+const EXTERNAL_PARAM: Record<CampusPlatform, string> = {
+  treehole: 'U-01',
+  pkuknow: 'U-03',
+  homework_email: 'U-04',
+};
+
+const DEFAULT_IDS: Record<CampusPlatform, string> = {
+  treehole: 'treehole',
+  pkuknow: 'pkuknow',
+  homework_email: 'homework-email',
+};
+
+function builtinDemoData(platform: CampusPlatform): Array<Record<string, unknown>> {
+  if (platform === 'treehole') {
+    return [
+      {
+        id: 'mock-treehole-001',
+        postId: 'demo-001',
+        title: '【脱敏演示】校园树洞测试帖 1',
+        content: '这是一条本地演示数据，非真实线上树洞内容。课程讨论区示例。',
+        replies: 3,
+        createdAt: '2026-09-01T12:00:00.000Z',
+      },
+      {
+        id: 'mock-treehole-002',
+        postId: 'demo-002',
+        title: '【脱敏演示】图书馆占座与自习讨论',
+        content: '本地 mock fixture 演示条目，用于离线联调 U-01 数据契约。',
+        replies: 0,
+        createdAt: '2026-09-01T13:00:00.000Z',
+      },
+    ];
+  }
+  if (platform === 'pkuknow') {
+    return [
+      {
+        id: 'mock-pkuknow-001',
+        courseId: 'DEMO101',
+        courseName: '演示课程（非真实数据）',
+        title: '【脱敏演示】第一周课件与作业布置',
+        summary: 'U-03 PKUKnow 离线演示公告条目。',
+        publishedAt: '2026-09-01T08:00:00.000Z',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'mock-email-001',
+      from: 'teacher-demo@example.invalid',
+      subject: '【脱敏演示】作业 1 提交通知',
+      course: '演示课程',
+      dueAt: '2026-09-08T15:59:00.000Z',
+      summary: 'U-04 作业邮箱本地 fixture 演示数据，非真实邮件。',
+    },
+  ];
+}
+
+function extractToken(secret: unknown): string | null {
+  if (secret === null || secret === undefined) return null;
+  if (typeof secret === 'string') return secret;
+  if (typeof secret === 'object') {
+    const o = secret as Record<string, unknown>;
+    for (const k of ['token', 'accessToken', 'access_token', 'apiKey', 'api_key', 'password', 'value', 'secret', 'cookie']) {
+      if (typeof o[k] === 'string' && o[k]) return o[k] as string;
+    }
+  }
+  return null;
+}
+
+function extractItems(parsed: unknown): any[] {
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && typeof parsed === 'object') {
+    const o = parsed as Record<string, unknown>;
+    for (const k of ['items', 'data', 'list', 'results', 'posts', 'records', 'rows', 'messages', 'assignments']) {
+      if (Array.isArray(o[k])) return o[k] as any[];
+    }
+    return [parsed];
+  }
+  return [parsed];
+}
+
+export function createCampusConnector(options: CampusConnectorOptions): ConnectorModule {
+  const platform = options.platform;
+  const externalParam = EXTERNAL_PARAM[platform] ?? 'U-01';
+  const connectorId = options.connectorId ?? DEFAULT_IDS[platform] ?? 'campus-adapter';
+  const baseUrl = options.baseUrl;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+
+  const spec = {
+    contractVersion: '1.0' as const,
+    connectorId,
+    kind: 'api' as const,
+    sandboxTier: 'N' as const,
+    platforms: ['win32', 'linux', 'darwin'],
+    capabilities: [
+      `connector.${connectorId}.list_items`,
+      `connector.${connectorId}.fetch_latest`,
+    ],
+    auth: {
+      authType: options.credentialRef ? ('api_key' as const) : ('none' as const),
+      credentialSlots: options.credentialRef
+        ? [{ slot: 'default', purpose: `${platform} token`, injectMode: 'header' as const }]
+        : [],
+    },
+    operations: [
+      {
+        opId: 'list_items',
+        description: `获取 ${platform} 列表（未配置真实 baseUrl 时返回 mock_fixture）`,
+        riskClass: 'read_only' as const,
+        requiredPermissions: [`network:${platform}`],
+        idempotent: true,
+        networkDependency: 'online_optional' as const,
+        timeoutMsDefault: timeoutMs,
+      },
+      {
+        opId: 'fetch_latest',
+        description: `拉取 ${platform} 最新条目`,
+        riskClass: 'read_only' as const,
+        requiredPermissions: [`network:${platform}`],
+        idempotent: true,
+        networkDependency: 'online_optional' as const,
+        timeoutMsDefault: timeoutMs,
+      },
+    ],
+    events: [],
+    errorTaxonomy: {
+      UPSTREAM_CHANGED: { retryable: false, userActionHint: '上游返回结构变化，等待适配器更新' },
+      AUTH_EXPIRED: { retryable: false, userActionHint: '请重新登录或刷新凭据' },
+      RATE_LIMITED: { retryable: true, userActionHint: '稍后按退避时间重试' },
+      NETWORK_OFFLINE: { retryable: true },
+      FORBIDDEN: { retryable: false },
+    },
+    riskClass: 'read_only' as const,
+    networkDependency: 'online_optional' as const,
+  };
+
+  function isHostAllowed(targetUrl: string): boolean {
+    const list = options.allowedHosts;
+    if (!Array.isArray(list) || list.length === 0) return true;
+    try {
+      const u = new URL(targetUrl);
+      return list.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
+    } catch {
+      return false;
+    }
+  }
+
+  function getFixtureItems(): any[] {
+    if (options.defaultData !== undefined) {
+      return extractItems(options.defaultData);
+    }
+    if (options.fixtureFile) {
+      try {
+        const raw = fs.readFileSync(options.fixtureFile, 'utf8');
+        return extractItems(JSON.parse(raw));
+      } catch {
+        // fall through to built-in demo fixtures
+      }
+    }
+    return builtinDemoData(platform);
+  }
+
+  return {
+    spec,
+    async execute(ctx, opId, input: any): Promise<ConnectorResult> {
+      if (opId !== 'list_items' && opId !== 'fetch_latest') {
+        return {
+          ok: false,
+          error: { code: 'OP_NOT_FOUND', retryable: false, messageSafe: `未知校园适配器操作: ${opId}` },
+        };
+      }
+
+      if (!baseUrl) {
+        let items = getFixtureItems();
+        if (opId === 'fetch_latest') {
+          const limit = typeof input?.limit === 'number' ? input.limit : 5;
+          items = items.slice(0, limit);
+        } else if (typeof input?.limit === 'number') {
+          items = items.slice(0, input.limit);
+        }
+        return {
+          ok: true,
+          output: {
+            items,
+            platform,
+            mock: true,
+            sourceMode: 'mock_fixture',
+            note: '本地脱敏演示/fixture 数据，非真实线上数据',
+          },
+          meta: {
+            sourceMode: 'mock_fixture',
+            mode: 'mock_fixture',
+            externalParam,
+            fetchedAt: new Date().toISOString(),
+            untrustedContent: true,
+          },
+        };
+      }
+
+      let targetUrl: string;
+      try {
+        if (typeof input?.url === 'string' && input.url) {
+          targetUrl = input.url;
+        } else if (typeof input?.path === 'string' && input.path) {
+          targetUrl = new URL(input.path, baseUrl).toString();
+        } else if (options.endpoints?.[opId]) {
+          targetUrl = new URL(options.endpoints[opId]!, baseUrl).toString();
+        } else {
+          targetUrl = baseUrl;
+        }
+        void new URL(targetUrl);
+      } catch {
+        return {
+          ok: false,
+          error: { code: 'INVALID_ARGUMENT', retryable: false, messageSafe: 'baseUrl 或请求 URL 格式无效' },
+        };
+      }
+
+      if (!isHostAllowed(targetUrl)) {
+        return {
+          ok: false,
+          error: { code: 'FORBIDDEN', retryable: false, messageSafe: '目标主机不在连接器 allowedHosts 白名单内' },
+        };
+      }
+
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      const vault = options.vault ?? ctx?.vault;
+      const credRef = input?.credentialRef ?? options.credentialRef;
+      if (credRef && vault && typeof vault.getSecret === 'function') {
+        try {
+          const secret = await vault.getSecret(credRef);
+          const token = extractToken(secret);
+          if (token) {
+            if (options.headerName) {
+              headers[options.headerName] = token;
+            } else if (/^(bearer\s|cookie)/i.test(token)) {
+              headers[/^cookie/i.test(token) ? 'Cookie' : 'Authorization'] = token;
+            } else {
+              headers.Authorization = `Bearer ${token}`;
+            }
+          }
+        } catch {
+          return {
+            ok: false,
+            error: { code: 'AUTH_EXPIRED', retryable: false, messageSafe: '凭据引用无法从 Vault 解析' },
+          };
+        }
+      }
+
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
+      if (ctx?.signal) {
+        if (ctx.signal.aborted) controller.abort();
+        else ctx.signal.addEventListener('abort', () => controller.abort(), { once: true });
+      }
+
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutTimer);
+
+        if (res.status !== 200) {
+          const retryAfterRaw = res.headers.get('retry-after');
+          const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : undefined;
+          const code =
+            res.status === 401
+              ? 'AUTH_EXPIRED'
+              : res.status === 429
+                ? 'RATE_LIMITED'
+                : 'UPSTREAM_CHANGED';
+          return {
+            ok: false,
+            error: {
+              code,
+              retryable: res.status === 429 || res.status >= 500,
+              ...(Number.isFinite(retryAfterSec) && retryAfterSec !== undefined
+                ? { retryAfterMs: retryAfterSec * 1000 }
+                : {}),
+              messageSafe:
+                code === 'AUTH_EXPIRED'
+                  ? '上游认证已失效（401）'
+                  : code === 'RATE_LIMITED'
+                    ? '上游限流（429）'
+                    : `上游接口返回非预期状态码（${res.status}）`,
+            },
+          };
+        }
+
+        const text = await res.text();
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          return {
+            ok: false,
+            error: { code: 'UPSTREAM_CHANGED', retryable: false, messageSafe: '上游响应不是合法 JSON，疑似页面结构变化' },
+          };
+        }
+
+        const items = extractItems(parsed);
+        return {
+          ok: true,
+          output: {
+            items,
+            count: items.length,
+            raw: parsed,
+            platform,
+          },
+          meta: {
+            sourceMode: 'live_api',
+            mode: 'live_api',
+            sourceUrl: targetUrl,
+            externalParam,
+            fetchedAt: new Date().toISOString(),
+            untrustedContent: true,
+          },
+        };
+      } catch (err: any) {
+        clearTimeout(timeoutTimer);
+        return {
+          ok: false,
+          error: {
+            code: 'NETWORK_OFFLINE',
+            retryable: true,
+            messageSafe: '网络请求失败或超时（NETWORK_OFFLINE）',
+          },
+        };
+      }
+    },
+  };
+}

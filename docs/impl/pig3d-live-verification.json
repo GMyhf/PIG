@@ -1,0 +1,70 @@
+{
+  "use3d": true,
+  "idleAnim": "idle",
+  "idleAnimationPixelDiff": 2.347,
+  "afterSingleClick": {
+    "state": "roll",
+    "anim": "roll",
+    "frame": 25
+  },
+  "afterDblClick": {
+    "attachment": "input",
+    "state": "listen",
+    "anim": "listen"
+  },
+  "thinking": {
+    "state": "error",
+    "anim": "error"
+  },
+  "completed": {
+    "state": "error",
+    "anim": "error",
+    "reply": "网络开小差了，等下再跟我说一次吧"
+  },
+  "sleep": {
+    "state": "lounge",
+    "anim": "sleep"
+  },
+  "wake": {
+    "state": "love",
+    "anim": "wake",
+    "bubbles": [
+      "醒啦！精神满满～"
+    ]
+  },
+  "radial": {
+    "attachment": "radial",
+    "labels": [
+      "换肤",
+      "语音通话"
+    ]
+  },
+  "skinSwitch": {
+    "skin": "mochi",
+    "state": "happy",
+    "anim": "happy",
+    "use3d": true
+  },
+  "facingBeforeDrag": "left",
+  "screen": [
+    3120,
+    2080
+  ],
+  "draggingLeft": {
+    "facing": "left",
+    "anim": "walk",
+    "curX": 2010
+  },
+  "afterDrag": {
+    "facing": "left",
+    "anim": "idle",
+    "curX": 2010
+  },
+  "powerConfirm": {
+    "attachment": "confirm_exit"
+  },
+  "afterCancelExit": null,
+  "noTraceback": true,
+  "exitCode": 0,
+  "alive": false
+}

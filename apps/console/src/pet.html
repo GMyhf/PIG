@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#7c5cff" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <title>PIG 猪伙伴 · 浮窗</title>
+  <link rel="icon" type="image/png" href="/ui/assets/mecha_front.png" />
+  <link rel="stylesheet" href="/ui/pet.css" />
+</head>
+<body class="mode-panel">
+<div id="pet-root" class="pet-root">
+
+  <!-- 悬浮球常态（mode-ball / mode-mini 显示） -->
+  <div id="ball-layer" class="ball-layer">
+    <div id="pet-bubble" class="pet-bubble hidden">
+      <div class="pb-tag" id="pb-tag">猪球</div>
+      <div id="pb-text">你好呀！</div>
+    </div>
+    <div class="pig-wrap" id="pig-wrap" title="点我展开浮窗">
+      <img id="pet-sprite" src="/ui/assets/mecha_front.png" alt="猪伙伴" />
+      <div class="status-dot" id="pet-dot"></div>
+      <span id="ball-badge" class="ball-badge hidden">0</span>
+    </div>
+  </div>
+
+  <!-- 主会话浮窗（mode-panel 默认主交互） -->
+  <div id="panel-layer" class="panel-layer">
+    <!-- 上沿趴窗探头的小猪 -->
+    <div class="perch-wrap">
+      <img id="perch-img" src="/ui/assets/mecha_peek.png" alt="趴窗探头" />
+    </div>
+
+    <div class="float-window">
+      <!-- 侧边少年向导半悬浮探头位（静态位置预留，动画美术后续专项） -->
+      <div class="guide-side-peek" title="少年向导">
+        <img src="/ui/assets/boy_front.png" alt="少年向导" />
+      </div>
+
+      <div class="win-head">
+        <div class="win-tabs">
+          <button class="wt active" data-wt="chat">对话</button>
+          <button class="wt" data-wt="messages">消息<span id="msg-dot" class="mini-dot hidden">0</span></button>
+          <button class="wt" data-wt="approvals">审批<span id="appr-dot" class="mini-dot warn hidden">0</span></button>
+        </div>
+        <div class="win-tools">
+          <button class="tool-btn" id="btn-skin" title="换肤">换肤</button>
+          <button class="tool-btn" id="btn-to-ball" title="缩成桌面小猪球">缩成球</button>
+          <a class="tool-btn" href="/console" target="_blank" title="打开总控制台">详情</a>
+        </div>
+      </div>
+
+      <!-- 1. 对话视图（输入输出 + 历史持久化） -->
+      <section id="wv-chat" class="wv active">
+        <div class="msg-scroll" id="chat-scroll"></div>
+        <div class="quick-bar">
+          <button class="qchip" data-qs="status">状态</button>
+          <button class="qchip" data-qs="battery">电量</button>
+          <button class="qchip" id="btn-replay-anim-note">提示音/通知测试</button>
+        </div>
+        <div class="input-bar">
+          <input id="pet-input" placeholder="说点什么，或说“记住：…”…" autocomplete="off" />
+          <button id="pet-send" class="send-btn" title="发送">➤</button>
+        </div>
+      </section>
+
+      <!-- 2. 消息历史视图 -->
+      <section id="wv-messages" class="wv">
+        <div class="list-head">
+          <span>收到的消息与提醒</span>
+          <button class="tool-btn" id="btn-msg-refresh">刷新</button>
+        </div>
+        <div class="msg-scroll" id="notice-list"></div>
+      </section>
+
+      <!-- 3. 审批视图（待办 + 历史） -->
+      <section id="wv-approvals" class="wv">
+        <div class="msg-scroll" id="approval-list"></div>
+      </section>
+    </div>
+  </div>
+</div>
+<script type="module" src="/ui/pet.js"></script>
+</body>
+</html>

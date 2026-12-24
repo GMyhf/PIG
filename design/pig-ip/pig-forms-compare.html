@@ -1,0 +1,502 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1680px;height:980px;overflow:hidden;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:#F2F0FC;color:#25264A;padding:28px 36px}
+.head{background:#fff;border-radius:16px;padding:18px 26px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 8px 22px rgba(80,60,150,0.08)}
+.head h1{font-size:25px}.head p{font-size:13px;color:#6C6796;margin-top:4px}
+.badge{background:#8B7CF6;color:#fff;padding:7px 14px;border-radius:12px;font-size:12.5px;font-weight:700}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.col{background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 14px 32px rgba(70,50,150,0.12);border:1px solid #E4DEFB}
+.col-h{padding:16px 22px 12px;border-bottom:1px solid #EFEAFB;display:flex;align-items:center;justify-content:space-between}
+.col-h h2{font-size:19px}.col-h span{font-size:12px;color:#6E679B}
+.scene{height:570px;position:relative;background:radial-gradient(circle at 30% 20%, #FDFBFF 0%, #EAE4FF 52%, #D5E1FA 100%);overflow:hidden}
+.scene::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(255,255,255,0.22) 0,rgba(255,255,255,0.22) 1px,transparent 1px,transparent 4px);pointer-events:none}
+.boy{position:absolute;left:44px;top:76px;width:196px;display:flex;flex-direction:column;align-items:center}
+.boy-art{width:190px;height:276px}.cap{font-size:11.5px;color:#6E6796;font-weight:600;margin-top:4px}
+.pet-main{position:absolute;left:314px;top:184px;width:196px;display:flex;flex-direction:column;align-items:center}
+.pet-art{width:186px;height:186px}.pet-cap{font-weight:700;color:#3F3896;background:rgba(255,255,255,0.8);padding:3px 10px;border-radius:10px}
+.mini-row{position:absolute;left:44px;top:392px;display:flex;gap:12px}
+.mini-cell{width:122px;height:160px;background:rgba(255,255,255,0.62);border:1px solid rgba(255,255,255,0.9);border-radius:12px;display:flex;flex-direction:column;align-items:center;padding-top:10px}
+.m-art{width:104px;height:104px}.m-lbl{font-size:11px;color:#575082;font-weight:600}
+.float-sample{position:absolute;right:24px;top:58px;width:330px}
+.fs-peek{width:112px;height:72px;margin-left:auto;margin-right:20px;margin-bottom:-10px;position:relative;z-index:2}
+.fs-card{background:linear-gradient(145deg,#26294E,#373B70);border-radius:14px;border:1px solid rgba(175,180,255,0.4);padding:12px 14px;color:#fff;box-shadow:0 14px 28px rgba(30,25,80,0.28)}
+.fs-top{display:flex;align-items:center;gap:7px}.fs-top strong{font-style:italic;font-size:18px}.st{font-size:10.5px;color:#B9C5FF;margin-left:4px}
+.fs-txt{font-size:11.5px;color:#ECEBFF;background:rgba(255,255,255,0.08);border-radius:8px;padding:7px 9px;margin-top:8px;line-height:1.45}
+.fs-input{font-size:11px;color:#9FA3D8;background:rgba(15,17,40,0.4);border-radius:7px;padding:6px 9px;margin-top:7px}
+.footer{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:18px}
+.fc{background:#fff;border-radius:12px;padding:12px 18px;font-size:12.5px;line-height:1.65;color:#4E4A7A}
+.fc b{color:#25264A}
+</style></head><body>
+<div class="head">
+  <div><h1>常驻桌面 Pet 二选一 · 两种“猪球”与向导少年的真实比例对比</h1><p>少年已经确定是向导形象；这里只决定每天待在你桌面上的小宠物长什么样。两版都用同一少年、同一悬浮窗配色对比。</p></div>
+  <span class="badge">角色分工已定：少年向导 + 猪球常驻 Pet</span>
+</div>
+<div class="cols">
+  <div class="col">
+    <div class="col-h"><h2>A · 白糯米团子小猪</h2><span>来自图 1 的白色小猪素材 / 白猪头 Logo 同源</span></div>
+    <div class="scene">
+    <div class="wall-deco"></div>
+    <div class="boy"><div class="boy-art"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    
+    
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 85 Q80 76 89 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M111 85 Q120 76 129 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M92 101 Q100 111 108 101 Z" fill="#D9748A" stroke="#9B5E68" stroke-width="1.6"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g>
+  </svg></div><div class="cap">向导少年（比例参照）</div></div>
+    <div class="pet-main"><div class="pet-art"><svg width="100%" height="100%" viewBox="0 0 200 180" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <radialGradient id="mw-m1" cx="40%" cy="28%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="75%" stop-color="#FBF9FF"/><stop offset="100%" stop-color="#EDE8FA"/></radialGradient>
+      <linearGradient id="ms-m1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC6DE"/><stop offset="100%" stop-color="#F5A0C6"/></linearGradient>
+    </defs>
+    
+      <!-- Little lavender-grey feet -->
+      <ellipse cx="62" cy="160" rx="15" ry="8" fill="#CFC7F0"/><ellipse cx="138" cy="160" rx="15" ry="8" fill="#CFC7F0"/>
+      <!-- Ears -->
+      <path d="M 46 48 C 34 34, 40 18, 54 20 C 66 22, 72 32, 72 40 Z" fill="url(#mw-m1)" stroke="#2B2848" stroke-width="3.4"/>
+      <path d="M 154 48 C 166 34, 160 18, 146 20 C 134 22, 128 32, 128 40 Z" fill="url(#mw-m1)" stroke="#2B2848" stroke-width="3.4"/>
+      <ellipse cx="53" cy="31" rx="5" ry="6" fill="#D9CEF7"/><ellipse cx="147" cy="31" rx="5" ry="6" fill="#D9CEF7"/>
+      <!-- Chubby mochi body -->
+      <path d="M 100 30 C 150 30, 174 60, 172 108 C 170 144, 142 158, 100 158 C 58 158, 30 144, 28 108 C 26 60, 50 30, 100 30 Z" fill="url(#mw-m1)" stroke="#2B2848" stroke-width="3.8"/>
+      <ellipse cx="62" cy="116" rx="8" ry="4.5" fill="#FFB8D4" opacity="0.55"/>
+      <ellipse cx="138" cy="116" rx="8" ry="4.5" fill="#FFB8D4" opacity="0.55"/>
+      <ellipse cx="74" cy="95" rx="5" ry="6.5" fill="#2B2848"/><ellipse cx="126" cy="95" rx="5" ry="6.5" fill="#2B2848"/><circle cx="72.5" cy="92.5" r="1.8" fill="#fff"/><circle cx="124.5" cy="92.5" r="1.8" fill="#fff"/>
+      <ellipse cx="100" cy="112" rx="16" ry="11" fill="url(#ms-m1)"/>
+      <ellipse cx="94.5" cy="112" rx="2.2" ry="4" fill="#B35E85"/><ellipse cx="105.5" cy="112" rx="2.2" ry="4" fill="#B35E85"/>
+      <ellipse cx="100" cy="158" rx="0" ry="0"/>
+      <ellipse cx="56" cy="148" rx="11" ry="7" fill="#CFC7F0"/><ellipse cx="144" cy="148" rx="11" ry="7" fill="#CFC7F0"/>
+      
+      
+    
+  </svg></div><div class="cap pet-cap">白糯米团子猪 · 站姿</div></div>
+    <div class="mini-row">
+      <div class="mini-cell"><div class="m-art"><svg width="100%" height="100%" viewBox="0 0 200 180" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <radialGradient id="mw-m2" cx="40%" cy="28%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="75%" stop-color="#FBF9FF"/><stop offset="100%" stop-color="#EDE8FA"/></radialGradient>
+      <linearGradient id="ms-m2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC6DE"/><stop offset="100%" stop-color="#F5A0C6"/></linearGradient>
+    </defs>
+    
+      <!-- Lying-down mochi pig -->
+      <ellipse cx="100" cy="158" rx="76" ry="8" fill="rgba(60,45,120,0.08)"/>
+      <ellipse cx="54" cy="44" rx="16" ry="14" fill="#FBF9FF" stroke="#2B2848" stroke-width="3.4"/>
+      <ellipse cx="54" cy="44" rx="7" ry="6" fill="#D9CEF7"/>
+      <path d="M 100 42 C 154 42, 184 74, 180 126 C 178 148, 142 156, 92 156 C 46 156, 24 146, 26 118 C 28 74, 52 42, 100 42 Z" fill="url(#mw-m2)" stroke="#2B2848" stroke-width="3.8"/>
+      <path d="M62 124 Q68 130 74 124 M96 124 Q102 130 108 124" stroke="#2B2848" stroke-width="3" fill="none" stroke-linecap="round"/>
+      <ellipse cx="85" cy="139" rx="13" ry="8.5" fill="url(#ms-m2)"/>
+      <ellipse cx="80" cy="139" rx="2" ry="3.4" fill="#B35E85"/><ellipse cx="90" cy="139" rx="2" ry="3.4" fill="#B35E85"/>
+      <ellipse cx="126" cy="154" rx="14" ry="6" fill="#CFC7F0"/><ellipse cx="158" cy="150" rx="12" ry="6" fill="#CFC7F0"/>
+      <text x="142" y="56" font-size="20" font-weight="800" fill="#9B8BE8">Z</text><text x="158" y="42" font-size="14" font-weight="800" fill="#C0B3F7">z</text>
+    
+  </svg></div><div class="m-lbl">趴趴睡觉</div></div>
+      <div class="mini-cell"><div class="m-art"><svg width="100%" height="100%" viewBox="0 0 200 180" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <radialGradient id="mw-m3" cx="40%" cy="28%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="75%" stop-color="#FBF9FF"/><stop offset="100%" stop-color="#EDE8FA"/></radialGradient>
+      <linearGradient id="ms-m3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC6DE"/><stop offset="100%" stop-color="#F5A0C6"/></linearGradient>
+    </defs>
+    
+      <!-- Little lavender-grey feet -->
+      <ellipse cx="62" cy="160" rx="15" ry="8" fill="#CFC7F0"/><ellipse cx="138" cy="160" rx="15" ry="8" fill="#CFC7F0"/>
+      <!-- Ears -->
+      <path d="M 46 48 C 34 34, 40 18, 54 20 C 66 22, 72 32, 72 40 Z" fill="url(#mw-m3)" stroke="#2B2848" stroke-width="3.4"/>
+      <path d="M 154 48 C 166 34, 160 18, 146 20 C 134 22, 128 32, 128 40 Z" fill="url(#mw-m3)" stroke="#2B2848" stroke-width="3.4"/>
+      <ellipse cx="53" cy="31" rx="5" ry="6" fill="#D9CEF7"/><ellipse cx="147" cy="31" rx="5" ry="6" fill="#D9CEF7"/>
+      <!-- Chubby mochi body -->
+      <path d="M 100 30 C 150 30, 174 60, 172 108 C 170 144, 142 158, 100 158 C 58 158, 30 144, 28 108 C 26 60, 50 30, 100 30 Z" fill="url(#mw-m3)" stroke="#2B2848" stroke-width="3.8"/>
+      <ellipse cx="62" cy="116" rx="8" ry="4.5" fill="#FFB8D4" opacity="0.55"/>
+      <ellipse cx="138" cy="116" rx="8" ry="4.5" fill="#FFB8D4" opacity="0.55"/>
+      <ellipse cx="74" cy="95" rx="5" ry="6.5" fill="#2B2848"/><ellipse cx="126" cy="95" rx="5" ry="6.5" fill="#2B2848"/><circle cx="72.5" cy="92.5" r="1.8" fill="#fff"/><circle cx="124.5" cy="92.5" r="1.8" fill="#fff"/>
+      <ellipse cx="100" cy="112" rx="16" ry="11" fill="url(#ms-m3)"/>
+      <ellipse cx="94.5" cy="112" rx="2.2" ry="4" fill="#B35E85"/><ellipse cx="105.5" cy="112" rx="2.2" ry="4" fill="#B35E85"/>
+      <ellipse cx="100" cy="158" rx="0" ry="0"/>
+      <ellipse cx="56" cy="148" rx="11" ry="7" fill="#CFC7F0"/><ellipse cx="144" cy="148" rx="11" ry="7" fill="#CFC7F0"/>
+      <path d="M 80 24 L 84 8 L 100 16 L 116 8 L 120 24 Z" fill="#FFD66B" stroke="#D69E2E" stroke-width="2.5" stroke-linejoin="round"/>
+      
+    
+  </svg></div><div class="m-lbl">小皇冠皮肤</div></div>
+    </div>
+    <div class="float-sample">
+      <div class="fs-peek"><svg width="100%" height="100%" viewBox="0 0 200 180" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <radialGradient id="mw-mpk" cx="40%" cy="28%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="75%" stop-color="#FBF9FF"/><stop offset="100%" stop-color="#EDE8FA"/></radialGradient>
+      <linearGradient id="ms-mpk" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC6DE"/><stop offset="100%" stop-color="#F5A0C6"/></linearGradient>
+    </defs>
+    
+      <!-- Little lavender-grey feet -->
+      <ellipse cx="62" cy="160" rx="15" ry="8" fill="#CFC7F0"/><ellipse cx="138" cy="160" rx="15" ry="8" fill="#CFC7F0"/>
+      <!-- Ears -->
+      <path d="M 46 48 C 34 34, 40 18, 54 20 C 66 22, 72 32, 72 40 Z" fill="url(#mw-mpk)" stroke="#2B2848" stroke-width="3.4"/>
+      <path d="M 154 48 C 166 34, 160 18, 146 20 C 134 22, 128 32, 128 40 Z" fill="url(#mw-mpk)" stroke="#2B2848" stroke-width="3.4"/>
+      <ellipse cx="53" cy="31" rx="5" ry="6" fill="#D9CEF7"/><ellipse cx="147" cy="31" rx="5" ry="6" fill="#D9CEF7"/>
+      <!-- Chubby mochi body -->
+      <path d="M 100 30 C 150 30, 174 60, 172 108 C 170 144, 142 158, 100 158 C 58 158, 30 144, 28 108 C 26 60, 50 30, 100 30 Z" fill="url(#mw-mpk)" stroke="#2B2848" stroke-width="3.8"/>
+      <ellipse cx="62" cy="116" rx="8" ry="4.5" fill="#FFB8D4" opacity="0.55"/>
+      <ellipse cx="138" cy="116" rx="8" ry="4.5" fill="#FFB8D4" opacity="0.55"/>
+      <ellipse cx="74" cy="95" rx="5" ry="6.5" fill="#2B2848"/><ellipse cx="126" cy="95" rx="5" ry="6.5" fill="#2B2848"/><circle cx="72.5" cy="92.5" r="1.8" fill="#fff"/><circle cx="124.5" cy="92.5" r="1.8" fill="#fff"/>
+      <ellipse cx="100" cy="112" rx="16" ry="11" fill="url(#ms-mpk)"/>
+      <ellipse cx="94.5" cy="112" rx="2.2" ry="4" fill="#B35E85"/><ellipse cx="105.5" cy="112" rx="2.2" ry="4" fill="#B35E85"/>
+      <ellipse cx="100" cy="158" rx="0" ry="0"/>
+      <ellipse cx="56" cy="148" rx="11" ry="7" fill="#CFC7F0"/><ellipse cx="144" cy="148" rx="11" ry="7" fill="#CFC7F0"/>
+      
+      
+    
+  </svg></div>
+      <div class="fs-card">
+        <div class="fs-top"><div class="fs-ic"><svg width="32" height="32" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="fsl-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#fsl-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#fsl-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#fsl-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg></div><strong>PIG</strong><span class="st">● 运行中 · 轻松陪伴</span></div>
+        <div class="fs-txt">你好呀～今天想让我帮你查点什么？</div>
+        <div class="fs-input">和 PIG 说点什么…</div>
+      </div>
+    </div>
+  </div>
+  </div>
+  <div class="col">
+    <div class="col-h"><h2>B · 猫耳机甲猪球</h2><span>来自图 2 的机甲猪球 / 带面罩与耳麦</span></div>
+    <div class="scene">
+    <div class="wall-deco"></div>
+    <div class="boy"><div class="boy-art"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    <g transform="translate(64,142) scale(0.36)">
+    <ellipse cx="45" cy="28" rx="14" ry="12" fill="#fff" stroke="#23264C" stroke-width="5"/><ellipse cx="155" cy="28" rx="14" ry="12" fill="#fff" stroke="#23264C" stroke-width="5"/>
+    <ellipse cx="100" cy="68" rx="64" ry="50" fill="#FFFFFF" stroke="#23264C" stroke-width="6"/>
+    <rect x="76" y="62" width="48" height="28" rx="12" fill="#23264C"/><ellipse cx="90" cy="76" rx="3.5" ry="6" fill="#fff"/><ellipse cx="110" cy="76" rx="3.5" ry="6" fill="#fff"/>
+  </g>
+    <ellipse cx="76" cy="164" rx="11" ry="8" fill="#FBE3D8"/><ellipse cx="124" cy="164" rx="11" ry="8" fill="#FBE3D8"/>
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 85 Q80 76 89 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M111 85 Q120 76 129 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M92 101 Q100 111 108 101 Z" fill="#D9748A" stroke="#9B5E68" stroke-width="1.6"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g>
+  </svg></div><div class="cap">向导少年（比例参照）</div></div>
+    <div class="pet-main"><div class="pet-art"><svg width="100%" height="100%" viewBox="0 0 200 212" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+    <radialGradient id="mg-mec1" cx="36%" cy="28%" r="72%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="65%" stop-color="#F7F6FE"/><stop offset="100%" stop-color="#DFDDF5"/></radialGradient>
+    <linearGradient id="mv-mec1" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#181B3E"/><stop offset="60%" stop-color="#252A58"/><stop offset="100%" stop-color="#313771"/></linearGradient>
+    <linearGradient id="msn-mec1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC7DF"/><stop offset="100%" stop-color="#F598C4"/></linearGradient>
+    <filter id="mglow-mec1" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+    <ellipse cx="100" cy="201" rx="48" ry="7" fill="rgba(50,40,100,0.12)"/>
+    <!-- Curly tail -->
+    <path d="M 146 166 C 166 160, 176 176, 163 183 C 153 188, 149 177, 157 174 C 162 172, 164 177, 160 178" stroke="#F39AC6" stroke-width="6" fill="none" stroke-linecap="round"/>
+    <!-- Ears -->
+    <path d="M 32 62 C 20 34, 26 12, 42 14 C 58 16, 68 32, 72 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 38 55 C 30 35, 34 23, 43 24 C 52 25, 60 36, 62 46 Z" fill="#F7A8D0"/>
+    <path d="M 168 62 C 180 34, 174 12, 158 14 C 142 16, 132 32, 128 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 162 55 C 170 35, 166 23, 157 24 C 148 25, 140 36, 138 46 Z" fill="#F7A8D0"/>
+    <!-- Headphones -->
+    <ellipse cx="23" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="23" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <ellipse cx="177" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="177" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <!-- Legs -->
+    <ellipse cx="71" cy="184" rx="18" ry="12" fill="url(#mg-mec1)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 55 188 Q 71 195 87 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <ellipse cx="129" cy="184" rx="18" ry="12" fill="url(#mg-mec1)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 113 188 Q 129 195 145 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <!-- Torso -->
+    <path d="M 60 130 C 58 118, 142 118, 140 130 C 152 150, 147 182, 100 184 C 53 182, 48 150, 60 130 Z" fill="url(#mg-mec1)" stroke="#B5BADB" stroke-width="2.4"/>
+    <path d="M 74 136 Q 100 144 126 136" stroke="#DAD7F2" stroke-width="2" fill="none"/>
+    <rect x="88" y="138" width="24" height="5" rx="2.5" fill="#8BE9FF"/>
+    <ellipse cx="53" cy="152" rx="11" ry="16" transform="rotate(16 53 152)" fill="url(#mg-mec1)" stroke="#B5BADB" stroke-width="2.2"/>
+            <ellipse cx="147" cy="152" rx="11" ry="16" transform="rotate(-16 147 152)" fill="url(#mg-mec1)" stroke="#B5BADB" stroke-width="2.2"/>
+    
+    <!-- Helmet dome -->
+    <rect x="86" y="11" width="28" height="9" rx="4.5" fill="none" stroke="#B3B8DC" stroke-width="2.6"/>
+    <ellipse cx="100" cy="78" rx="75" ry="63" fill="url(#mg-mec1)" stroke="#B5BADB" stroke-width="2.6"/>
+    <path d="M 48 44 Q 88 20 136 36" stroke="rgba(255,255,255,0.9)" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <!-- Visor -->
+    <path d="M 41 70 C 41 40, 159 40, 159 70 C 163 106, 135 121, 100 120 C 65 121, 37 106, 41 70 Z" fill="url(#mv-mec1)"/>
+    <path d="M 55 55 Q 98 43 142 55" stroke="rgba(160,180,255,0.26)" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M66 84 Q76 72 86 84" stroke="#8AE8FF" stroke-width="5" fill="none" stroke-linecap="round" filter="url(#mglow-mec1)"/><path d="M114 84 Q124 72 134 84" stroke="#8AE8FF" stroke-width="5" fill="none" stroke-linecap="round" filter="url(#mglow-mec1)"/>
+    <!-- Snout on visor bottom center -->
+    <ellipse cx="100" cy="104" rx="15.5" ry="10.5" fill="url(#msn-mec1)" stroke="#E588B3" stroke-width="1.5"/>
+    <ellipse cx="94.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="105.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="68" cy="103" rx="5.5" ry="2.8" transform="rotate(12 68 103)" fill="#F48FBF" opacity="0.65"/>
+    <ellipse cx="132" cy="103" rx="5.5" ry="2.8" transform="rotate(-12 132 103)" fill="#F48FBF" opacity="0.65"/>
+  </svg></div><div class="cap pet-cap">猫耳机甲猪球 · 站姿</div></div>
+    <div class="mini-row">
+      <div class="mini-cell"><div class="m-art"><svg width="100%" height="100%" viewBox="0 0 200 212" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+    <radialGradient id="mg-mec2" cx="36%" cy="28%" r="72%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="65%" stop-color="#F7F6FE"/><stop offset="100%" stop-color="#DFDDF5"/></radialGradient>
+    <linearGradient id="mv-mec2" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#181B3E"/><stop offset="60%" stop-color="#252A58"/><stop offset="100%" stop-color="#313771"/></linearGradient>
+    <linearGradient id="msn-mec2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC7DF"/><stop offset="100%" stop-color="#F598C4"/></linearGradient>
+    <filter id="mglow-mec2" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+    <ellipse cx="100" cy="201" rx="48" ry="7" fill="rgba(50,40,100,0.12)"/>
+    <!-- Curly tail -->
+    <path d="M 146 166 C 166 160, 176 176, 163 183 C 153 188, 149 177, 157 174 C 162 172, 164 177, 160 178" stroke="#F39AC6" stroke-width="6" fill="none" stroke-linecap="round"/>
+    <!-- Ears -->
+    <path d="M 32 62 C 20 34, 26 12, 42 14 C 58 16, 68 32, 72 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 38 55 C 30 35, 34 23, 43 24 C 52 25, 60 36, 62 46 Z" fill="#F7A8D0"/>
+    <path d="M 168 62 C 180 34, 174 12, 158 14 C 142 16, 132 32, 128 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 162 55 C 170 35, 166 23, 157 24 C 148 25, 140 36, 138 46 Z" fill="#F7A8D0"/>
+    <!-- Headphones -->
+    <ellipse cx="23" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="23" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <ellipse cx="177" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="177" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <!-- Legs -->
+    <ellipse cx="71" cy="184" rx="18" ry="12" fill="url(#mg-mec2)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 55 188 Q 71 195 87 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <ellipse cx="129" cy="184" rx="18" ry="12" fill="url(#mg-mec2)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 113 188 Q 129 195 145 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <!-- Torso -->
+    <path d="M 60 130 C 58 118, 142 118, 140 130 C 152 150, 147 182, 100 184 C 53 182, 48 150, 60 130 Z" fill="url(#mg-mec2)" stroke="#B5BADB" stroke-width="2.4"/>
+    <path d="M 74 136 Q 100 144 126 136" stroke="#DAD7F2" stroke-width="2" fill="none"/>
+    <rect x="88" y="138" width="24" height="5" rx="2.5" fill="#8BE9FF"/>
+    
+      <ellipse cx="72" cy="154" rx="14" ry="10" transform="rotate(28 72 154)" fill="url(#mg-mec2)" stroke="#B5BADB" stroke-width="2.2"/>
+      <ellipse cx="128" cy="154" rx="14" ry="10" transform="rotate(-28 128 154)" fill="url(#mg-mec2)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M100 176 C76 160 82 138 100 149 C118 138 124 160 100 176 Z" fill="url(#msn-mec2)" stroke="#E585B2" stroke-width="2"/>
+    <!-- Helmet dome -->
+    <rect x="86" y="11" width="28" height="9" rx="4.5" fill="none" stroke="#B3B8DC" stroke-width="2.6"/>
+    <ellipse cx="100" cy="78" rx="75" ry="63" fill="url(#mg-mec2)" stroke="#B5BADB" stroke-width="2.6"/>
+    <path d="M 48 44 Q 88 20 136 36" stroke="rgba(255,255,255,0.9)" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <!-- Visor -->
+    <path d="M 41 70 C 41 40, 159 40, 159 70 C 163 106, 135 121, 100 120 C 65 121, 37 106, 41 70 Z" fill="url(#mv-mec2)"/>
+    <path d="M 55 55 Q 98 43 142 55" stroke="rgba(160,180,255,0.26)" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M76 88 C64 80 66 68 76 74 C86 68 88 80 76 88 Z" fill="#FF8FC8" filter="url(#mglow-mec2)"/><path d="M124 88 C112 80 114 68 124 74 C134 68 136 80 124 88 Z" fill="#FF8FC8" filter="url(#mglow-mec2)"/>
+    <!-- Snout on visor bottom center -->
+    <ellipse cx="100" cy="104" rx="15.5" ry="10.5" fill="url(#msn-mec2)" stroke="#E588B3" stroke-width="1.5"/>
+    <ellipse cx="94.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="105.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="68" cy="103" rx="5.5" ry="2.8" transform="rotate(12 68 103)" fill="#F48FBF" opacity="0.65"/>
+    <ellipse cx="132" cy="103" rx="5.5" ry="2.8" transform="rotate(-12 132 103)" fill="#F48FBF" opacity="0.65"/>
+  </svg></div><div class="m-lbl">抱爱心</div></div>
+      <div class="mini-cell"><div class="m-art"><svg width="100%" height="100%" viewBox="0 0 200 212" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+    <radialGradient id="mg-mec3" cx="36%" cy="28%" r="72%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="65%" stop-color="#F7F6FE"/><stop offset="100%" stop-color="#DFDDF5"/></radialGradient>
+    <linearGradient id="mv-mec3" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#181B3E"/><stop offset="60%" stop-color="#252A58"/><stop offset="100%" stop-color="#313771"/></linearGradient>
+    <linearGradient id="msn-mec3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC7DF"/><stop offset="100%" stop-color="#F598C4"/></linearGradient>
+    <filter id="mglow-mec3" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+    <ellipse cx="100" cy="201" rx="48" ry="7" fill="rgba(50,40,100,0.12)"/>
+    <!-- Curly tail -->
+    <path d="M 146 166 C 166 160, 176 176, 163 183 C 153 188, 149 177, 157 174 C 162 172, 164 177, 160 178" stroke="#F39AC6" stroke-width="6" fill="none" stroke-linecap="round"/>
+    <!-- Ears -->
+    <path d="M 32 62 C 20 34, 26 12, 42 14 C 58 16, 68 32, 72 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 38 55 C 30 35, 34 23, 43 24 C 52 25, 60 36, 62 46 Z" fill="#F7A8D0"/>
+    <path d="M 168 62 C 180 34, 174 12, 158 14 C 142 16, 132 32, 128 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 162 55 C 170 35, 166 23, 157 24 C 148 25, 140 36, 138 46 Z" fill="#F7A8D0"/>
+    <!-- Headphones -->
+    <ellipse cx="23" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="23" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <ellipse cx="177" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="177" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <!-- Legs -->
+    <ellipse cx="71" cy="184" rx="18" ry="12" fill="url(#mg-mec3)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 55 188 Q 71 195 87 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <ellipse cx="129" cy="184" rx="18" ry="12" fill="url(#mg-mec3)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 113 188 Q 129 195 145 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <!-- Torso -->
+    <path d="M 60 130 C 58 118, 142 118, 140 130 C 152 150, 147 182, 100 184 C 53 182, 48 150, 60 130 Z" fill="url(#mg-mec3)" stroke="#B5BADB" stroke-width="2.4"/>
+    <path d="M 74 136 Q 100 144 126 136" stroke="#DAD7F2" stroke-width="2" fill="none"/>
+    <rect x="88" y="138" width="24" height="5" rx="2.5" fill="#8BE9FF"/>
+    
+      <ellipse cx="54" cy="152" rx="11" ry="16" transform="rotate(18 54 152)" fill="url(#mg-mec3)" stroke="#B5BADB" stroke-width="2.2"/>
+      <g transform="rotate(-38 146 140)"><ellipse cx="152" cy="132" rx="11" ry="17" fill="url(#mg-mec3)" stroke="#B5BADB" stroke-width="2.2"/></g>
+    
+    <!-- Helmet dome -->
+    <rect x="86" y="11" width="28" height="9" rx="4.5" fill="none" stroke="#B3B8DC" stroke-width="2.6"/>
+    <ellipse cx="100" cy="78" rx="75" ry="63" fill="url(#mg-mec3)" stroke="#B5BADB" stroke-width="2.6"/>
+    <path d="M 48 44 Q 88 20 136 36" stroke="rgba(255,255,255,0.9)" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <!-- Visor -->
+    <path d="M 41 70 C 41 40, 159 40, 159 70 C 163 106, 135 121, 100 120 C 65 121, 37 106, 41 70 Z" fill="url(#mv-mec3)"/>
+    <path d="M 55 55 Q 98 43 142 55" stroke="rgba(160,180,255,0.26)" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M65 84 L76 75 L87 84" stroke="#8AE8FF" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#mglow-mec3)"/><path d="M113 84 L124 75 L135 84" stroke="#8AE8FF" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#mglow-mec3)"/>
+    <!-- Snout on visor bottom center -->
+    <ellipse cx="100" cy="104" rx="15.5" ry="10.5" fill="url(#msn-mec3)" stroke="#E588B3" stroke-width="1.5"/>
+    <ellipse cx="94.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="105.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="68" cy="103" rx="5.5" ry="2.8" transform="rotate(12 68 103)" fill="#F48FBF" opacity="0.65"/>
+    <ellipse cx="132" cy="103" rx="5.5" ry="2.8" transform="rotate(-12 132 103)" fill="#F48FBF" opacity="0.65"/>
+  </svg></div><div class="m-lbl">挥手完成</div></div>
+    </div>
+    <div class="float-sample">
+      <div class="fs-peek"><svg width="100%" height="100%" viewBox="0 0 200 132" style="overflow:visible" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+    <radialGradient id="mg-mecp" cx="36%" cy="28%" r="72%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="65%" stop-color="#F7F6FE"/><stop offset="100%" stop-color="#DFDDF5"/></radialGradient>
+    <linearGradient id="mv-mecp" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#181B3E"/><stop offset="60%" stop-color="#252A58"/><stop offset="100%" stop-color="#313771"/></linearGradient>
+    <linearGradient id="msn-mecp" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC7DF"/><stop offset="100%" stop-color="#F598C4"/></linearGradient>
+    <filter id="mglow-mecp" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+    <path d="M 38 58 C 28 34, 34 14, 48 16 C 60 18, 68 32, 72 44 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.5"/>
+    <path d="M 43 52 C 37 35, 41 25, 48 26 C 56 27, 62 36, 64 44 Z" fill="#F7A8D0"/>
+    <path d="M 162 58 C 172 34, 166 14, 152 16 C 140 18, 132 32, 128 44 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.5"/>
+    <path d="M 157 52 C 163 35, 159 25, 152 26 C 144 27, 138 36, 136 44 Z" fill="#F7A8D0"/>
+    <ellipse cx="25" cy="92" rx="8" ry="15" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2"/>
+    <ellipse cx="175" cy="92" rx="8" ry="15" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2"/>
+    <ellipse cx="100" cy="80" rx="72" ry="58" fill="url(#mg-mecp)" stroke="#B5BADB" stroke-width="2.4"/>
+    <path d="M 44 74 C 44 48, 156 48, 156 74 C 159 102, 132 114, 100 114 C 68 114, 41 102, 44 74 Z" fill="url(#mv-mecp)"/>
+    <path d="M66 84 Q76 72 86 84" stroke="#8AE8FF" stroke-width="5" fill="none" stroke-linecap="round" filter="url(#mglow-mecp)"/><path d="M114 84 Q124 72 134 84" stroke="#8AE8FF" stroke-width="5" fill="none" stroke-linecap="round" filter="url(#mglow-mecp)"/>
+    <ellipse cx="100" cy="103" rx="14" ry="9.5" fill="url(#msn-mecp)"/>
+    <ellipse cx="95" cy="103" rx="2" ry="3.4" fill="#C45B87"/><ellipse cx="105" cy="103" rx="2" ry="3.4" fill="#C45B87"/>
+    <!-- Two cute paws resting on window rim -->
+    <ellipse cx="56" cy="124" rx="14" ry="10" fill="#FFFFFF" stroke="#C9C6E8" stroke-width="2"/>
+    <ellipse cx="144" cy="124" rx="14" ry="10" fill="#FFFFFF" stroke="#C9C6E8" stroke-width="2"/>
+  </svg></div>
+      <div class="fs-card">
+        <div class="fs-top"><div class="fs-ic"><div style="width:32px;height:32px"><svg width="100%" height="100%" viewBox="0 0 200 212" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+    <radialGradient id="mg-fmi" cx="36%" cy="28%" r="72%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="65%" stop-color="#F7F6FE"/><stop offset="100%" stop-color="#DFDDF5"/></radialGradient>
+    <linearGradient id="mv-fmi" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0%" stop-color="#181B3E"/><stop offset="60%" stop-color="#252A58"/><stop offset="100%" stop-color="#313771"/></linearGradient>
+    <linearGradient id="msn-fmi" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FFC7DF"/><stop offset="100%" stop-color="#F598C4"/></linearGradient>
+    <filter id="mglow-fmi" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+    <ellipse cx="100" cy="201" rx="48" ry="7" fill="rgba(50,40,100,0.12)"/>
+    <!-- Curly tail -->
+    <path d="M 146 166 C 166 160, 176 176, 163 183 C 153 188, 149 177, 157 174 C 162 172, 164 177, 160 178" stroke="#F39AC6" stroke-width="6" fill="none" stroke-linecap="round"/>
+    <!-- Ears -->
+    <path d="M 32 62 C 20 34, 26 12, 42 14 C 58 16, 68 32, 72 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 38 55 C 30 35, 34 23, 43 24 C 52 25, 60 36, 62 46 Z" fill="#F7A8D0"/>
+    <path d="M 168 62 C 180 34, 174 12, 158 14 C 142 16, 132 32, 128 46 Z" fill="#F9FAFF" stroke="#B3B8DC" stroke-width="2.6" stroke-linejoin="round"/>
+    <path d="M 162 55 C 170 35, 166 23, 157 24 C 148 25, 140 36, 138 46 Z" fill="#F7A8D0"/>
+    <!-- Headphones -->
+    <ellipse cx="23" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="23" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <ellipse cx="177" cy="95" rx="10" ry="18" fill="#ECEBFA" stroke="#A3A9D3" stroke-width="2.2"/>
+    <ellipse cx="177" cy="95" rx="5.5" ry="11" fill="#C9C4FA" stroke="#8B80E8" stroke-width="2"/>
+    <!-- Legs -->
+    <ellipse cx="71" cy="184" rx="18" ry="12" fill="url(#mg-fmi)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 55 188 Q 71 195 87 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <ellipse cx="129" cy="184" rx="18" ry="12" fill="url(#mg-fmi)" stroke="#B5BADB" stroke-width="2.2"/>
+    <path d="M 113 188 Q 129 195 145 188" stroke="#8B7FE8" stroke-width="3" fill="none" stroke-linecap="round"/>
+    <!-- Torso -->
+    <path d="M 60 130 C 58 118, 142 118, 140 130 C 152 150, 147 182, 100 184 C 53 182, 48 150, 60 130 Z" fill="url(#mg-fmi)" stroke="#B5BADB" stroke-width="2.4"/>
+    <path d="M 74 136 Q 100 144 126 136" stroke="#DAD7F2" stroke-width="2" fill="none"/>
+    <rect x="88" y="138" width="24" height="5" rx="2.5" fill="#8BE9FF"/>
+    <ellipse cx="53" cy="152" rx="11" ry="16" transform="rotate(16 53 152)" fill="url(#mg-fmi)" stroke="#B5BADB" stroke-width="2.2"/>
+            <ellipse cx="147" cy="152" rx="11" ry="16" transform="rotate(-16 147 152)" fill="url(#mg-fmi)" stroke="#B5BADB" stroke-width="2.2"/>
+    
+    <!-- Helmet dome -->
+    <rect x="86" y="11" width="28" height="9" rx="4.5" fill="none" stroke="#B3B8DC" stroke-width="2.6"/>
+    <ellipse cx="100" cy="78" rx="75" ry="63" fill="url(#mg-fmi)" stroke="#B5BADB" stroke-width="2.6"/>
+    <path d="M 48 44 Q 88 20 136 36" stroke="rgba(255,255,255,0.9)" stroke-width="5" fill="none" stroke-linecap="round"/>
+    <!-- Visor -->
+    <path d="M 41 70 C 41 40, 159 40, 159 70 C 163 106, 135 121, 100 120 C 65 121, 37 106, 41 70 Z" fill="url(#mv-fmi)"/>
+    <path d="M 55 55 Q 98 43 142 55" stroke="rgba(160,180,255,0.26)" stroke-width="4" fill="none" stroke-linecap="round"/>
+    <path d="M66 84 Q76 72 86 84" stroke="#8AE8FF" stroke-width="5" fill="none" stroke-linecap="round" filter="url(#mglow-fmi)"/><path d="M114 84 Q124 72 134 84" stroke="#8AE8FF" stroke-width="5" fill="none" stroke-linecap="round" filter="url(#mglow-fmi)"/>
+    <!-- Snout on visor bottom center -->
+    <ellipse cx="100" cy="104" rx="15.5" ry="10.5" fill="url(#msn-fmi)" stroke="#E588B3" stroke-width="1.5"/>
+    <ellipse cx="94.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="105.5" cy="104" rx="2.2" ry="3.8" fill="#C45B87"/>
+    <ellipse cx="68" cy="103" rx="5.5" ry="2.8" transform="rotate(12 68 103)" fill="#F48FBF" opacity="0.65"/>
+    <ellipse cx="132" cy="103" rx="5.5" ry="2.8" transform="rotate(-12 132 103)" fill="#F48FBF" opacity="0.65"/>
+  </svg></div></div><strong>PIG</strong><span class="st">● 运行中 · 轻松陪伴</span></div>
+        <div class="fs-txt">局域网 3 台节点已就位，本地计算随时开跑。</div>
+        <div class="fs-input">和 PIG 说点什么…</div>
+      </div>
+    </div>
+  </div>
+  </div>
+</div>
+<div class="footer">
+  <div class="fc"><b>选 A（白糯米团子猪）：</b>跟白猪头 Logo 完全同一个形象，软萌圆润、像小糯米团/毛绒玩偶，姿态变化（趴趴、融化、戴皇冠、抱爱心）最可爱自然；缺点是“机械感”弱，更偏萌宠玩偶。</div>
+  <div class="fc"><b>选 B（猫耳机甲猪球）：</b>带“机械”属性，贴合“机械猪球”的名字；深蓝面罩只换发光眼就能变表情（矢量实现最容易、最清晰），耳麦、小卷尾、背包细节有科技感，带一点猫耳元素但很萌。</div>
+</div>
+</body></html>

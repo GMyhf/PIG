@@ -1,0 +1,65 @@
+{
+  "idle": {
+    "use3d": true,
+    "facing": "left"
+  },
+  "inputOpen": {
+    "attachment": "input",
+    "state": "listen",
+    "facing": "front",
+    "boxSize": [
+      369,
+      56
+    ]
+  },
+  "insertMiddle": {
+    "text": "abcdef",
+    "cursorPos": 5
+  },
+  "mouseClickCursor": {
+    "cursorPos": 2,
+    "expect": 2
+  },
+  "dragSelect": {
+    "selStart": 1,
+    "cursorPos": 4,
+    "selected": "bcd"
+  },
+  "imeInsertAfterSelectDelete": {
+    "beforeIme": "aXef",
+    "afterIme": "aXef",
+    "cursorPos": 1,
+    "imeSetOk": false
+  },
+  "thinkingNow": {
+    "state": "thinking",
+    "anim": "think",
+    "facing": "front"
+  },
+  "chatReply": "收到",
+  "facingOnReply": "front",
+  "radialExpanded": {
+    "radialExpanded": true,
+    "labels": [
+      "换肤",
+      "语音通话"
+    ],
+    "adjChordDistances": [
+      372.0
+    ],
+    "allAbovePig": true
+  },
+  "afterCollapseClick": {
+    "attachment": "radial",
+    "radialExpanded": false
+  },
+  "afterReExpandClick": true,
+  "afterEscRadial": null,
+  "lasso": {
+    "lastLasso": "",
+    "state": "idle",
+    "curX": 1301
+  },
+  "lassoFiles": [],
+  "noTraceback": true
+}

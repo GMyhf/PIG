@@ -1,0 +1,20 @@
+{
+  "headShellSize": [
+    611,
+    443
+  ],
+  "torsoSize": [
+    497,
+    529
+  ],
+  "visorBboxInCroppedHead": [
+    96.0,
+    78.0,
+    515.0,
+    356.0
+  ],
+  "noseCenterInCroppedHead": [
+    305.5,
+    225.0
+  ]
+}

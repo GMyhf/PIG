@@ -1,0 +1,47 @@
+{
+ "anims": {
+  "idle": {
+   "frames": 60,
+   "fps": 20
+  },
+  "listen": {
+   "frames": 36,
+   "fps": 20
+  },
+  "think": {
+   "frames": 36,
+   "fps": 20
+  },
+  "happy": {
+   "frames": 40,
+   "fps": 24
+  },
+  "roll": {
+   "frames": 72,
+   "fps": 30
+  },
+  "lie": {
+   "frames": 24,
+   "fps": 24
+  },
+  "sleep": {
+   "frames": 60,
+   "fps": 20
+  },
+  "wake": {
+   "frames": 40,
+   "fps": 24
+  },
+  "error": {
+   "frames": 36,
+   "fps": 20
+  },
+  "walk": {
+   "frames": 24,
+   "fps": 20
+  }
+ },
+ "res": 448,
+ "skin": "a",
+ "ear": "perk"
+}

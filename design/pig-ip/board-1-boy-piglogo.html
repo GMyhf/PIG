@@ -1,0 +1,732 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1680px;height:1320px;overflow:hidden;font-family:"Segoe UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.card{background:rgba(255,255,255,0.92);border:1px solid rgba(255,255,255,0.85);border-radius:18px;box-shadow:0 14px 32px -14px rgba(70,60,140,0.20);position:relative;padding:20px 24px}
+.tag{display:inline-block;background:linear-gradient(135deg,#8B7CF6,#A88BFA);color:#fff;font-size:13px;font-weight:700;padding:5px 14px;border-radius:14px;margin-bottom:14px;letter-spacing:0.02em}
+.sub-label{font-size:13px;font-weight:700;color:#33304F;text-align:center;margin-top:8px}
+
+  html,body{background:radial-gradient(circle at 85% 15%, #E6E1FF 0%, #F4F2FF 42%, #E2E6FA 100%);padding:30px 38px;color:#26264A}
+  .top{height:136px;display:flex;align-items:center;gap:24px;padding:0 12px 20px}
+  .top h1{font-size:64px;font-style:italic;font-weight:900;letter-spacing:0.02em;color:#24264C;line-height:1}
+  .top .sub{font-size:16px;color:#4B4A72;margin-top:8px;font-weight:600}
+  .top .slogan{font-size:26px;font-style:italic;font-weight:600;color:#3A365E;margin-left:20px}
+  .grid{display:grid;grid-template-columns:640px 300px 1fr;grid-template-rows:590px 440px;gap:20px}
+  .tri{display:grid;grid-template-columns:1fr 1fr;gap:8px;height:455px}
+  .pose-box{background:#F7F6FE;border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:8px 4px 12px}
+  .exp-grid{display:grid;grid-template-columns:1fr;gap:8px;margin-top:2px}
+  .exp-card{background:#F7F6FE;border-radius:14px;display:flex;align-items:center;justify-content:center;height:160px;overflow:hidden;position:relative;margin-bottom:0}
+  .exp-card .lbl{position:absolute;bottom:8px;font-size:11.5px;color:#6E6899;font-weight:600}
+  .exp-grid{grid-template-columns:1fr 1fr;gap:9px}
+  .pets-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;align-items:end;height:305px}
+  .pet-pose{background:#F8F6FF;border-radius:14px;height:142px;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative}
+  .logo-area{display:grid;grid-template-columns:1.4fr 1fr;gap:14px;align-items:center;height:270px}
+  .app-icons{display:flex;gap:14px;align-items:center}
+  .appic{width:100px;height:100px;border-radius:26px;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 20px rgba(80,60,180,0.22)}
+  .pal{display:flex;gap:12px;align-items:center}
+  .dot{width:40px;height:40px;border-radius:50%;box-shadow:inset 0 0 0 2px rgba(0,0,0,0.05)}
+  </style></head><body>
+  <div class="top">
+    <div style="width:130px;height:100px"><svg width="124" height="124" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="t1-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#t1-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#t1-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#t1-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg></div>
+    <div><h1>PIG</h1><div class="sub">Personal Intelligence Grid</div></div>
+    <div style="width:2px;height:84px;background:#B9B2E8"></div>
+    <div class="slogan">你的个人智能伙伴</div>
+    <div style="margin-left:auto;font-size:12px;color:#7A74A8;background:rgba(255,255,255,0.7);padding:6px 12px;border-radius:10px">方案一 · Q 版少年搭档 + 白色猪球 Logo（按你给的参考图用矢量重绘）</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="tag">角色形象 · Q 版少年（正视 + 抱猪球玩偶）</div>
+      <div class="tri" style="height:452px">
+        <div class="pose-box"><div style="width:208px;height:392px"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    
+    
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g>
+  </svg></div><div class="sub-label">日常形态 · 连帽机能外套</div></div>
+        <div class="pose-box"><div style="width:208px;height:392px"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    <g transform="translate(64,142) scale(0.36)">
+    <ellipse cx="45" cy="28" rx="14" ry="12" fill="#fff" stroke="#23264C" stroke-width="5"/><ellipse cx="155" cy="28" rx="14" ry="12" fill="#fff" stroke="#23264C" stroke-width="5"/>
+    <ellipse cx="100" cy="68" rx="64" ry="50" fill="#FFFFFF" stroke="#23264C" stroke-width="6"/>
+    <rect x="76" y="62" width="48" height="28" rx="12" fill="#23264C"/><ellipse cx="90" cy="76" rx="3.5" ry="6" fill="#fff"/><ellipse cx="110" cy="76" rx="3.5" ry="6" fill="#fff"/>
+  </g>
+    <ellipse cx="76" cy="164" rx="11" ry="8" fill="#FBE3D8"/><ellipse cx="124" cy="164" rx="11" ry="8" fill="#FBE3D8"/>
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 85 Q80 76 89 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M111 85 Q120 76 129 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M92 101 Q100 111 108 101 Z" fill="#D9748A" stroke="#9B5E68" stroke-width="1.6"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g>
+  </svg></div><div class="sub-label">与白色猪球玩偶搭档</div></div>
+      </div>
+    </div>
+
+    <div class="card" style="padding:18px 16px">
+      <div class="tag">角色表情 · 差分</div>
+      <div class="exp-grid">
+        <div class="exp-card"><div style="width:118px;height:126px;margin-top:-12px"><svg viewBox="20 0 160 124" width="100%" height="100%"><g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 85 Q80 76 89 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M111 85 Q120 76 129 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M92 101 Q100 111 108 101 Z" fill="#D9748A" stroke="#9B5E68" stroke-width="1.6"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g></svg></div><span class="lbl">开心</span></div><div class="exp-card"><div style="width:118px;height:126px;margin-top:-12px"><svg viewBox="20 0 160 124" width="100%" height="100%"><g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <text x="146" y="62" font-size="24" font-weight="800" fill="#8B7CF6">?</text></g></svg></div><span class="lbl">疑惑</span></div><div class="exp-card"><div style="width:118px;height:126px;margin-top:-12px"><svg viewBox="20 0 160 124" width="100%" height="100%"><g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <circle cx="80" cy="86" r="8.5" fill="#FFF" stroke="#26243D" stroke-width="2.4"/><circle cx="80" cy="86" r="4.5" fill="#5C4DA8"/><circle cx="120" cy="86" r="8.5" fill="#FFF" stroke="#26243D" stroke-width="2.4"/><circle cx="120" cy="86" r="4.5" fill="#5C4DA8"/><ellipse cx="100" cy="104" rx="4" ry="5" fill="#D9748A"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g></svg></div><span class="lbl">惊讶</span></div><div class="exp-card"><div style="width:118px;height:126px;margin-top:-12px"><svg viewBox="20 0 160 124" width="100%" height="100%"><g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 86 Q80 91 89 86" stroke="#26243D" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M111 86 Q120 91 129 86" stroke="#26243D" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <text x="142" y="56" font-size="20" font-weight="800" fill="#7C72E8">Z</text><text x="156" y="44" font-size="14" font-weight="800" fill="#A89BF5">z</text></g></svg></div><span class="lbl">困倦</span></div><div class="exp-card"><div style="width:118px;height:126px;margin-top:-12px"><svg viewBox="20 0 160 124" width="100%" height="100%"><g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#5A4B9E"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#5A4B9E"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M93 105 Q100 101 107 105" stroke="#9B5E68" stroke-width="2.2" fill="none"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <path d="M138 54 l6 6 m-6 0 l6-6 m-3-3 v12 m-6-6 h12" stroke="#F06A8A" stroke-width="2.4" stroke-linecap="round"/></g></svg></div><span class="lbl">生气</span></div><div class="exp-card"><div style="width:118px;height:126px;margin-top:-12px"><svg viewBox="20 0 160 124" width="100%" height="100%"><g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <path d="M150 52 L154 62 L164 66 L154 70 L150 80 L146 70 L136 66 L146 62 Z" fill="#FFD66B"/></g></svg></div><span class="lbl">闪亮</span></div>
+      </div>
+    </div>
+
+    <div class="card" style="background:transparent;border:none;box-shadow:none;padding:0;display:flex;align-items:flex-start;justify-content:center;padding-top:56px">
+      <div style="position:relative;width:620px;border-radius:18px;background:linear-gradient(145deg,#26294E 0%,#35396E 100%);border:1px solid rgba(165,170,255,0.42);box-shadow:0 20px 44px -12px rgba(25,22,70,0.48),0 0 0 4px rgba(139,124,246,0.06);color:#F4F2FF;font-family:'Segoe UI','Microsoft YaHei',sans-serif;padding:20px 24px 20px">
+    <!-- Peeking mascot sitting on top-right rim -->
+    <div style="position:absolute;right:34px;top:-86px;width:168px;height:96px;display:flex;align-items:flex-end;justify-content:center;pointer-events:none"><svg width="100%" height="100%" viewBox="0 30 200 118" style="overflow:visible" xmlns="http://www.w3.org/2000/svg">
+    <!-- Shoulders leaning forward -->
+    <path d="M 48 148 C 52 118, 148 118, 152 148 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 52 132 L 68 126 L 68 146 L 52 146 Z M 148 132 L 132 126 L 132 146 L 148 146 Z" fill="#272940"/>
+    
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  
+    <!-- Little hands on window edge -->
+    <g fill="#FDE9DF" stroke="#2B2842" stroke-width="2">
+      <path d="M 54 138 C 50 130, 70 130, 68 138 L 68 146 L 54 146 Z"/>
+      <path d="M 132 138 C 130 130, 150 130, 146 138 L 146 146 L 132 146 Z"/>
+    </g>
+  </svg></div>
+
+    <div style="display:flex;align-items:center;gap:12px;margin-top:8px">
+      <svg width="38" height="38" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="wint-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#wint-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#wint-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#wint-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg>
+      <div>
+        <div style="font-size:24px;font-weight:800;font-style:italic;letter-spacing:0.03em;line-height:1.05">PIG</div>
+        <div style="font-size:11.5px;color:#B9BCE4;margin-top:3px;display:flex;align-items:center;gap:6px"><span style="width:7px;height:7px;background:#4ADE80;border-radius:50%;display:inline-block;box-shadow:0 0 6px rgba(74,222,128,0.6)"></span>运行中 · 轻松陪伴</div>
+      </div>
+      <div style="margin-left:auto;display:flex;gap:10px;margin-top:-22px">
+        <div style="width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;color:#D5D6F5;font-size:16px">−</div>
+        <div style="width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;color:#D5D6F5;font-size:15px">×</div>
+      </div>
+    </div>
+
+    <div style="margin-top:16px;display:flex;flex-direction:column;gap:10px">
+      <div style="align-self:flex-end;max-width:72%;background:linear-gradient(135deg,#8B7CF6,#B794F6);color:#fff;font-size:13px;padding:9px 14px;border-radius:14px 14px 4px 14px">今天还有时间听一场冷原子讲座吗？</div>
+      <div style="max-width:88%;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.09);font-size:13px;line-height:1.6;padding:10px 14px;border-radius:14px 14px 14px 4px;color:#EDEFFF">
+        帮你找到了 <b style="color:#C6B8FF">3 场相关讲座</b>。周四下午 16:00 有一场和你最近的笔记最贴近，已标在你的空闲时段里啦。
+        <div style="display:flex;gap:8px;margin-top:9px">
+          <span style="background:rgba(139,124,246,0.24);border:1px solid rgba(165,150,255,0.3);padding:4px 9px;border-radius:8px;font-size:11.5px;color:#DCD4FF">周四 16:00 · 冷原子</span>
+          <span style="background:rgba(255,255,255,0.07);padding:4px 9px;border-radius:8px;font-size:11.5px;color:#C9CBEF">局域网缓存可用</span>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:14px;background:rgba(20,22,48,0.42);border:1px solid rgba(170,175,255,0.22);border-radius:12px;padding:8px 8px 8px 14px;display:flex;align-items:center;gap:10px">
+      <span style="color:#9C9FD6;font-size:12.5px;flex:1">和 PIG 说点什么…</span>
+      <span style="background:linear-gradient(135deg,#8B7CF6,#B794F6);color:#fff;font-size:12px;font-weight:600;padding:7px 15px;border-radius:9px">发送</span>
+    </div>
+  </div>
+    </div>
+
+    <div class="card" style="grid-column:1 / span 2">
+      <div class="tag">Logo / 品牌标志 &amp; 图标 &amp; 像素小猪团子</div>
+      <div class="logo-area" style="grid-template-columns:1.05fr 1fr;gap:16px">
+        <div style="display:flex;align-items:center;gap:14px">
+          <svg width="120" height="120" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="b1l-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#b1l-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#b1l-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#b1l-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg>
+          <div><div style="font-size:56px;font-weight:900;font-style:italic;color:#26284E;line-height:1">PIG</div><div style="font-size:12px;color:#4E4B76;margin-top:6px;font-weight:600">Personal Intelligence Grid</div></div>
+        </div>
+        <div class="app-icons">
+          <div class="appic" style="background:linear-gradient(135deg,#B79CFF,#8E72F5)"><svg width="76" height="76" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="ap1-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#ap1-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#ap1-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#ap1-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg></div>
+          <div class="appic" style="background:#26284E"><svg width="76" height="76" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="ap2-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#ap2-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#ap2-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#ap2-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg></div>
+          <div class="appic" style="background:#F2EEFF;border:1px solid #E2DAFF"><svg width="76" height="76" viewBox="0 0 200 128" style="overflow:visible" xmlns="http://www.w3.org/2000/svg"><defs>
+    <radialGradient id="ap3-w" cx="38%" cy="30%" r="70%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#F0EEFA"/></radialGradient>
+  </defs>
+  <!-- Ears -->
+  <path d="M 44 38 C 26 34, 24 10, 40 8 C 52 6, 60 18, 60 26 Z" fill="url(#ap3-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M 156 38 C 174 34, 176 10, 160 8 C 148 6, 140 18, 140 26 Z" fill="url(#ap3-w)" stroke="#23264C" stroke-width="5" stroke-linejoin="round"/>
+  <ellipse cx="46" cy="22" rx="5.5" ry="7.5" transform="rotate(-24 46 22)" fill="#CFC7F2"/>
+  <ellipse cx="154" cy="22" rx="5.5" ry="7.5" transform="rotate(24 154 22)" fill="#CFC7F2"/>
+  <!-- Chubby head -->
+  <path d="M 100 18 C 148 18, 174 42, 172 78 C 170 108, 140 120, 100 120 C 60 120, 30 108, 28 78 C 26 42, 52 18, 100 18 Z" fill="url(#ap3-w)" stroke="#23264C" stroke-width="5.5"/>
+  <!-- Dark snout pill -->
+  <rect x="74" y="62" width="52" height="34" rx="16" fill="#23264C"/>
+  <ellipse cx="90" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <ellipse cx="110" cy="79" rx="4.2" ry="8" fill="#F6F4FF"/>
+  <!-- Pixel squares accent -->
+  <rect x="168" y="18" width="10" height="10" fill="#9B7BFF"/>
+  <rect x="182" y="30" width="8" height="8" fill="#7B62E8"/></svg></div>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:12px;border-top:1px solid #ECE8FA">
+        <div style="display:flex;align-items:center;gap:18px">
+    <span style="display:inline-block;width:24px;height:24px"><svg viewBox="0 0 28 26" width="24" height="24"><g fill="#9B7BFF"><ellipse cx="6" cy="9" rx="2.6" ry="3.5"/><ellipse cx="11.5" cy="5" rx="2.6" ry="3.5"/><ellipse cx="17" cy="5.5" rx="2.6" ry="3.5"/><ellipse cx="22" cy="10" rx="2.4" ry="3.2"/><path d="M7 20 C6 14 22 14 21 20 C20 23.5 15 22 14 22.5 C13 22 8 23.5 7 20 Z"/></g></svg></span>
+    <span style="display:inline-block;width:24px;height:24px"><svg viewBox="0 0 28 26" width="24" height="24"><g fill="#7B62E8"><ellipse cx="6" cy="9" rx="2.6" ry="3.5"/><ellipse cx="11.5" cy="5" rx="2.6" ry="3.5"/><ellipse cx="17" cy="5.5" rx="2.6" ry="3.5"/><ellipse cx="22" cy="10" rx="2.4" ry="3.2"/><path d="M7 20 C6 14 22 14 21 20 C20 23.5 15 22 14 22.5 C13 22 8 23.5 7 20 Z"/></g></svg></span>
+    <svg width="26" height="26" viewBox="0 0 26 26"><path d="M13 24 L13 2 L15 11 L24 13 L15 15 L13 24 Z M13 2 L11 11 L2 13 L11 15 L13 24 Z" fill="#9B7BFF"/></svg>
+    <svg width="24" height="24" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" fill="#9B7BFF" opacity="0.8"/><rect x="11" y="3" width="7" height="7" fill="#7B62E8"/><rect x="3" y="11" width="7" height="7" fill="#7B62E8"/><rect x="11" y="11" width="7" height="7" fill="#9B7BFF" opacity="0.5"/></svg>
+    <svg width="26" height="24" viewBox="0 0 26 24"><ellipse cx="13" cy="12" rx="11" ry="8.5" fill="#F3B6CE"/><ellipse cx="9" cy="12" rx="2" ry="3.6" fill="#7A4E6B"/><ellipse cx="17" cy="12" rx="2" ry="3.6" fill="#7A4E6B"/></svg>
+  </div>
+        <div class="pal">
+          <span class="dot" style="background:#8B7CF6"></span><span class="dot" style="background:#B794F6"></span><span class="dot" style="background:#D6D0FF"></span><span class="dot" style="background:#F2F0FF"></span><span class="dot" style="background:#26284E"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="tag">应用内桌面伙伴</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px;height:336px">
+        <div class="pet-pose"><div style="width:82px;height:120px"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    
+    
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 86 Q80 91 89 86" stroke="#26243D" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M111 86 Q120 91 129 86" stroke="#26243D" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <text x="142" y="56" font-size="20" font-weight="800" fill="#7C72E8">Z</text><text x="156" y="44" font-size="14" font-weight="800" fill="#A89BF5">z</text></g>
+  </svg></div><div class="sub-label">趴着打盹</div></div>
+        <div class="pet-pose"><div style="width:82px;height:120px"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    <g transform="translate(64,142) scale(0.36)">
+    <ellipse cx="45" cy="28" rx="14" ry="12" fill="#fff" stroke="#23264C" stroke-width="5"/><ellipse cx="155" cy="28" rx="14" ry="12" fill="#fff" stroke="#23264C" stroke-width="5"/>
+    <ellipse cx="100" cy="68" rx="64" ry="50" fill="#FFFFFF" stroke="#23264C" stroke-width="6"/>
+    <rect x="76" y="62" width="48" height="28" rx="12" fill="#23264C"/><ellipse cx="90" cy="76" rx="3.5" ry="6" fill="#fff"/><ellipse cx="110" cy="76" rx="3.5" ry="6" fill="#fff"/>
+  </g>
+    <ellipse cx="76" cy="164" rx="11" ry="8" fill="#FBE3D8"/><ellipse cx="124" cy="164" rx="11" ry="8" fill="#FBE3D8"/>
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <path d="M71 85 Q80 76 89 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M111 85 Q120 76 129 85" stroke="#26243D" stroke-width="3.4" fill="none" stroke-linecap="round"/><path d="M92 101 Q100 111 108 101 Z" fill="#D9748A" stroke="#9B5E68" stroke-width="1.6"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  </g>
+  </svg></div><div class="sub-label">抱着小猪</div></div>
+        <div class="pet-pose"><div style="width:82px;height:120px"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    
+    
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <path d="M150 52 L154 62 L164 66 L154 70 L150 80 L146 70 L136 66 L146 62 Z" fill="#FFD66B"/></g>
+  </svg></div><div class="sub-label">发现新线索</div></div>
+        <div class="pet-pose"><div style="width:82px;height:120px"><svg width="100%" height="100%" viewBox="0 0 200 292" xmlns="http://www.w3.org/2000/svg">
+    <ellipse cx="100" cy="282" rx="48" ry="6" fill="rgba(50,40,100,0.12)"/>
+    <!-- Legs -->
+    <rect x="77" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/><rect x="109" y="216" width="14" height="42" rx="6" fill="#FBE3D8"/>
+    <rect x="76" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/><rect x="108" y="242" width="16" height="12" rx="3" fill="#FFFFFF" stroke="#3A3558" stroke-width="1.5"/>
+    <!-- Sneakers -->
+    <path d="M 64 266 C 64 252, 92 252, 95 266 L 95 276 L 62 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 66 264 L 93 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="60" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <path d="M 105 266 C 108 252, 136 252, 136 266 L 138 276 L 105 276 Z" fill="#FFFFFF" stroke="#2D2B47" stroke-width="2"/>
+    <path d="M 107 264 L 134 264" stroke="#8C7BF2" stroke-width="4"/>
+    <rect x="103" y="273" width="37" height="5" rx="2" fill="#2D2B47"/>
+    <!-- Shorts -->
+    <path d="M 72 198 L 128 198 L 130 224 L 103 224 L 100 212 L 97 224 L 70 224 Z" fill="#2A2D47" stroke="#1E2036" stroke-width="2"/>
+    <!-- Arms -->
+    <path d="M 62 132 C 46 146, 46 176, 56 190 L 68 184 L 72 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <path d="M 138 132 C 154 146, 154 176, 144 190 L 132 184 L 128 140 Z" fill="#272940" stroke="#1E2036" stroke-width="2"/>
+    <circle cx="62" cy="192" r="7" fill="#FBE3D8"/><circle cx="138" cy="192" r="7" fill="#FBE3D8"/>
+    <!-- Jacket body -->
+    <path d="M 66 122 C 80 114, 120 114, 134 122 C 144 140, 144 182, 134 200 L 66 200 C 56 182, 56 140, 66 122 Z" fill="#F5F5FC" stroke="#2D2B47" stroke-width="2.2"/>
+    <!-- Purple hood inner -->
+    <path d="M 74 120 L 100 136 L 126 120 L 118 116 L 100 126 L 82 116 Z" fill="#8C7BF2"/>
+    <!-- Dark navy side panels / straps -->
+    <path d="M 66 126 L 78 128 L 78 198 L 66 198 Z" fill="#2A2D47"/><path d="M 134 126 L 122 128 L 122 198 L 134 198 Z" fill="#2A2D47"/>
+    <line x1="100" y1="132" x2="100" y2="200" stroke="#8C7BF2" stroke-width="2.4"/>
+    <!-- Tiny pig badge on jacket -->
+    <circle cx="110" cy="150" r="7" fill="#fff" stroke="#8C7BF2" stroke-width="1.5"/><rect x="107" y="149" width="6" height="4" rx="1.5" fill="#23264C"/>
+    
+    
+    <g>
+  <!-- Back hair with spiky tousled tufts -->
+  <path d="M 44 100 L 34 86 L 43 78 L 33 60 L 46 56 L 42 38 L 58 38 L 62 22 L 80 26 L 92 10 L 108 22 L 124 10 L 130 26 L 148 24 L 150 40 L 164 44 L 158 60 L 168 70 L 158 82 L 162 100 L 148 110 L 140 104 L 60 104 L 52 112 Z" fill="#232137" stroke="#1C1A2E" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hood collar behind -->
+  <path d="M 56 114 C 52 98, 148 98, 144 114 L 136 124 L 64 124 Z" fill="#8C7BF2" stroke="#2D2B47" stroke-width="2"/>
+  <!-- Neck & Face -->
+  <rect x="92" y="106" width="16" height="14" rx="5" fill="#F6D8CC"/>
+  <path d="M 56 78 C 56 54, 144 54, 144 78 C 144 100, 124 114, 100 115 C 76 114, 56 100, 56 78 Z" fill="#FDE9DF" stroke="#2B2842" stroke-width="2"/>
+  <!-- Ears -->
+  <ellipse cx="55" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="145" cy="86" rx="5.5" ry="8" fill="#FBE3D8" stroke="#2B2842" stroke-width="1.8"/>
+  <ellipse cx="70" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  <ellipse cx="130" cy="96" rx="6.5" ry="3.2" fill="#F7A8B8" opacity="0.55"/>
+  
+      <g><ellipse cx="80" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="80" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="80" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="77.2" cy="83" r="2.8" fill="#fff"/><circle cx="83" cy="91" r="1.4" fill="#fff"/><path d="M70 79 Q80 72 90 78" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g>
+      <g><ellipse cx="120" cy="86" rx="9" ry="11" fill="#FFFFFF"/><ellipse cx="120" cy="87" rx="7.4" ry="9.6" fill="#7A67D8"/><ellipse cx="120" cy="88" rx="4.2" ry="6" fill="#252244"/><circle cx="117.2" cy="83" r="2.8" fill="#fff"/><circle cx="123" cy="91" r="1.4" fill="#fff"/><path d="M110 78 Q120 72 130 79" stroke="#232138" stroke-width="3.4" fill="none" stroke-linecap="round"/></g><path d="M95 102 Q100 105 105 102" stroke="#9B5E68" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- Front bangs layered -->
+  <path d="M 46 84 L 42 58 L 54 32 L 78 20 L 104 16 L 130 22 L 152 40 L 158 64 L 150 86 L 142 66 L 138 84 L 126 60 L 122 80 L 108 56 L 102 74 L 88 54 L 80 78 L 70 60 L 62 86 L 56 68 Z" fill="#2E2B47" stroke="#211F36" stroke-width="2" stroke-linejoin="round"/>
+  <!-- Hair highlight strands -->
+  <path d="M 76 30 Q 70 44 72 58 M 92 26 Q 90 42 88 56 M 110 28 Q 114 42 112 54 M 124 32 Q 130 46 128 58" stroke="#63568F" stroke-width="2.2" fill="none" stroke-linecap="round" opacity="0.8"/>
+  <!-- Purple pixel clover hair clip (left side) -->
+  <g fill="#9B7BFF" stroke="#4A3B9E" stroke-width="1.2">
+    <rect x="56" y="46" width="7" height="7" rx="1.5"/><rect x="64.5" y="46" width="7" height="7" rx="1.5"/>
+    <rect x="56" y="54.5" width="7" height="7" rx="1.5"/><rect x="64.5" y="54.5" width="7" height="7" rx="1.5"/>
+  </g>
+  <text x="146" y="62" font-size="24" font-weight="800" fill="#8B7CF6">?</text></g>
+  </svg></div><div class="sub-label">等你提问</div></div>
+      </div>
+    </div>
+  </div>
+  <div style="margin-top:14px;font-size:12px;color:#6A649A;padding:0 8px">注：原参考图副标写的是 “Personal Intelligent Guardian”，此处 Logo 暂按项目架构原名保留 “Personal Intelligence Grid”，具体用哪个由你下题拍板。</div>
+  </body></html>

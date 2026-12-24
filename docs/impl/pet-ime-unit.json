@@ -1,0 +1,27 @@
+{
+ "compInBox": "nihao",
+ "firstCommitAtCursor1": [
+  "a你好b",
+  3
+ ],
+ "afterSecondCommitAtCursor1": [
+  "a世界你好b",
+  3
+ ],
+ "caretHwndIsPet": true,
+ "caretRectClient": [
+  183,
+  49
+ ],
+ "candGetOk": true,
+ "candClientPt": [
+  181,
+  90
+ ],
+ "inputTextAreaClient": [
+  90,
+  46,
+  363,
+  84
+ ]
+}

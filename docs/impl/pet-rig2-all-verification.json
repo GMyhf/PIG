@@ -1,0 +1,140 @@
+{
+  "checks": [
+    {
+      "name": "体型明显缩小（身体框高度显著减小）",
+      "pass": true,
+      "detail": {
+        "pigRectH": 196,
+        "windowSize": [
+          303,
+          390
+        ]
+      }
+    },
+    {
+      "name": "真实Win32双击序列(DOWN-UP-DBLCLK-UP)打开后立刻关闭问题已修复",
+      "pass": true,
+      "detail": {
+        "attachment": "input",
+        "dir": [
+          -1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "输入框开着时点猪身体不会误关输入框",
+      "pass": true,
+      "detail": {
+        "attachment": "input"
+      }
+    },
+    {
+      "name": "拖到屏幕左上角附近 -> 方向识别为(向下+向右)",
+      "pass": true,
+      "detail": {
+        "cur": [
+          19,
+          72
+        ],
+        "dir": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "靠近上边界时输入框在猪下方且右偏，未被屏幕裁出",
+      "pass": false,
+      "detail": {
+        "inputTop": 134,
+        "pigBottom": 294,
+        "dir": [
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "拖回屏幕中间后恢复默认(向上+居中)",
+      "pass": true,
+      "detail": {
+        "dir": [
+          -1,
+          0
+        ],
+        "cur": [
+          2351,
+          1282
+        ]
+      }
+    },
+    {
+      "name": "点击猪身上的电源开关弹出确认关闭泡（不直接关）",
+      "pass": true,
+      "detail": {
+        "attachment": "confirm_exit"
+      }
+    },
+    {
+      "name": "确认泡点✕取消后小猪仍在桌面正常存活",
+      "pass": true,
+      "detail": {
+        "alive": true
+      }
+    },
+    {
+      "name": "右键圆环=换肤+语音通话+Unit动态注册动作自动出现",
+      "pass": true,
+      "detail": {
+        "labels": [
+          "换肤",
+          "语音通话",
+          "小帮手"
+        ]
+      }
+    },
+    {
+      "name": "点击Unit注册圆执行真实能力并冒气泡反馈",
+      "pass": true,
+      "detail": {
+        "bubbles": [
+          "已完成「小帮手」"
+        ]
+      }
+    },
+    {
+      "name": "小猪无任务闲置后自动进入趴睡休息状态",
+      "pass": true,
+      "detail": {
+        "pet_state": "lounge"
+      }
+    },
+    {
+      "name": "敲击睡眠小猪触发唤醒动画状态(wake伸懒腰)",
+      "pass": true,
+      "detail": {
+        "pet_state": "wake",
+        "bubbles": [
+          "醒啦！精神满满～"
+        ]
+      }
+    },
+    {
+      "name": "唤醒动画播放完自动回到清醒待机",
+      "pass": true,
+      "detail": {
+        "pet_state": "idle"
+      }
+    },
+    {
+      "name": "确认泡点✓后小猪进程干净退出",
+      "pass": true,
+      "detail": {
+        "exitCode": 0
+      }
+    }
+  ],
+  "allPass": false,
+  "userPetPid": 1460
+}

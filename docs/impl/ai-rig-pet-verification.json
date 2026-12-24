@@ -1,0 +1,58 @@
+{
+  "checks": [
+    {
+      "name": "按住拖动精确跟手且不漏动作（位移=-240,-120）",
+      "pass": true,
+      "detail": {
+        "moved": [
+          -240,
+          -120
+        ]
+      }
+    },
+    {
+      "name": "双击小猪唤起输入框",
+      "pass": true,
+      "detail": {
+        "attachment": "input"
+      }
+    },
+    {
+      "name": "回复气泡悬浮在耳朵上方带三角尾巴、无猪伙伴标签",
+      "pass": true,
+      "detail": {
+        "bubble": [
+          "你超棒的，小猪我可太喜欢你啦！"
+        ]
+      }
+    },
+    {
+      "name": "气泡展示后自动消失只剩纯抠图小猪",
+      "pass": true,
+      "detail": {
+        "bubbles": []
+      }
+    },
+    {
+      "name": "右键四个圆圈贴近小猪且标签不遮耳",
+      "pass": true,
+      "detail": {
+        "distances": [
+          239,
+          239,
+          239,
+          239
+        ]
+      }
+    },
+    {
+      "name": "Esc收起圆环回到干净小猪",
+      "pass": true,
+      "detail": {
+        "attachment": null
+      }
+    }
+  ],
+  "allPass": true,
+  "runningPetHwnd": 1181538
+}

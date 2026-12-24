@@ -1,0 +1,132 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1600px;height:1000px;overflow:hidden;-webkit-font-smoothing:antialiased;font-family:"Segoe UI","Inter","Microsoft YaHei",sans-serif;color:#2B3445;font-size:13px}
+.mono{font-family:"Cascadia Mono","Consolas",monospace}
+svg{display:inline-block;vertical-align:middle}
+.desktop{width:1600px;height:1000px;padding:22px;background:repeating-linear-gradient(0deg, #F4F6F9 0px, #F4F6F9 1px, #E9EDF2 1px, #E9EDF2 2px);background-color:#EDF0F5;position:relative}
+.appwin{width:1556px;height:956px;background:#F6F8FB;border:1px solid #D3DAE6;box-shadow:0 18px 40px -16px rgba(30,45,80,0.20);display:flex;flex-direction:column;overflow:hidden;border-radius:4px}
+.titlebar{height:34px;background:repeating-linear-gradient(0deg, #F4F6F9 0px, #F4F6F9 1px, #E9EDF2 1px, #E9EDF2 2px);border-bottom:1px solid #DCE2EC;display:flex;align-items:center;padding:0 12px;gap:14px;flex-shrink:0}
+.menu{display:flex;gap:16px;font-size:12px;color:#4A5568;font-weight:500}
+.t-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.pill-status{background:#E7ECF4;color:#334155;padding:2px 8px;border-radius:3px;font-size:11px;font-weight:600;display:flex;align-items:center;gap:5px}
+.sq{width:7px;height:7px;border:1.4px solid #475569;border-radius:1px}
+.iconbar{height:42px;background:#F8FAFC;border-bottom:1px solid #E1E6EF;display:flex;align-items:center;padding:0 12px;gap:4px;flex-shrink:0}
+.ibtn{height:32px;min-width:32px;padding:0 7px;border-radius:3px;display:flex;align-items:center;justify-content:center;gap:5px;color:#4C586B;font-size:11.5px}
+.ibtn.on{background:#E3EEFF;color:#2563EB}
+.ibtn.danger{color:#D14343;background:#FDECEC;border:1px solid #F5C8C8}
+.ibtn.primary{background:#2F6BDE;color:#fff}
+.vsep{width:1px;height:22px;background:#DFE5EE;margin:0 5px}
+.spacer{flex:1}
+.seg{display:flex;background:#E9EEF6;padding:2px;border-radius:4px;gap:2px}
+.seg div{padding:4px 11px;font-size:11.5px;border-radius:3px;color:#556073;font-weight:600}
+.seg div.on{background:#fff;color:#1F5BC4;box-shadow:0 1px 3px rgba(0,0,0,0.08)}
+
+.body{flex:1;display:grid;min-height:0}
+.actrail{background:repeating-linear-gradient(0deg, #F4F6F9 0px, #F4F6F9 1px, #E9EDF2 1px, #E9EDF2 2px);border-right:1px solid #DCE2EC;display:flex;flex-direction:column;align-items:center;padding-top:10px;gap:10px}
+.aic{width:40px;height:40px;border-radius:4px;display:flex;align-items:center;justify-content:center;color:#6A7485;position:relative}
+.aic.on{color:#2563EB;background:#E4EEFF}
+.aic.on::before{content:"";position:absolute;left:-6px;top:8px;bottom:8px;width:3px;background:#2F6BDE;border-radius:0 2px 2px 0}
+.aic.bot{margin-top:auto;margin-bottom:12px}
+.card{background:#fff;border:1px solid #E2E7F0;border-radius:4px;box-shadow:0 2px 6px rgba(30,45,80,0.03)}
+.sec-h{height:34px;padding:0 12px;border-bottom:1px solid #EDF0F5;display:flex;align-items:center;font-size:12.5px;font-weight:600;color:#3B475A;gap:7px}
+.sec-h span.r{margin-left:auto;font-size:11px;font-weight:500;color:#8490A2}
+canvas-grid{}
+
+  .body{grid-template-columns:56px 1fr}
+  .main{padding:14px 18px;background:repeating-linear-gradient(0deg, #FBFCFE 0px, #FBFCFE 3px, #F1F4F9 3px, #F1F4F9 4px);display:grid;grid-template-columns:1.12fr 1fr;grid-template-rows:390px 1fr;gap:14px;min-height:0}
+  .panel{background:#fff;border:1px solid #E2E7F0;border-radius:4px;display:flex;flex-direction:column;overflow:hidden}
+  .gauges{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:10px 12px;flex:1}
+  .gcell{background:#FAFBFD;border:1px solid #EDF1F7;border-radius:4px;display:flex;align-items:center;padding:4px 10px;gap:6px}
+  .gmeta{font-size:11.5px;line-height:1.55;color:#6B7688;flex:1}.gmeta b{color:#222B3B;font-size:13px;display:block;margin-bottom:3px}.gmeta .hl{display:block;font-weight:600;margin-top:2px}
+  .chart-pan{grid-column:1 / -1}
+  .cgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 16px;flex:1}
+  .ccard{border:1px solid #EDF1F7;background:repeating-linear-gradient(0deg, #FBFCFE 0px, #FBFCFE 3px, #F1F4F9 3px, #F1F4F9 4px);border-radius:4px;padding:8px 12px}
+  .ch{display:flex;justify-content:space-between;font-size:11.5px;color:#556275;font-weight:600;margin-bottom:2px}
+  </style></head><body>
+  <div class="desktop"><div class="appwin">
+    <div class="titlebar">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="#222B3B" xmlns="http://www.w3.org/2000/svg">
+<rect x="5" y="4.3" width="7" height="1.4"/><rect x="5" y="11.3" width="15.7" height="1.4"/><rect x="5" y="18.3" width="14" height="1.4"/>
+<rect x="4.3" y="5" width="1.4" height="14"/><rect x="11.3" y="5" width="1.4" height="14"/><rect x="18.3" y="12" width="1.4" height="7"/><rect x="19.3" y="4" width="1.4" height="8.7"/>
+<rect x="3.4" y="3.4" width="3.2" height="3.2" rx="0.3"/><rect x="10.4" y="3.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="3.4" y="10.4" width="3.2" height="3.2" rx="0.3"/><rect x="10.4" y="10.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="17.4" y="10.4" width="3.2" height="3.2" rx="0.3"/><rect x="3.4" y="17.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="10.4" y="17.4" width="3.2" height="3.2" rx="0.3"/><rect x="17.4" y="17.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="18.4" y="2.4" width="3.2" height="3.2" rx="0.3"/></svg><strong style="font-size:13px">PIG 调度中心</strong>
+      <div class="menu"><span>拓扑</span><span>能源账本</span><span>任务队列</span><span>能耗历史</span></div>
+      <div class="t-right"><span class="pill-status"><span class="sq"></span>Grid 局域网 · 3/4 节点在线</span><span style="color:#7A8595"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></span><span style="color:#7A8595"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+    </div>
+    <div class="iconbar">
+      <div class="seg"><div class="on">均衡 Balanced</div><div>性能</div><div>节电</div><div>应急保电</div><div>离线完成</div></div>
+      <div class="vsep"></div>
+      <div class="ibtn on"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6z"/></svg>自动调度</div>
+      <div class="ibtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14"/></svg>暂停全部后台</div>
+      <div class="spacer"></div>
+      <span style="font-size:11px;color:#6E798C;margin-right:8px">图例：</span>
+      <span style="font-size:11px;margin-right:10px"><i class="sw" style="display:inline-block;width:9px;height:9px;background:#3B78E7;border-radius:2px;margin-right:4px"></i>CPU</span>
+      <span style="font-size:11px;margin-right:10px"><i class="sw" style="display:inline-block;width:9px;height:9px;background:#22A07A;border-radius:2px;margin-right:4px"></i>能源</span>
+      <span style="font-size:11px;margin-right:10px"><i class="sw" style="display:inline-block;width:9px;height:9px;background:#7B61D1;border-radius:2px;margin-right:4px"></i>任务</span>
+      <div class="ibtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></div>
+    </div>
+    <div class="body">
+      <div class="actrail">
+        <div class="aic on"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="5"/><rect x="16" y="4" width="5" height="5"/><rect x="9.5" y="15" width="5" height="5"/><path d="M8 6.5h8M5.5 9v7h4M18.5 9v7h-4"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6z"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M4 15l4-5 4 3 7-8"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/></svg></div>
+        <div class="aic bot"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></div>
+      </div>
+      <main class="main">
+        <div class="panel">
+          <div class="sec-h"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="5"/><rect x="16" y="4" width="5" height="5"/><rect x="9.5" y="15" width="5" height="5"/><path d="M8 6.5h8M5.5 9v7h4M18.5 9v7h-4"/></svg><span>实时算力拓扑</span><span class="r">拖线手动指定优先级</span></div>
+          <div style="flex:1;background:repeating-linear-gradient(0deg, #FBFCFE 0px, #FBFCFE 3px, #F1F4F9 3px, #F1F4F9 4px);padding:6px"><svg class="topo-svg" data-uid="B" style="width:100%;height:100%;display:block"></svg></div>
+        </div>
+
+        <div class="panel">
+          <div class="sec-h"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6z"/></svg><span>各节点能源仪表</span><span class="r">斜线段 = 20% 保电底线</span></div>
+          <div class="gauges">
+            <div class="gcell"><svg width="136" height="120" viewBox="0 0 140 122">
+    <path d="M 24.68 97.13 A 50 50 0 1 1 115.32 97.13" stroke="#EDF0F5" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <path d="M 24.68 97.13 A 50 50 0 0 1 23.32 58.08" stroke="#C9D2DF" stroke-width="11" fill="none"/>
+    <path d="M 23.32 58.08 A 50 50 0 0 1 115.09 54.40" stroke="#22A07A" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <line x1="30.8" y1="60.9" x2="14.9" y2="54.9" stroke="#5D6678" stroke-width="1.5"/>
+    <text x="70" y="74" text-anchor="middle" font-size="26" font-weight="700" fill="#222B3B">78%</text>
+    <text x="70" y="93" text-anchor="middle" font-size="10.5" fill="#77808F">放电中</text>
+    <text x="70" y="114" text-anchor="middle" font-size="11" font-weight="600" fill="#3E4A5C">Node-PC</text>
+  </svg><div class="gmeta"><b>Node-PC · 本机</b><div>市电充电 · 手边保护中</div><span class="hl" style="color:#15805E">不派后台重活</span></div></div>
+            <div class="gcell"><svg width="136" height="120" viewBox="0 0 140 122">
+    <path d="M 24.68 97.13 A 50 50 0 1 1 115.32 97.13" stroke="#EDF0F5" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <path d="M 24.68 97.13 A 50 50 0 0 1 23.32 58.08" stroke="#C9D2DF" stroke-width="11" fill="none"/>
+    <path d="M 23.32 58.08 A 50 50 0 1 1 115.32 97.13" stroke="#22A07A" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <line x1="30.8" y1="60.9" x2="14.9" y2="54.9" stroke="#5D6678" stroke-width="1.5"/>
+    <text x="70" y="74" text-anchor="middle" font-size="26" font-weight="700" fill="#222B3B">100%</text>
+    <text x="70" y="93" text-anchor="middle" font-size="10.5" fill="#77808F">市电供电</text>
+    <text x="70" y="114" text-anchor="middle" font-size="11" font-weight="600" fill="#3E4A5C">Node-Server</text>
+  </svg><div class="gmeta"><b>Node-Server</b><div>市电 · 当前闲置</div><span class="hl mono" style="color:#2563EB">18.4 W 主算力</span></div></div>
+            <div class="gcell"><svg width="136" height="120" viewBox="0 0 140 122">
+    <path d="M 24.68 97.13 A 50 50 0 1 1 115.32 97.13" stroke="#EDF0F5" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <path d="M 24.68 97.13 A 50 50 0 0 1 23.32 58.08" stroke="#C9D2DF" stroke-width="11" fill="none"/>
+    <path d="M 23.32 58.08 A 50 50 0 0 1 96.64 33.69" stroke="#E59A2B" stroke-width="11" fill="none" stroke-linecap="round"/>
+    <line x1="30.8" y1="60.9" x2="14.9" y2="54.9" stroke="#5D6678" stroke-width="1.5"/>
+    <text x="70" y="74" text-anchor="middle" font-size="26" font-weight="700" fill="#222B3B">64%</text>
+    <text x="70" y="93" text-anchor="middle" font-size="10.5" fill="#77808F">慢充修正</text>
+    <text x="70" y="114" text-anchor="middle" font-size="11" font-weight="600" fill="#3E4A5C">Node-Pad</text>
+  </svg><div class="gmeta"><b>Node-Pad</b><div>充电功率受限</div><span class="hl mono" style="color:#B47708">≈ 9 W 降权</span></div></div>
+            <div class="gcell"><svg width="136" height="120" viewBox="0 0 140 122">
+      <path d="M 24.68 97.13 A 50 50 0 1 1 115.32 97.13" stroke="#E5E9F0" stroke-width="11" fill="none" stroke-dasharray="5 4" stroke-linecap="round"/>
+      <text x="70" y="76" text-anchor="middle" font-size="26" font-weight="700" fill="#8A93A2">—</text>
+      <text x="70" y="95" text-anchor="middle" font-size="10.5" fill="#8A93A2">电量未知</text>
+      <text x="70" y="113" text-anchor="middle" font-size="11" font-weight="600" fill="#4B5565">Node-NB</text>
+    </svg><div class="gmeta"><b>Node-NB</b><div>心跳与电量缺失</div><span class="hl" style="color:#D9534F">不派限时保障</span></div></div>
+          </div>
+        </div>
+
+        <div class="panel chart-pan">
+          <div class="sec-h"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M4 15l4-5 4 3 7-8"/></svg><span>60 秒算力与功耗历史曲线</span><span class="r">实测实线 · 估算虚线 · 未知留空断口</span></div>
+          <div class="cgrid">
+            <div class="ccard"><div class="ch"><span><i class="sw" style="display:inline-block;width:8px;height:8px;background:#3B78E7;border-radius:2px;margin-right:5px"></i>Node-Server 算力负载</span><span class="mono">CPU 76% · 24.2 W</span></div><svg width="100%" height="118" viewBox="0 0 420 118" preserveAspectRatio="none"><line x1="0" y1="24" x2="420" y2="24" stroke="#E7ECF4"/><line x1="0" y1="65" x2="420" y2="65" stroke="#EEF2F8"/><polyline points="4.0,110.0 41.5,86.0 78.9,60.0 116.4,46.0 153.8,30.0 191.3,34.0 228.7,22.0 266.2,14.0 303.6,18.0 341.1,10.0 378.5,12.0 416.0,16.0" fill="none" stroke="#3B78E7" stroke-width="2.4" stroke-linejoin="round"/><text x="4" y="116" font-size="9.5" fill="#93A0B3">0s</text><text x="210" y="116" font-size="9.5" fill="#93A0B3">30s</text><text x="398" y="116" font-size="9.5" fill="#93A0B3">60s</text></svg></div>
+            <div class="ccard"><div class="ch"><span><i class="sw" style="display:inline-block;width:8px;height:8px;background:#22A07A;border-radius:2px;margin-right:5px"></i>Node-PC 电池净放电功率</span><span class="mono">市电 0 W 放电</span></div><svg width="100%" height="118" viewBox="0 0 420 118" preserveAspectRatio="none"><line x1="0" y1="24" x2="420" y2="24" stroke="#E7ECF4"/><line x1="0" y1="65" x2="420" y2="65" stroke="#EEF2F8"/><polyline points="4.0,30.0 41.5,50.0 78.9,10.0 116.4,70.0 153.8,90.0 191.3,110.0 228.7,110.0 266.2,110.0 303.6,110.0 341.1,110.0 378.5,110.0 416.0,110.0" fill="none" stroke="#22A07A" stroke-width="2.4" stroke-linejoin="round"/><text x="4" y="116" font-size="9.5" fill="#93A0B3">0s</text><text x="210" y="116" font-size="9.5" fill="#93A0B3">30s</text><text x="398" y="116" font-size="9.5" fill="#93A0B3">60s</text></svg></div>
+            <div class="ccard"><div class="ch"><span><i class="sw" style="display:inline-block;width:8px;height:8px;background:#7B61D1;border-radius:2px;margin-right:5px"></i>任务队列并发数</span><span class="mono">运行 3 / 排队 4</span></div><svg width="100%" height="118" viewBox="0 0 420 118" preserveAspectRatio="none"><line x1="0" y1="24" x2="420" y2="24" stroke="#E7ECF4"/><line x1="0" y1="65" x2="420" y2="65" stroke="#EEF2F8"/><polyline points="4.0,110.0 41.5,110.0 78.9,76.7 116.4,43.3 153.8,43.3 191.3,10.0 228.7,10.0 266.2,43.3 303.6,43.3 341.1,10.0 378.5,43.3 416.0,43.3" fill="none" stroke="#7B61D1" stroke-width="2.4" stroke-linejoin="round"/><text x="4" y="116" font-size="9.5" fill="#93A0B3">0s</text><text x="210" y="116" font-size="9.5" fill="#93A0B3">30s</text><text x="398" y="116" font-size="9.5" fill="#93A0B3">60s</text></svg></div>
+            <div class="ccard"><div class="ch"><span><i class="sw" style="display:inline-block;width:8px;height:8px;background:#E59A2B;border-radius:2px;margin-right:5px"></i>Node-Pad 功耗（估算）</span><span class="mono">≈ 9.5 W</span></div><svg width="100%" height="118" viewBox="0 0 420 118" preserveAspectRatio="none"><line x1="0" y1="30" x2="420" y2="30" stroke="#E7ECF4"/><line x1="0" y1="72" x2="420" y2="72" stroke="#EEF2F8"/><polyline points="4,92 40,84 80,88 120,66 160,72 200,56 240,60 280,48 320,52 360,44 416,40" fill="none" stroke="#E59A2B" stroke-width="2.4" stroke-dasharray="7 5"/><text x="4" y="114" font-size="9.5" fill="#93A0B3">0s</text><text x="210" y="114" font-size="9.5" fill="#93A0B3">30s</text><text x="398" y="114" font-size="9.5" fill="#93A0B3">60s</text></svg></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div></div><script src="topo-browser.js"></script></body></html>

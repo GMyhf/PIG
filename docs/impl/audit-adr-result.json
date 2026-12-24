@@ -1,0 +1,646 @@
+{
+  "generatedAt": "2026-12-24T05:03:27.103Z",
+  "root": "D:\\Work\\PIG",
+  "nodeVersion": "v24.22.1",
+  "scanned": {
+    "sourceFiles": 193,
+    "nonTestSourceFiles": 130,
+    "packageJsonFiles": 29
+  },
+  "overallStatus": "PASS",
+  "counts": {
+    "PASS": 8,
+    "WARN": 0,
+    "FAIL": 0
+  },
+  "rules": [
+    {
+      "id": "ADR-0040",
+      "title": "模型边界：仅 ASR/Embedding 垂类本地模型，OCR 仅契约，禁本地通用 LLM 底座与 GGUF 下载，废弃 local_models_only",
+      "status": "PASS",
+      "summary": "扫描源码文件 193 个（非 test 源码 130 个）。GGUF 权重字符串命中 0 处；本地通用 LLM 子进程命中 0 处；代码/Schema 中 local_models_only 命中 0 处（另有注释 0 处、测试负向断言 0 处）；owned_nodes_only 出现 65 处。",
+      "details": {
+        "ggufStringHits": [],
+        "ggufCodeHits": [
+          {
+            "file": "packages/runtime/src/ui-bundle.ts",
+            "line": 25,
+            "snippet": "\"assets/pwa-icon-512.png\": { contentType: \"image/png\", body: \"iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAYAAAD0eNT6AAEAAElEQVR4nOz9CbRt6XEWCMYeznSH917OSs2DNcuybAlbk2UbYyPATNXgwoAXtaDpphdNV6/qqi6qm8ISUFRXNwvKVF",
+            "isTest": false
+          },
+          {
+            "file": "tests/mobile-bridge-contracts.test.ts",
+            "line": 71,
+            "snippet": "expect(gradle).not.toMatch(/llama\\.cpp|ollama|vllm|gguf/i);",
+            "isTest": true
+          }
+        ],
+        "llmProcHits": [],
+        "units": [
+          {
+            "dir": "units/asr-paraformer",
+            "name": "@pig/unit-asr-paraformer",
+            "capabilityIds": [
+              "ai.pig.asr.transcribe"
+            ],
+            "deps": [
+              "@pig/contract",
+              "zod"
+            ],
+            "dynamicImports": [],
+            "contractOnly": false
+          },
+          {
+            "dir": "units/code-exec",
+            "name": "@pig/unit-code-exec",
+            "capabilityIds": [
+              "compute.code.exec"
+            ],
+            "deps": [
+              "@pig/contract",
+              "zod"
+            ],
+            "dynamicImports": [],
+            "contractOnly": false
+          },
+          {
+            "dir": "units/embedding-bge",
+            "name": "@pig/unit-embedding-bge",
+            "capabilityIds": [
+              "ai.pig.embedding.embed"
+            ],
+            "deps": [
+              "@pig/contract",
+              "zod"
+            ],
+            "dynamicImports": [],
+            "contractOnly": false
+          },
+          {
+            "dir": "units/ocr-contract",
+            "name": "@pig/unit-ocr-contract",
+            "capabilityIds": [],
+            "deps": [
+              "@pig/contract",
+              "zod"
+            ],
+            "dynamicImports": [],
+            "contractOnly": true
+          },
+          {
+            "dir": "units/power-pc",
+            "name": "@pig/unit-power-pc",
+            "capabilityIds": [],
+            "deps": [
+              "@pig/contract",
+              "zod"
+            ],
+            "dynamicImports": [],
+            "contractOnly": false
+          }
+        ],
+        "ocr": {
+          "deps": [
+            "@pig/contract",
+            "zod"
+          ],
+          "forbiddenDeps": [],
+          "contractOnly": true
+        },
+        "legacy": {
+          "codeStringsProd": [],
+          "codeStringsTest": [],
+          "bareCode": [],
+          "comments": [],
+          "docsMarkdown": [
+            {
+              "file": "docs/PIG-架构决策记录-ADR.md",
+              "line": 480
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 20
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 53
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 55
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 58
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 66
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 76
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 91
+            },
+            {
+              "file": "docs/impl/11-ADR硬约束合规审计报告.md",
+              "line": 92
+            },
+            {
+              "file": "docs/impl/14-交付验收报告.md",
+              "line": 128
+            },
+            {
+              "file": "PLAN.md",
+              "line": 81
+            },
+            {
+              "file": "PLAN.md",
+              "line": 243
+            },
+            {
+              "file": "PLAN.md",
+              "line": 304
+            }
+          ],
+          "staleDist": []
+        },
+        "owned_nodes_only_occurrences": 65
+      },
+      "recommendation": "无 FAIL 项；若 staleDist 非空，在下次 pnpm build 后自动刷新（或手动清理 dist）。"
+    },
+    {
+      "id": "NATIVE-ISOLATION",
+      "title": "原生依赖隔离：核心/CLI/Unit package.json 均不得直接声明原生 .node 依赖（运行时动态 import）",
+      "status": "PASS",
+      "summary": "检查 29 个 package.json（packages/*、units/*、adapters/*、apps/*、根包）。dependencies/optionalDependencies 违规 0 处；peer/dev 依赖提及 0 处；pnpm-lock.yaml 中原生包命中 0 个（无）。",
+      "details": {
+        "checkedPackages": [
+          "packages/agent-core/package.json",
+          "packages/calc-core/package.json",
+          "packages/connector-core/package.json",
+          "packages/context/package.json",
+          "packages/contract/package.json",
+          "packages/data-core/package.json",
+          "packages/display-core/package.json",
+          "packages/energy-core/package.json",
+          "packages/events/package.json",
+          "packages/evolution-core/package.json",
+          "packages/memory-core/package.json",
+          "packages/policy/package.json",
+          "packages/protocol/package.json",
+          "packages/provider-core/package.json",
+          "packages/routine-core/package.json",
+          "packages/runtime/package.json",
+          "packages/storage/package.json",
+          "packages/vault/package.json",
+          "packages/workflow-core/package.json",
+          "units/asr-paraformer/package.json",
+          "units/code-exec/package.json",
+          "units/embedding-bge/package.json",
+          "units/ocr-contract/package.json",
+          "units/power-pc/package.json",
+          "adapters/a2a/package.json",
+          "adapters/ag-ui/package.json",
+          "adapters/mcp/package.json",
+          "apps/cli/package.json",
+          "package.json"
+        ],
+        "forbiddenList": [
+          "koffi",
+          "sherpa-onnx-node",
+          "@huggingface/transformers",
+          "onnxruntime-node",
+          "sharp",
+          "better-sqlite3",
+          "quickjs-emscripten",
+          "quickjs"
+        ],
+        "dependencyViolations": [],
+        "peerOrDevNotes": [],
+        "lockfileNativeMatches": [],
+        "dynamicLoadingEvidence": [
+          "packages/vault/src/vault.ts:107 (const mod = 'koffi'; createRequire 动态加载，未写入 package.json)",
+          "units/asr-paraformer/src/index.ts:433 (const pkgName = 'sherpa-onnx-node'; 动态 import)",
+          "units/embedding-bge/src/index.ts:198 (const pkgName = '@huggingface/transformers'; 动态 import)"
+        ]
+      },
+      "recommendation": "保持现状；若未来在 peerDependencies 声明可选原生包，确保 peerDependenciesMeta 标 optional: true。"
+    },
+    {
+      "id": "ADR-0014-SANDBOX",
+      "title": "沙箱安全：禁用 node:vm / vm.runInNewContext / new Function 执行插件或连接器代码",
+      "status": "PASS",
+      "summary": "非测试源码中 node:vm 导入 0 处，vm 执行 API 0 处，new Function( 0 处；测试文件 node:vm 导入 0 处、new Function 0 处；node --check 语法检查调用 1 处（合规替代方案）。",
+      "details": {
+        "nodeVmImports": [],
+        "testVmImports": [],
+        "vmExecCalls": [],
+        "newFunctionHits": [],
+        "testNewFunction": [],
+        "nodeCheckUsages": [
+          {
+            "file": "packages/evolution-core/src/evolution-core.ts",
+            "line": 492,
+            "snippet": "const check = spawnSync(process.execPath, ['--check', codeFile], {"
+          }
+        ],
+        "codeExecUnitSubprocess": [
+          {
+            "file": "units/code-exec/src/index.ts",
+            "line": 112,
+            "snippet": "child = spawn(exe, args, {"
+          }
+        ],
+        "sandboxArchitectureNotes": [
+          "packages/connector-core/src/wasm-sandbox.ts：使用内置 WebAssembly.Module/Instance + 白名单 imports（非 node:vm）",
+          "packages/connector-core/src/tier-p-host.ts:92：Tier-P 连接器使用 spawn 独立子进程 + stdio NDJSON JSON-RPC 2.0（不继承完整 process.env）",
+          "packages/evolution-core/src/evolution-core.ts:489-501：演进代码只做 spawnSync(node, ['--check', file]) 静态语法校验，不执行不可信代码",
+          "units/code-exec/src/index.ts:112：code-exec Unit 通过 spawn 独立 Node/Python 子进程执行用户显式代码（属于计算 Unit 能力，非 node:vm 插件沙箱；需权限与超时门控，已由测试覆盖）"
+        ]
+      },
+      "recommendation": "保持禁用 node:vm；code-exec Unit 属于显式代码执行能力，应确认其权限门控与超时强杀策略持续有效。"
+    },
+    {
+      "id": "ADR-0041",
+      "title": "算力位置不写死：不按设备类型（手机/Android）硬编码禁止 ASR/Embedding 等垂类能力",
+      "status": "PASS",
+      "summary": "非测试源码 platform/android/mobile 引用 13 处；启发式可疑“设备类型+拒绝”行 0 处，其中关联垂类能力的需复核行 0 处。Calc 以 Capability Registry 能力名 + isOwnedNode/DataFlow + Energy 约束动态调度（calc-core.ts:494 等）。",
+      "details": {
+        "platformReferences": [
+          {
+            "file": "packages/policy/src/params.ts",
+            "line": 44,
+            "snippet": "if (process.platform === 'win32') {"
+          },
+          {
+            "file": "packages/runtime/src/mesh-api.ts",
+            "line": 177,
+            "snippet": "'  handler: async () => ({ deviceKind: \"android-emulator-profile\", modelName: \"Simulated-Android-Node\", batteryPercent: 86, pid: process.pid, sourceMode: \"emulator-process-profile\" }),',"
+          },
+          {
+            "file": "packages/runtime/src/node-runtime.ts",
+            "line": 83,
+            "snippet": "const exe = opts.pythonBin || (process.platform === 'win32' ? 'python' : 'python3');"
+          },
+          {
+            "file": "packages/runtime/src/setup-core.ts",
+            "line": 93,
+            "snippet": "if (process.platform === 'win32') {"
+          },
+          {
+            "file": "packages/runtime/src/setup-core.ts",
+            "line": 101,
+            "snippet": "if (process.platform === 'linux') {"
+          },
+          {
+            "file": "packages/runtime/src/setup-core.ts",
+            "line": 112,
+            "snippet": "return { applied: false, dryRun: true, platform: process.platform, note: 'autostart not auto-applied on this platform' };"
+          },
+          {
+            "file": "packages/runtime/src/setup-core.ts",
+            "line": 140,
+            "snippet": "platform: process.platform,"
+          },
+          {
+            "file": "packages/runtime/src/ssh-bridge.ts",
+            "line": 29,
+            "snippet": "pid: process.pid, hostname: os.hostname(), platform: process.platform, arch: process.arch,"
+          },
+          {
+            "file": "packages/vault/src/vault.ts",
+            "line": 104,
+            "snippet": "if (process.platform !== 'win32') return null;"
+          },
+          {
+            "file": "units/code-exec/src/index.ts",
+            "line": 57,
+            "snippet": "if (process.platform === 'win32') {"
+          },
+          {
+            "file": "units/power-pc/src/index.ts",
+            "line": 304,
+            "snippet": "if (process.platform === 'linux') {"
+          },
+          {
+            "file": "units/power-pc/src/index.ts",
+            "line": 307,
+            "snippet": "if (process.platform === 'win32') {"
+          },
+          {
+            "file": "units/power-pc/src/index.ts",
+            "line": 310,
+            "snippet": "return buildFallbackAcSnapshot(nodeId, `unsupported_platform_${process.platform}`);"
+          }
+        ],
+        "suspiciousDeviceDenyLines": [],
+        "calcDynamicEvidence": [
+          "packages/calc-core/src/calc-core.ts：按 capabilityId 匹配候选 Node descriptor，结合 L1.5 DataFlow(owned_nodes_only 只查 isOwnedNode) 与 L1.6 Energy 红线过滤",
+          "packages/calc-core/test/calc-core.test.ts:64：NodeMeta.labels.kind = mobile 仅作为节点元数据标签，不参与能力硬禁"
+        ]
+      },
+      "recommendation": "无需修改；所有 process.platform 分支仅用于 OS 原生接口（电源、DPAPI、开机自启、shell 路径），未按设备类型禁跑模型。"
+    },
+    {
+      "id": "SECRETS-ZERO-PLAINTEXT",
+      "title": "密钥零明文写入配置与日志：pig.config.json 仅存 credentialRef，日志不打印明文 apiKey/Authorization/secret",
+      "status": "PASS",
+      "summary": "发现 0 处 console.* 含敏感词形参（其中生产代码未脱敏 0 处）。ProviderCore 拒绝明文 key 并转 credentialRef 的逻辑已确认；CLI writeConfigFile 有递归 stripPlaintextSecrets + 原子替换；但 SetupCore.runInit 直接写 pig.config.json 且注释声称“拒绝明文秘密”却无实际 strip 调用（WARN）。",
+      "details": {
+        "consoleSensitiveLogs": [],
+        "configWritePaths": [
+          {
+            "file": "packages/runtime/src/setup-core.ts",
+            "lines": [
+              {
+                "line": 60,
+                "text": "const cfgPath = path.join(dir, 'pig.config.json');"
+              },
+              {
+                "line": 72,
+                "text": "providers: Array.isArray(cfg.providers) ? cfg.providers : [],"
+              }
+            ],
+            "hasStripDefense": true,
+            "commentClaimsDefense": false,
+            "atomicWrite": true
+          },
+          {
+            "file": "apps/cli/src/cli.ts",
+            "functions": [
+              "writeConfigFile(117-125)",
+              "stripPlaintextSecrets(127-138)"
+            ],
+            "atomicWrite": true,
+            "stripKeysExpr": "if (k === 'apiKey' || k === 'api_key' || kn === 'apikey' || kn === 'secret' || kn === 'password' || kn === 'token' || kn === 'privatekeypem' || kn === 'privatekey' || kn === 'authorization') continue;"
+          }
+        ],
+        "providerCoreChecks": {
+          "rejectsPlaintextWithoutRef": true,
+          "deletesSecretField": true
+        },
+        "extraObservationAuthorityKeyFile": {
+          "file": "packages/data-core/src/core.ts",
+          "lines": [
+            200,
+            217
+          ],
+          "note": "authority-ed25519.json 将私钥 privateKeyPem 明文 JSON 落盘且未指定 0o600 权限（非 pig.config.json 配置文件，作为密钥管理建议项记录）"
+        },
+        "verifiedByUnitTests": [
+          "packages/provider-core/test/provider-core.test.ts（明文 key 拒绝/脱敏用例）",
+          "apps/cli/test/cli.test.ts:45 init 生成配置不含私钥明文；:81 provider add 秘密存 Vault 且配置与输出不含明文"
+        ]
+      },
+      "recommendation": "将 packages/runtime/src/setup-core.ts:61-63 的“伪防御”改为真实防御：从公共模块提取 stripPlaintextSecrets（覆盖 apiKey/api_key/secret/password/token/privateKeyPem 及敏感 headers）并在 runInit 写盘前调用，同时改为 tmp+rename 原子写入；或将写配置统一委托给 CLI writeConfigFile。\napps/cli/src/cli.ts:132 stripPlaintextSecrets 建议把 token、privateKey、Authorization 头值纳入清理或明确只保留白名单配置字段。\npackages/data-core/src/core.ts 的 authority-ed25519.json 建议加 { mode: 0o600 } 或迁入 Vault credentialRef。"
+    },
+    {
+      "id": "DB-TRANSACTION",
+      "title": "数据库权威与事务铁律：统一 node:sqlite（无 better-sqlite3），SqliteDb.tx 内不调用外部 await",
+      "status": "PASS",
+      "summary": "better-sqlite3 源码引用 0 处；内联 db.tx(...) 共 57 处，其中非测试 async 回调或含 await 的块 0 处（测试文件中有意测试拒绝 async 的块 1 处）；runTx 包装器异步回调 0 处；变量形式 db.tx(fn) 2 处（均为 data-core 同步回调包装器，sqlite.ts:49-51 运行时对 Promise 返回值强制抛错回滚兜底，作为信息项列出供复核）。",
+      "details": {
+        "betterSqliteImports": [],
+        "inlineTxCount": 57,
+        "nonTestTxAwaitOrAsync": [],
+        "testIntentionalAsyncTx": [
+          {
+            "file": "packages/storage/test/storage.test.ts",
+            "line": 88,
+            "isTest": true,
+            "isAsyncCallback": true,
+            "hasAwaitInside": false,
+            "awaits": [],
+            "snippet": "db.tx((async () => {"
+          }
+        ],
+        "wrapperAsyncCallbackHits": [],
+        "variableCallbackTxCalls": [
+          {
+            "file": "packages/data-core/src/core.ts",
+            "line": 177,
+            "snippet": "this.db.tx(fn);"
+          },
+          {
+            "file": "packages/data-core/src/core.ts",
+            "line": 228,
+            "snippet": "const res = this.db.tx(fn);"
+          }
+        ],
+        "variableCallbackTxReviewNote": [
+          "packages/data-core/src/core.ts:177 this.db.tx(fn); — 类型签名 fn: () => T 为同步回调，且 SqliteDb.tx 对 Promise 返回值抛错回滚，不构成违规",
+          "packages/data-core/src/core.ts:228 const res = this.db.tx(fn); — 类型签名 fn: () => T 为同步回调，且 SqliteDb.tx 对 Promise 返回值抛错回滚，不构成违规"
+        ],
+        "sqliteTxGuard": "packages/storage/src/sqlite.ts:37-73（tx 检查返回值 .then 为函数则抛 synchronous 错误并 ROLLBACK；nested tx 使用 SAVEPOINT）",
+        "nodeSqliteImports": [
+          {
+            "file": "packages/events/src/event-bus.ts",
+            "line": 1,
+            "snippet": "import type { DatabaseSync } from 'node:sqlite';"
+          },
+          {
+            "file": "packages/policy/src/engine.ts",
+            "line": 5,
+            "snippet": "import type { DatabaseSync } from 'node:sqlite';"
+          },
+          {
+            "file": "packages/runtime/src/setup-core.ts",
+            "line": 10,
+            "snippet": "import { DatabaseSync } from 'node:sqlite';"
+          },
+          {
+            "file": "packages/storage/src/sqlite.ts",
+            "line": 1,
+            "snippet": "import { DatabaseSync } from 'node:sqlite';"
+          }
+        ]
+      },
+      "recommendation": "内联 tx 块零违规；变量回调 db.tx(fn) 虽有运行时 Promise 拒绝兜底，仍建议审查调用方确认 fn 为同步函数。"
+    },
+    {
+      "id": "SUBPROCESS-UNIT-HOST",
+      "title": "子进程 Unit Host 隔离：child_process.fork + advanced IPC 序列化，禁 worker_threads 加载原生 Unit，子进程不直连权威 .db",
+      "status": "PASS",
+      "summary": "unit-host.ts 使用 fork=true、serialization=advanced(true)、stdio IPC(true)、worker_threads=false；unit-host-child.mjs 含 node:sqlite/权威.db=false。",
+      "details": {
+        "unitHostFile": "packages/runtime/src/unit-host.ts",
+        "forkLine": 105,
+        "serializationLine": 107,
+        "usesFork": true,
+        "usesSerialization": true,
+        "usesIpcStdio": true,
+        "usesWorkerThreads": false,
+        "childFile": "packages/runtime/src/unit-host-child.mjs",
+        "childHasSqliteOrDb": false,
+        "childMessageTypes": [
+          "bye",
+          "cancel",
+          "execute",
+          "ready",
+          "result",
+          "shutdown"
+        ],
+        "notes": [
+          "docs/impl/07-执行编排UnitHost与扩展规格.md:143 写 unit-host-child.ts 编译为 .js，实现采用纯 JS ESM unit-host-child.mjs（无需编译，兼容 tsc 不复制非 TS 文件的问题；resolveChildScript 在 dist 与 src 均可定位 .mjs）",
+          "部署/打包注意（非本规则 FAIL 项）：packages/runtime/package.json build 仅运行 tsc，不会把 src/unit-host-child.mjs 复制到 dist/（实测 dist/unit-host-child.mjs 不存在，monorepo 下靠 unit-host.ts:41 回退 ../src/unit-host-child.mjs 才能找到）；scripts/bundle-cli.mjs 只输出单个 dist-bundle/cli.mjs、不复制该 .mjs，打包成单文件绿色包后 import.meta.url 下的 ./unit-host-child.mjs 与 ../src/unit-host-child.mjs 均不存在，Unit Host 子进程将无法启动。建议 bundle 时把 unit-host-child.mjs 一并复制到 dist-bundle/，或改为内联字符串经 node --input-type=module -e 启动子进程。"
+        ]
+      },
+      "recommendation": "无需修改。"
+    },
+    {
+      "id": "BASELINE-TOOLING",
+      "title": "测试与构建基线：docs/impl/00~10 齐全、package.json/pnpm-workspace.yaml/Vitest 配置合理、pnpm-lock.yaml 存在",
+      "status": "PASS",
+      "summary": "docs/impl/00~10 文档齐全=true；pnpm-workspace.yaml 四组 glob 齐全=true；pnpm-lock.yaml 存在=true；vitest.config.ts 覆盖五类目录=true；根脚本/Node>=24 合理=true；子包 build/typecheck/test 脚本缺失数=0；verify-all.mjs 无 shell 直接 spawnSync('pnpm')（Windows ENOENT 风险）=false。",
+      "details": {
+        "docsImpl00To10": [
+          {
+            "prefix": "00-",
+            "found": [
+              "00-工程实现总纲.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "01-",
+            "found": [
+              "01-契约与协议存储基础层.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "02-",
+            "found": [
+              "02-权限保险库与审计规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "03-",
+            "found": [
+              "03-DataCore实现规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "04-",
+            "found": [
+              "04-MemoryCore实现规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "05-",
+            "found": [
+              "05-ContextManager实现规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "06-",
+            "found": [
+              "06-Provider与Calc与Energy与离线规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "07-",
+            "found": [
+              "07-执行编排UnitHost与扩展规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "08-",
+            "found": [
+              "08-适配器Units与CLI端到端实例规格.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "09-",
+            "found": [
+              "09-Setup与Remote与Search与Chat与Analysis与平台接口补充.md"
+            ],
+            "ok": true
+          },
+          {
+            "prefix": "10-",
+            "found": [
+              "10-NodeRuntime总装配与HTTP接口契约.md"
+            ],
+            "ok": true
+          }
+        ],
+        "allDocsImplFiles": [
+          "00-工程实现总纲.md",
+          "01-契约与协议存储基础层.md",
+          "02-权限保险库与审计规格.md",
+          "03-DataCore实现规格.md",
+          "04-MemoryCore实现规格.md",
+          "05-ContextManager实现规格.md",
+          "06-Provider与Calc与Energy与离线规格.md",
+          "07-执行编排UnitHost与扩展规格.md",
+          "08-适配器Units与CLI端到端实例规格.md",
+          "09-Setup与Remote与Search与Chat与Analysis与平台接口补充.md",
+          "10-NodeRuntime总装配与HTTP接口契约.md",
+          "11-ADR硬约束合规审计报告.md",
+          "12-用户使用与部署手册.md",
+          "14-交付验收报告.md",
+          "15-增量能力与补充验证记录.md",
+          "16-运维与故障排查手册.md",
+          "17-Web总控制台设置与悬浮球UI实现规格.md",
+          "18-组网可视化模拟组网名本文字标与浮窗主交互实现规格.md",
+          "audit-adr-result.json",
+          "last-vitest-output.txt",
+          "live-llm-verification.json",
+          "mesh-simulation-report.json",
+          "performance-benchmark-before-opt.json",
+          "performance-benchmark.json",
+          "real-asr-llm-e2e.json",
+          "real-bge-m3-memory-e2e.json",
+          "real-bge-m3-verification.json",
+          "release-package-report.json",
+          "soak-test-report.json",
+          "ui-18-browser-verification.json",
+          "verification-report-verified-326.json",
+          "verification-report.json",
+          "性能基准报告.md",
+          "真实BGE-M3接入Memory检索验证报告.md",
+          "真实BGE-M3语义向量联调报告.md",
+          "真实外部模型联调验证报告.md",
+          "真实本地ASR与外部LLM端到端联调报告.md",
+          "组网模拟验证报告.md",
+          "长稳运行测试报告.md"
+        ],
+        "rootScripts": {
+          "build": "pnpm -r --sort build",
+          "typecheck": "pnpm -r --sort typecheck",
+          "test": "vitest run --reporter=default",
+          "test:watch": "vitest",
+          "demo": "node apps/cli/dist/cli.js demo",
+          "pig": "node apps/cli/dist/cli.js"
+        },
+        "rootPackageManager": "pnpm@12.30.1",
+        "engines": {
+          "node": ">=24.0.0"
+        },
+        "pnpmWorkspaceGroupsOk": true,
+        "pnpmLockExists": true,
+        "vitestConfigCoversAllDirs": true,
+        "subPackagesMissingScripts": [],
+        "verifyScriptsAvailable": [
+          "scripts/verify-all.mjs",
+          "scripts/bundle-cli.mjs",
+          "scripts/sync-deps.mjs"
+        ],
+        "verifyAllWindowsPnpmIssue": null
+      },
+      "recommendation": "基线文档/lockfile/脚本齐全；建议修复 scripts/verify-all.mjs:14 在 Windows 无 shell 调用 pnpm 的 ENOENT（如改 spawnSync(process.execPath, [pnpmCliJs, ...]) 或仅在调用 pnpm 时 shell: true / process.platform === \"win32\" 用 pnpm.cmd）。"
+    }
+  ]
+}

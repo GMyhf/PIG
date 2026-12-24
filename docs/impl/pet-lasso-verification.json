@@ -1,0 +1,30 @@
+{
+  "lassoDbg": {
+    "len": 90,
+    "first": [
+      2249,
+      1274
+    ],
+    "last": [
+      1300,
+      560
+    ],
+    "foundLoop": [
+      1446.3,
+      196277.5
+    ],
+    "attach": null,
+    "pstate": "idle"
+  },
+  "lastLasso": "这是一段右侧被斜切遮挡的聊天消息片段：提到小猪仍存在对应状况，会不定期更换供应商的apikey，提醒测试时留意，目前所有功能都已真实完成，没问题就发布第一个版本，消息块右上角还有搜索、筛选小图标。",
+  "petState": "happy",
+  "bubbles": [
+    "这是一段右侧被斜切遮挡的聊天消息片段：提到小猪仍存在对应状况，会不定期更换供应商的apikey，提醒测试时留意，目前所有功能都已真实完成，没问题就发布第一个版本，消息块右上角还有搜索、筛选小图标。"
+  ],
+  "curXAfter": 1301,
+  "procAlive": true,
+  "noTraceback": true,
+  "lassoFiles": [
+    "D:\\Work\\PIG\\data\\captures\\lasso_1798124960325_cutout.png"
+  ]
+}

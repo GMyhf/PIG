@@ -1,0 +1,61 @@
+{
+  "testedAt": "2026-12-23T19:20:35.120Z",
+  "query": "怎样让电池用得更久",
+  "subprocessPid": 9724,
+  "vectorOnlyRealBge": {
+    "backendLabel": "真实 BGE-M3 纯向量通道（channels: vector）",
+    "modelId": "Xenova/bge-m3",
+    "embeddingModelIdUsed": "Xenova/bge-m3",
+    "top1Key": "semantic",
+    "top1IsSemanticTarget": true,
+    "rankedTop3": [
+      {
+        "body": "调暗屏幕并开启省电模式可以有效延长续航时间",
+        "score": 0.01639
+      },
+      {
+        "body": "电池是一种把化学能转化为电能的装置",
+        "score": 0.01613
+      },
+      {
+        "body": "苹果派的做法是先把苹果削皮再切块烘烤",
+        "score": 0.01587
+      }
+    ]
+  },
+  "hybridEqualWeightRrf": {
+    "backendLabel": "真实 BGE-M3 等权混合 RRF（默认 channels: hybrid）",
+    "modelId": "Xenova/bge-m3",
+    "embeddingModelIdUsed": "Xenova/bge-m3",
+    "top1Key": "lexical",
+    "top1IsSemanticTarget": false,
+    "rankedTop3": [
+      {
+        "body": "电池是一种把化学能转化为电能的装置",
+        "score": 0.03252
+      },
+      {
+        "body": "调暗屏幕并开启省电模式可以有效延长续航时间",
+        "score": 0.01639
+      },
+      {
+        "body": "苹果派的做法是先把苹果削皮再切块烘烤",
+        "score": 0.01587
+      }
+    ]
+  },
+  "bm25OnlyComparison": {
+    "backendLabel": "纯 BM25 关键词通道（channels: bm25）",
+    "modelId": "bm25-only",
+    "embeddingModelIdUsed": "bm25-only",
+    "top1Key": "lexical",
+    "top1IsSemanticTarget": false,
+    "rankedTop3": [
+      {
+        "body": "电池是一种把化学能转化为电能的装置",
+        "score": 0.01639
+      }
+    ]
+  },
+  "note": "同一查询、同一批 5 条候选记忆，分别在独立 memory.db 中写入并执行 MemoryCore.query() 混合检索"
+}

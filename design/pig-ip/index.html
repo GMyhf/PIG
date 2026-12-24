@@ -1,0 +1,61 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>PIG 角色设定与动态 Pet 预览</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:#ECEAF8;color:#25264A;min-height:100vh;padding:18px 24px}
+h1{font-size:22px;margin-bottom:4px}
+.sub{font-size:13px;color:#67638F;margin-bottom:14px}
+.layout{display:grid;grid-template-columns:540px 1fr;gap:20px}
+.pet-stage{height:640px;border-radius:20px;position:relative;overflow:hidden;background:radial-gradient(circle at 30% 20%, #F8F5FF 0%, #E6E0FF 45%, #D5DEF9 100%);box-shadow:0 12px 30px rgba(70,50,150,0.12);border:1px solid #DCD6FA}
+.hint{position:absolute;top:16px;left:18px;font-size:12px;color:#6E68A0;background:rgba(255,255,255,0.75);padding:6px 12px;border-radius:10px}
+.pet-draggable{position:absolute;left:180px;top:210px;width:200px;height:230px;cursor:grab;user-select:none;touch-action:none}
+.pet-draggable img{width:100%;height:100%;object-fit:contain;animation:breathe 3.2s ease-in-out infinite;filter:drop-shadow(0 12px 14px rgba(60,40,120,0.16))}
+@keyframes breathe{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-5px) scale(1.025)}}
+.bubble{position:absolute;left:36px;top:88px;background:#25284E;color:#fff;border-radius:14px;padding:10px 14px;font-size:13px;max-width:270px;box-shadow:0 8px 20px rgba(30,30,80,0.2)}
+.bubble small{display:block;color:#B9BCE4;margin-top:3px;font-size:11px}
+.controls{margin-top:14px;background:#fff;border-radius:14px;padding:14px;display:flex;flex-wrap:wrap;gap:8px}
+button{border:1px solid #D6D0FA;background:#F6F3FF;color:#4A3FA8;font-weight:600;padding:8px 13px;border-radius:9px;cursor:pointer;font-size:13px}
+button.on{background:#8B7CF6;color:#fff;border-color:#8B7CF6}
+.board-box{background:#fff;border-radius:16px;padding:12px;box-shadow:0 8px 20px rgba(70,50,150,0.08)}
+.board-tabs{display:flex;gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
+.board-box iframe{width:100%;height:600px;border:1px solid #E6E1FA;border-radius:10px}
+a{font-size:12px;color:#5A4FD1;margin-left:auto}
+</style></head><body>
+<h1>PIG 角色 IP 设定与动态 Pet 预览（基于你选的两版参考方向）</h1>
+<div class="sub">左边可以直接拖动小猪球、点按钮换状态；右边可切换放大看两套完整设定板。</div>
+<div class="layout">
+  <div>
+    <div class="pet-stage" id="stage">
+      <div class="hint">拖动小猪移动 · 透明底 PNG 实渲</div>
+      <div class="bubble" id="bubble">你好呀，我是 PIG！<small>运行中 · 轻松陪伴</small></div>
+      <div class="pet-draggable" id="pet"><img id="petImg" src="pet-mecha-happy.png" alt="PIG Pet"></div>
+    </div>
+    <div class="controls">
+      <button class="on" data-img="pet-mecha-happy.png" data-t="你好呀，我在呢！|运行中 · 轻松陪伴">开心陪伴</button>
+      <button data-img="pet-mecha-normal.png" data-t="已找到 3 场相关讲座。|可投送到平板">正常办事</button>
+      <button data-img="pet-mecha-hug.png" data-t="这个方案我抱紧啦～|用户确认后执行">抱爱心</button>
+      <button data-img="pet-mecha-sleep.png" data-t="当前无可用模型服务…|LLM 步骤已挂起，本地任务照常">离线/挂起（诚实不装转圈）</button>
+    </div>
+  </div>
+  <div class="board-box">
+    <div class="board-tabs">
+      <button class="on" data-b="board-2-mecha-pig.html">方案二 · 猫耳机甲猪球</button>
+      <button data-b="board-1-boy-piglogo.html">方案一 · Q 版少年 + 白猪头 Logo</button>
+      <a href="board-2-mecha-pig.png" target="_blank">打开大图原尺寸</a>
+    </div>
+    <iframe id="bf" src="board-2-mecha-pig.html"></iframe>
+  </div>
+</div>
+<script>
+const pet=document.getElementById("pet"), stage=document.getElementById("stage"), img=document.getElementById("petImg"), bubble=document.getElementById("bubble");
+document.querySelectorAll(".controls button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".controls button").forEach(x=>x.classList.remove("on"));b.classList.add("on");
+  img.src=b.dataset.img; const [t,s]=b.dataset.t.split("|");
+  bubble.innerHTML=t+"<small>"+s+"</small>";
+});
+const bs=document.querySelectorAll(".board-tabs button"), bf=document.getElementById("bf");
+bs.forEach(b=>b.onclick=()=>{bs.forEach(x=>x.classList.remove("on"));b.classList.add("on");bf.src=b.dataset.b;document.querySelector(".board-tabs a").href=b.dataset.b.replace(".html",".png");});
+let drag=false,ox=0,oy=0;
+pet.addEventListener("pointerdown",e=>{drag=true;ox=e.clientX-pet.offsetLeft;oy=e.clientY-pet.offsetTop;pet.setPointerCapture(e.pointerId);pet.style.cursor="grabbing";});
+pet.addEventListener("pointermove",e=>{if(!drag)return;const x=Math.max(0,Math.min(stage.clientWidth-pet.offsetWidth,e.clientX-ox)),y=Math.max(0,Math.min(stage.clientHeight-pet.offsetHeight,e.clientY-oy));pet.style.left=x+"px";pet.style.top=y+"px";});
+pet.addEventListener("pointerup",()=>{drag=false;pet.style.cursor="grab";});
+</script></body></html>

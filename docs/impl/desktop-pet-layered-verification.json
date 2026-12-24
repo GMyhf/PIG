@@ -1,0 +1,17 @@
+{
+  "pid": 23928,
+  "alive": true,
+  "windowRectPhysical": [
+    2760,
+    1320,
+    3188,
+    1736
+  ],
+  "windowSizePhysical": [
+    428,
+    416
+  ],
+  "transparentCornersMeanDiff": 0.0,
+  "pigInteriorMeanDiff": 19.5,
+  "cutoutVerified": true
+}

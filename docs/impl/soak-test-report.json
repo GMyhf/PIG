@@ -1,0 +1,59 @@
+{
+  "durationPlannedSec": 300,
+  "startedAt": "2026-12-23T19:41:26.264Z",
+  "memoryProposed": 1406,
+  "memoryQueried": 1406,
+  "contextSnapshots": 1406,
+  "localTasksSucceeded": 1021,
+  "localTasksFailed": 0,
+  "llmTasksPausedOnOutage": 6,
+  "llmTasksResumedOk": 6,
+  "llmTasksUnexpectedFail": 0,
+  "httpHealthProbes": 2242,
+  "httpHealthErrors": 0,
+  "httpHealthMaxMs": 636.6166999999841,
+  "unitHostCalls": 280,
+  "unitHostFails": 0,
+  "subprocessKillsInjected": 20,
+  "providerOutagesInjected": 6,
+  "errorsSample": [],
+  "durationActualSec": 300.7,
+  "rssSamplesMb": [
+    {
+      "tSec": 0,
+      "rssMb": 85
+    },
+    {
+      "tSec": 35,
+      "rssMb": 160
+    },
+    {
+      "tSec": 80,
+      "rssMb": 293
+    },
+    {
+      "tSec": 125,
+      "rssMb": 325
+    },
+    {
+      "tSec": 170,
+      "rssMb": 321
+    },
+    {
+      "tSec": 215,
+      "rssMb": 342
+    },
+    {
+      "tSec": 260,
+      "rssMb": 363
+    },
+    {
+      "tSec": 300.7,
+      "rssMb": 369
+    }
+  ],
+  "auditChainOk": true,
+  "runtimeDbQuickCheck": "ok",
+  "memoryDbQuickCheck": "ok",
+  "overallPass": true
+}

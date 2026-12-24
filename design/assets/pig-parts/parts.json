@@ -1,0 +1,147 @@
+{
+  "sourceSize": [
+    219,
+    269
+  ],
+  "rootPivot": [
+    110,
+    200
+  ],
+  "parts": {
+    "tail": {
+      "file": "tail.png",
+      "origin": [
+        174,
+        173
+      ],
+      "pivot": [
+        180,
+        192
+      ],
+      "size": [
+        43,
+        38
+      ]
+    },
+    "leg_l": {
+      "file": "leg_l.png",
+      "origin": [
+        38,
+        182
+      ],
+      "pivot": [
+        72,
+        192
+      ],
+      "size": [
+        69,
+        71
+      ]
+    },
+    "leg_r": {
+      "file": "leg_r.png",
+      "origin": [
+        112,
+        182
+      ],
+      "pivot": [
+        148,
+        192
+      ],
+      "size": [
+        71,
+        71
+      ]
+    },
+    "ear_l": {
+      "file": "ear_l.png",
+      "origin": [
+        16,
+        7
+      ],
+      "pivot": [
+        52,
+        54
+      ],
+      "size": [
+        71,
+        66
+      ]
+    },
+    "ear_r": {
+      "file": "ear_r.png",
+      "origin": [
+        132,
+        5
+      ],
+      "pivot": [
+        166,
+        54
+      ],
+      "size": [
+        73,
+        68
+      ]
+    },
+    "body": {
+      "file": "body.png",
+      "origin": [
+        42,
+        114
+      ],
+      "pivot": [
+        110,
+        172
+      ],
+      "size": [
+        137,
+        109
+      ]
+    },
+    "arm_l": {
+      "file": "arm_l.png",
+      "origin": [
+        30,
+        148
+      ],
+      "pivot": [
+        58,
+        160
+      ],
+      "size": [
+        39,
+        75
+      ]
+    },
+    "arm_r": {
+      "file": "arm_r.png",
+      "origin": [
+        152,
+        148
+      ],
+      "pivot": [
+        162,
+        160
+      ],
+      "size": [
+        41,
+        75
+      ]
+    },
+    "head": {
+      "file": "head.png",
+      "origin": [
+        10,
+        38
+      ],
+      "pivot": [
+        110,
+        140
+      ],
+      "size": [
+        199,
+        117
+      ]
+    }
+  }
+}

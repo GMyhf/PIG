@@ -1,0 +1,31 @@
+{
+  "name": "@pig/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "pig": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pig/contract": "workspace:*",
+    "@pig/runtime": "workspace:*",
+    "@pig/protocol": "workspace:*",
+    "@pig/adapter-mcp": "workspace:*",
+    "@pig/adapter-ag-ui": "workspace:*",
+    "@pig/adapter-a2a": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

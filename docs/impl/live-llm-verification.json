@@ -1,0 +1,39 @@
+{
+  "startedAt": "2026-12-23T19:02:04.864Z",
+  "externalEndpoint": "https://open.bohrium.com/openapi/model-gateway/v1",
+  "modelId": "doubao-seed-2.1-lite",
+  "keyPersistedInProject": false,
+  "tests": {
+    "secretHygiene": {
+      "ok": true,
+      "leakedInProviderList": false
+    },
+    "nonStream": {
+      "ok": true,
+      "modelId": "doubao-seed-2-1-lite-260915",
+      "providerId": "bohr-external-live",
+      "deployment": "cloud",
+      "latencyMs": 2072.61,
+      "content": "323",
+      "usage": {
+        "completion_tokens": 66,
+        "prompt_tokens": 69,
+        "total_tokens": 135
+      }
+    },
+    "sseStream": {
+      "ok": true,
+      "chunks": 15,
+      "firstTokenLatencyMs": 1968.76,
+      "totalLatencyMs": 1974.31,
+      "fullText": "1 2 3 4 5 6 7 8"
+    },
+    "workflowLlmStep": {
+      "ok": true,
+      "status": "succeeded",
+      "latencyMs": 25551.32,
+      "resultPreview": "{\"taskId\":\"task_01MAJ4GH1CVKY7WZ1TCWE605Q4\",\"attemptId\":\"attempt_1\",\"status\":\"succeeded\",\"result\":{\"content\":\"步履不停，终会遇见属于自己的光。\",\"modelId\":\"doubao-seed-2-1-lite-260915\",\"providerId\":\"bohr-external-live\",\"usage\":{\"completion_tokens\":1736,\"prompt_tokens\":64,\"total_tokens\":1800},\"deployment\":\"cloud\",\"text\":\"步履不停，终会遇见属于自己的光。\",\"outputs\":{\"0\":{\"content\":\"步履不停，终会遇见属于自己的光。\",\"modelId\":\"doubao-seed-2-1-lite-"
+    }
+  },
+  "overallOk": true
+}

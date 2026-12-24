@@ -1,0 +1,216 @@
+{
+  "neckLocal": [
+    0,
+    -50
+  ],
+  "parts": {
+    "tail": {
+      "file": "tail.png",
+      "w": 28,
+      "h": 23,
+      "piv": [
+        0.14,
+        0.76
+      ],
+      "parent": "body_root",
+      "base_angle": 0,
+      "layer": 0,
+      "joint": [
+        28,
+        16
+      ]
+    },
+    "thigh_l": {
+      "file": "thigh_l.png",
+      "w": 17,
+      "h": 26,
+      "piv": [
+        0.5,
+        0.14
+      ],
+      "parent": "body",
+      "base_angle": 4,
+      "layer": 6,
+      "joint": [
+        -15,
+        26
+      ]
+    },
+    "thigh_r": {
+      "file": "thigh_r.png",
+      "w": 17,
+      "h": 26,
+      "piv": [
+        0.5,
+        0.14
+      ],
+      "parent": "body",
+      "base_angle": -4,
+      "layer": 6,
+      "joint": [
+        15,
+        26
+      ]
+    },
+    "shin_l": {
+      "file": "shin_l.png",
+      "w": 23,
+      "h": 32,
+      "piv": [
+        0.5,
+        0.14
+      ],
+      "parent": "thigh_l",
+      "base_angle": -4,
+      "layer": 7,
+      "joint_from_parent": [
+        0.5,
+        0.86
+      ]
+    },
+    "shin_r": {
+      "file": "shin_r.png",
+      "w": 23,
+      "h": 32,
+      "piv": [
+        0.5,
+        0.14
+      ],
+      "parent": "thigh_r",
+      "base_angle": 4,
+      "layer": 7,
+      "joint_from_parent": [
+        0.5,
+        0.86
+      ]
+    },
+    "body": {
+      "file": "body.png",
+      "w": 72,
+      "h": 77,
+      "piv": [
+        0.5,
+        0.5
+      ],
+      "parent": "body_root",
+      "base_angle": 0,
+      "layer": 3,
+      "joint": [
+        0,
+        0
+      ]
+    },
+    "ear_l": {
+      "file": "ear_l.png",
+      "w": 38,
+      "h": 36,
+      "piv": [
+        0.5,
+        0.78
+      ],
+      "parent": "head_rot",
+      "base_angle": -14,
+      "layer": 4,
+      "joint": [
+        -22,
+        -96
+      ]
+    },
+    "ear_r": {
+      "file": "ear_r.png",
+      "w": 38,
+      "h": 36,
+      "piv": [
+        0.5,
+        0.78
+      ],
+      "parent": "head_rot",
+      "base_angle": 14,
+      "layer": 4,
+      "joint": [
+        22,
+        -96
+      ]
+    },
+    "head": {
+      "file": "head.png",
+      "w": 106,
+      "h": 77,
+      "piv": [
+        0.5,
+        0.88
+      ],
+      "parent": "head_pivot",
+      "base_angle": 0,
+      "layer": 5,
+      "joint": [
+        0,
+        -50
+      ]
+    },
+    "upper_arm_l": {
+      "file": "upper_arm_l.png",
+      "w": 18,
+      "h": 28,
+      "piv": [
+        0.5,
+        0.16
+      ],
+      "parent": "body",
+      "base_angle": -18,
+      "layer": 8,
+      "joint": [
+        -34,
+        -20
+      ]
+    },
+    "upper_arm_r": {
+      "file": "upper_arm_r.png",
+      "w": 18,
+      "h": 28,
+      "piv": [
+        0.5,
+        0.16
+      ],
+      "parent": "body",
+      "base_angle": 18,
+      "layer": 8,
+      "joint": [
+        34,
+        -20
+      ]
+    },
+    "forearm_l": {
+      "file": "forearm_l.png",
+      "w": 19,
+      "h": 30,
+      "piv": [
+        0.5,
+        0.14
+      ],
+      "parent": "upper_arm_l",
+      "base_angle": -6,
+      "layer": 9,
+      "joint_from_parent": [
+        0.5,
+        0.86
+      ]
+    },
+    "forearm_r": {
+      "file": "forearm_r.png",
+      "w": 19,
+      "h": 30,
+      "piv": [
+        0.5,
+        0.14
+      ],
+      "parent": "upper_arm_r",
+      "base_angle": 6,
+      "layer": 9,
+      "joint_from_parent": [
+        0.5,
+        0.86
+      ]
+    }
+  }
+}

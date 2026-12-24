@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#f6f2ff;}</style>
+<script type="importmap">
+{"imports":{
+  "three": "./vendor/three.module.js",
+  "GLTFLoader": "./vendor/GLTFLoader.js",
+  "RoomEnvironment": "./vendor/RoomEnvironment.js"
+}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './vendor/GLTFLoader.js';
+import { RoomEnvironment } from './vendor/RoomEnvironment.js';
+
+const params = new URLSearchParams(location.search);
+const view = params.get('view') || 'iso';
+const bg = params.get('bg') || '#f6f2ff';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.NoToneMapping;
+document.body.style.background = bg;
+renderer.setClearColor(bg, 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(bg);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = null;
+scene.environmentIntensity = 0.38;
+
+const hemi = new THREE.HemisphereLight(0xffffff, 0xffe6de, 0.95); scene.add(hemi);
+const amb = new THREE.AmbientLight(0xffffff, 0.75); scene.add(amb);
+const key = new THREE.DirectionalLight(0xffffff, 1.15); key.position.set(3, 5, 6); scene.add(key);
+const fill = new THREE.DirectionalLight(0xfff0ea, 0.55); fill.position.set(-4, 3, 3); scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffe8e0, 0.45); rim.position.set(0, 3, -5); scene.add(rim);
+
+// soft ground contact shadow disc
+const shadowCanvas = document.createElement('canvas');
+shadowCanvas.width = shadowCanvas.height = 256;
+const ctx = shadowCanvas.getContext('2d');
+const grad = ctx.createRadialGradient(128,128,10,128,128,122);
+grad.addColorStop(0, 'rgba(70,40,100,0.22)');
+grad.addColorStop(0.55, 'rgba(70,40,100,0.09)');
+grad.addColorStop(1, 'rgba(70,40,100,0.0)');
+ctx.fillStyle = grad; ctx.fillRect(0,0,256,256);
+const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(3.4, 3.4),
+  new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+);
+shadowPlane.rotation.x = -Math.PI/2;
+shadowPlane.position.y = 0.002;
+scene.add(shadowPlane);
+
+let camera;
+const half = 1.28;
+camera = new THREE.OrthographicCamera(-half*1.0, half*1.0, half, -half, 0.1, 50);
+
+new GLTFLoader().load('./pig-meme-model.glb', (gltf) => {
+  const model = gltf.scene;
+  model.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+  scene.add(model);
+
+  if (view === 'front') {
+    camera.position.set(0, 0.90, 6);
+  } else if (view === 'side') {
+    camera.position.set(6, 0.90, 0);
+  } else if (view === 'back') {
+    camera.position.set(0, 0.90, -6);
+  } else if (view === 'iso-back') {
+    camera.position.set(3.2, 2.2, -4.6);
+  } else {
+    camera.position.set(3.3, 2.35, 4.5);
+  }
+  camera.lookAt(0, 0.88, 0);
+  camera.updateProjectionMatrix();
+  renderer.render(scene, camera);
+  document.title = 'RENDER_DONE';
+  window.__DONE = true;
+});
+</script>
+</body>
+</html>

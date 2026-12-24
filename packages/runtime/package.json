@@ -1,0 +1,44 @@
+{
+  "name": "@pig/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pig/contract": "workspace:*",
+    "@pig/storage": "workspace:*",
+    "@pig/policy": "workspace:*",
+    "@pig/vault": "workspace:*",
+    "@pig/events": "workspace:*",
+    "@pig/protocol": "workspace:*",
+    "@pig/data-core": "workspace:*",
+    "@pig/memory-core": "workspace:*",
+    "@pig/context": "workspace:*",
+    "@pig/provider-core": "workspace:*",
+    "@pig/energy-core": "workspace:*",
+    "@pig/calc-core": "workspace:*",
+    "@pig/workflow-core": "workspace:*",
+    "@pig/routine-core": "workspace:*",
+    "@pig/agent-core": "workspace:*",
+    "@pig/display-core": "workspace:*",
+    "@pig/connector-core": "workspace:*",
+    "@pig/evolution-core": "workspace:*",
+    "zod": "4.6.7",
+    "pino": "10.4.0",
+    "@pig/adapter-mcp": "workspace:*",
+    "@pig/adapter-a2a": "workspace:*",
+    "@pig/adapter-ag-ui": "workspace:*"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "inputOpen": {
+    "attachment": "input",
+    "facing": "front"
+  },
+  "selection": {
+    "text": "abcdXef",
+    "selRange": [
+      2,
+      5
+    ],
+    "selected": "cdX"
+  },
+  "afterToggleCollapse": false,
+  "lasso": {
+    "answer": "这是一段和小猪开发相关的沟通消息，可见要点：小猪目前仍存在相关问题，会不定期更新供应商的API key，测试时记得同步更新；当前所有功能都已真实完成，没问题的话就发布第一个版本。",
+    "petState": "happy",
+    "facing": "front"
+  },
+  "noTraceback": true
+}

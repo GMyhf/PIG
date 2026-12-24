@@ -1,0 +1,87 @@
+{
+ "res": 448,
+ "scale": 3.5,
+ "az": 10.0,
+ "el": 14.0,
+ "target": [
+  0.0,
+  -0.05,
+  1.12
+ ],
+ "union_bbox": [
+  45,
+  20,
+  400,
+  424
+ ],
+ "idle_bbox": [
+  95,
+  82,
+  353,
+  382
+ ],
+ "anchor_px": [
+  225.56,
+  234.29
+ ],
+ "ground_px": [
+  225.11,
+  361.58
+ ],
+ "anims": {
+  "idle": {
+   "frames": 60,
+   "fps": 20
+  },
+  "listen": {
+   "frames": 36,
+   "fps": 20
+  },
+  "think": {
+   "frames": 36,
+   "fps": 20
+  },
+  "happy": {
+   "frames": 40,
+   "fps": 24
+  },
+  "roll": {
+   "frames": 72,
+   "fps": 30
+  },
+  "lie": {
+   "frames": 24,
+   "fps": 24
+  },
+  "sleep": {
+   "frames": 60,
+   "fps": 20
+  },
+  "wake": {
+   "frames": 40,
+   "fps": 24
+  },
+  "error": {
+   "frames": 36,
+   "fps": 20
+  },
+  "walk": {
+   "frames": 24,
+   "fps": 20
+  }
+ },
+ "points_px": {
+  "shoulder_plate": [
+   325.82,
+   285.95
+  ],
+  "chest_core": [
+   199.68,
+   331.88
+  ],
+  "power_spot": [
+   256.1,
+   315.87
+  ]
+ }
+}

@@ -1,0 +1,223 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1600px;height:1000px;overflow:hidden;-webkit-font-smoothing:antialiased;font-family:"Segoe UI","Inter","Microsoft YaHei",sans-serif;color:#2B3445;font-size:13px}
+.mono{font-family:"Cascadia Mono","Consolas",monospace}
+svg{display:inline-block;vertical-align:middle}
+.desktop{width:1600px;height:1000px;padding:22px;background:repeating-linear-gradient(0deg, #F4F6F9 0px, #F4F6F9 1px, #E9EDF2 1px, #E9EDF2 2px);background-color:#EDF0F5;position:relative}
+.appwin{width:1556px;height:956px;background:#F6F8FB;border:1px solid #D3DAE6;box-shadow:0 18px 40px -16px rgba(30,45,80,0.20);display:flex;flex-direction:column;overflow:hidden;border-radius:4px}
+.titlebar{height:34px;background:repeating-linear-gradient(0deg, #F4F6F9 0px, #F4F6F9 1px, #E9EDF2 1px, #E9EDF2 2px);border-bottom:1px solid #DCE2EC;display:flex;align-items:center;padding:0 12px;gap:14px;flex-shrink:0}
+.menu{display:flex;gap:16px;font-size:12px;color:#4A5568;font-weight:500}
+.t-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.pill-status{background:#E7ECF4;color:#334155;padding:2px 8px;border-radius:3px;font-size:11px;font-weight:600;display:flex;align-items:center;gap:5px}
+.sq{width:7px;height:7px;border:1.4px solid #475569;border-radius:1px}
+.iconbar{height:42px;background:#F8FAFC;border-bottom:1px solid #E1E6EF;display:flex;align-items:center;padding:0 12px;gap:4px;flex-shrink:0}
+.ibtn{height:32px;min-width:32px;padding:0 7px;border-radius:3px;display:flex;align-items:center;justify-content:center;gap:5px;color:#4C586B;font-size:11.5px}
+.ibtn.on{background:#E3EEFF;color:#2563EB}
+.ibtn.danger{color:#D14343;background:#FDECEC;border:1px solid #F5C8C8}
+.ibtn.primary{background:#2F6BDE;color:#fff}
+.vsep{width:1px;height:22px;background:#DFE5EE;margin:0 5px}
+.spacer{flex:1}
+.seg{display:flex;background:#E9EEF6;padding:2px;border-radius:4px;gap:2px}
+.seg div{padding:4px 11px;font-size:11.5px;border-radius:3px;color:#556073;font-weight:600}
+.seg div.on{background:#fff;color:#1F5BC4;box-shadow:0 1px 3px rgba(0,0,0,0.08)}
+
+.body{flex:1;display:grid;min-height:0}
+.actrail{background:repeating-linear-gradient(0deg, #F4F6F9 0px, #F4F6F9 1px, #E9EDF2 1px, #E9EDF2 2px);border-right:1px solid #DCE2EC;display:flex;flex-direction:column;align-items:center;padding-top:10px;gap:10px}
+.aic{width:40px;height:40px;border-radius:4px;display:flex;align-items:center;justify-content:center;color:#6A7485;position:relative}
+.aic.on{color:#2563EB;background:#E4EEFF}
+.aic.on::before{content:"";position:absolute;left:-6px;top:8px;bottom:8px;width:3px;background:#2F6BDE;border-radius:0 2px 2px 0}
+.aic.bot{margin-top:auto;margin-bottom:12px}
+.card{background:#fff;border:1px solid #E2E7F0;border-radius:4px;box-shadow:0 2px 6px rgba(30,45,80,0.03)}
+.sec-h{height:34px;padding:0 12px;border-bottom:1px solid #EDF0F5;display:flex;align-items:center;font-size:12.5px;font-weight:600;color:#3B475A;gap:7px}
+.sec-h span.r{margin-left:auto;font-size:11px;font-weight:500;color:#8490A2}
+canvas-grid{}
+
+  .body{grid-template-columns:56px 1fr 286px}
+  .main{padding:14px 16px 12px;background:repeating-linear-gradient(0deg, #FBFCFE 0px, #FBFCFE 3px, #F1F4F9 3px, #F1F4F9 4px);display:flex;flex-direction:column;gap:12px;min-height:0}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;height:104px}
+  .kpi{background:#fff;border:1px solid #E2E7F0;border-radius:4px;padding:10px 12px;display:flex;align-items:center;gap:12px;box-shadow:0 2px 5px rgba(30,45,80,0.03)}
+  .kpi .kt{font-size:11.5px;font-weight:600;color:#5E697B}.kpi .kv{font-size:24px;font-weight:700;color:#222B3B;margin:2px 0;line-height:1.15}.kpi .ks{font-size:11px;color:#8590A3}
+  .topo-box{flex:1;background:repeating-linear-gradient(0deg, #FBFCFE 0px, #FBFCFE 3px, #F1F4F9 3px, #F1F4F9 4px);border:1px solid #E1E7F0;border-radius:4px;overflow:hidden;display:flex;flex-direction:column;min-height:300px}
+  .topo-body{flex:1;padding:4px 8px}
+  .tl-box{height:248px;background:#fff;border:1px solid #E2E7F0;border-radius:4px;overflow:hidden;display:grid;grid-template-columns:164px 1fr;grid-template-rows:34px 1fr}
+  .tl-left{border-right:1px solid #E6EBF3;padding-top:4px;background:#FAFBFD}
+  .tl-row{height:40px;display:flex;align-items:center;gap:7px;padding:0 10px;font-size:12.5px;font-weight:600;color:#3B475A;border-bottom:1px solid #F1F4F8}
+  .tl-right{padding:0 10px 0 4px}
+  .insp{background:#F8FAFD;border-left:1px solid #E0E6F0;padding:12px;display:flex;flex-direction:column;gap:11px}
+  .leg{display:grid;grid-template-columns:1fr 1fr;gap:6px 8px;font-size:11px;color:#4C586B}
+  .leg div{display:flex;align-items:center;gap:5px}.sw{width:9px;height:9px;border-radius:2px;display:inline-block}
+  .cap-row{display:flex;align-items:center;gap:9px;padding:7px 9px;border-bottom:1px solid #F0F3F8;font-size:12px;font-weight:600}
+  .cap-row:last-child{border-bottom:none}
+  .st-dot{margin-left:auto;width:8px;height:8px;border-radius:50%}
+  .risk-bars{display:flex;gap:5px;margin:8px 0}
+  .risk-bars div{flex:1;height:5px;border-radius:2px}
+  </style></head><body>
+  <div class="desktop"><div class="appwin">
+    <div class="titlebar">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="#222B3B" xmlns="http://www.w3.org/2000/svg">
+<rect x="5" y="4.3" width="7" height="1.4"/><rect x="5" y="11.3" width="15.7" height="1.4"/><rect x="5" y="18.3" width="14" height="1.4"/>
+<rect x="4.3" y="5" width="1.4" height="14"/><rect x="11.3" y="5" width="1.4" height="14"/><rect x="18.3" y="12" width="1.4" height="7"/><rect x="19.3" y="4" width="1.4" height="8.7"/>
+<rect x="3.4" y="3.4" width="3.2" height="3.2" rx="0.3"/><rect x="10.4" y="3.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="3.4" y="10.4" width="3.2" height="3.2" rx="0.3"/><rect x="10.4" y="10.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="17.4" y="10.4" width="3.2" height="3.2" rx="0.3"/><rect x="3.4" y="17.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="10.4" y="17.4" width="3.2" height="3.2" rx="0.3"/><rect x="17.4" y="17.4" width="3.2" height="3.2" rx="0.3"/>
+<rect x="18.4" y="2.4" width="3.2" height="3.2" rx="0.3"/></svg><strong style="font-size:13px">PIG</strong>
+      <div class="menu"><span>文件</span><span>视图</span><span>节点</span><span>任务</span><span>窗口</span><span>帮助</span></div>
+      <div class="t-right"><span class="pill-status"><span class="sq"></span>外网断开 · LAN 3 节点</span><span style="color:#7A8595"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></span><span style="color:#7A8595"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span></div>
+    </div>
+    <div class="iconbar">
+      <div class="ibtn primary"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg>运行</div>
+      <div class="ibtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14"/></svg>暂停</div>
+      <div class="ibtn danger" title="急停"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5L21 12l-9 9.5L3 12z"/><path d="M12 7.5v5"/></svg>急停</div>
+      <div class="vsep"></div>
+      <div class="ibtn on"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="5"/><rect x="16" y="4" width="5" height="5"/><rect x="9.5" y="15" width="5" height="5"/><path d="M8 6.5h8M5.5 9v7h4M18.5 9v7h-4"/></svg>拓扑</div>
+      <div class="ibtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>时间线</div>
+      <div class="ibtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M4 15l4-5 4 3 7-8"/></svg>曲线</div>
+      <div class="vsep"></div>
+      <div class="seg"><div class="on">均衡</div><div>性能</div><div>节电</div><div>保电</div></div>
+      <div class="spacer"></div>
+      <div class="ibtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></div><div class="ibtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></div>
+    </div>
+    <div class="body">
+      <div class="actrail">
+        <div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14"/><path d="M8 21h8M12 18v3"/></svg></div><div class="aic on"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="5"/><rect x="16" y="4" width="5" height="5"/><rect x="9.5" y="15" width="5" height="5"/><path d="M8 6.5h8M5.5 9v7h4M18.5 9v7h-4"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6z"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span style="position:absolute;right:4px;top:4px;width:6px;height:6px;background:#E59A2B;border-radius:1px"></span></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="13" height="16"/><path d="M17 8h3v8h-3"/></svg></div><div class="aic "><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5L21 12l-9 9.5L3 12z"/><path d="M12 7.5v5"/></svg></div>
+        <div class="aic bot"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></div>
+      </div>
+
+      <main class="main">
+        <div class="kpis">
+          <div class="kpi">
+            <svg width="78" height="70" viewBox="0 0 90 80"><circle cx="42" cy="40" r="28" fill="none" stroke="#EDF1F7" stroke-width="10"/><path d="M 42.00 12.00 A 28 28 0 1 1 14.51 34.66" fill="none" stroke="#22A07A" stroke-width="10" stroke-linecap="round"/><text x="42" y="46" text-anchor="middle" font-size="17" font-weight="700" fill="#222B3B">78</text></svg>
+            <div><div class="kt">本机电量</div><div class="kv" style="font-size:18px">市电充电</div><div class="ks">保留线 20% · 正常</div></div>
+          </div>
+          <div class="kpi">
+            <div style="flex:1"><div class="kt">可分配能源</div><div class="kv" style="font-size:23px">46 <span style="font-size:13px;color:#6E798C">Wh</span></div>
+              <div style="display:flex;height:7px;width:100%;border-radius:2px;overflow:hidden;margin-top:6px"><div style="width:22%;background:#CBD4E2"></div><div style="width:30%;background:#8AB4F5"></div><div style="width:48%;background:#3B78E7"></div></div>
+            </div>
+          </div>
+          <div class="kpi">
+            <div style="flex:1"><div class="kt">本机算力负载</div><div class="kv" style="font-size:23px">42% <span style="font-size:12px;color:#7A8596">CPU</span></div><svg width="100%" height="28" viewBox="0 0 180 28" preserveAspectRatio="none"><line x1="0" y1="24" x2="180" y2="24" stroke="#E7ECF4"/><line x1="0" y1="15" x2="180" y2="15" stroke="#EEF2F8"/><polyline points="4.0,20.0 19.6,18.6 35.3,16.4 50.9,17.9 66.5,11.4 82.2,10.0 97.8,12.1 113.5,13.6 129.1,11.1 144.7,12.1 160.4,12.9 176.0,11.8" fill="none" stroke="#3B78E7" stroke-width="2.4" stroke-linejoin="round"/></svg></div>
+          </div>
+          <div class="kpi">
+            <svg width="66" height="54" viewBox="0 0 70 56"><rect x="2" y="20" width="18" height="16" fill="#DDE4EF" stroke="#98A4B7"/><path d="M20 28h14" stroke="#D9534F" stroke-width="2" stroke-dasharray="3 2"/><path d="M31 22l8 12M39 22l-8 12" stroke="#D9534F" stroke-width="2"/><rect x="44" y="8" width="22" height="40" fill="#E4EEFF" stroke="#3B78E7"/><rect x="50" y="18" width="10" height="5" fill="#3B78E7"/><rect x="50" y="27" width="10" height="5" fill="#3B78E7"/><rect x="50" y="36" width="10" height="5" fill="#3B78E7"/></svg>
+            <div><div class="kt">网络状态</div><div class="kv" style="font-size:17px">外网断开</div><div class="ks" style="color:#15805E;font-weight:600">局域网 3 台互通</div></div>
+          </div>
+        </div>
+
+        <div class="topo-box">
+          <div class="sec-h"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="5"/><rect x="16" y="4" width="5" height="5"/><rect x="9.5" y="15" width="5" height="5"/><path d="M8 6.5h8M5.5 9v7h4M18.5 9v7h-4"/></svg><span>Grid 拓扑与算力流向</span><span class="r">LAN 直连 · 点击节点查看详情</span></div>
+          <div class="topo-body"><svg class="topo-svg" data-uid="A" style="width:100%;height:100%;display:block"></svg></div>
+        </div>
+
+        <div class="tl-box">
+          <div style="border-bottom:1px solid #E6EBF3;padding:8px 12px;font-size:12px;font-weight:600;background:#F8FAFD">任务轨道</div>
+          <div style="border-bottom:1px solid #E6EBF3;padding:8px 12px;font-size:11.5px;color:#7B8698;background:#F8FAFD">时间轴（秒）· 菱形为检查点 · 红竖线为当前时刻</div>
+          <div class="tl-left">
+            <div class="tl-row" style="margin-top:2px"><span style="width:8px;height:8px;background:#3B78E7;border-radius:2px"></span>参数扫描</div>
+            <div class="tl-row"><span style="width:8px;height:8px;background:#22A07A;border-radius:2px"></span>语音转写</div>
+            <div class="tl-row"><span style="width:8px;height:8px;background:#7B61D1;border-radius:2px"></span>向量索引</div>
+            <div class="tl-row"><span style="width:8px;height:8px;background:#E59A2B;border-radius:2px"></span>邮件外发</div>
+          </div>
+          <div class="tl-right"><svg width="100%" height="192" viewBox="0 0 1000 192" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+    <defs><pattern id="ht-A" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#FFF8E8"/><line x1="0" y1="0" x2="0" y2="6" stroke="#E6B95C" stroke-width="2"/></pattern></defs>
+    <!-- vertical grid stripes -->
+    <line x1="0" y1="22" x2="0" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="80" y1="22" x2="80" y2="182" stroke="#F6F8FB" stroke-width="1"/><line x1="160" y1="22" x2="160" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="240" y1="22" x2="240" y2="182" stroke="#F6F8FB" stroke-width="1"/><line x1="320" y1="22" x2="320" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="400" y1="22" x2="400" y2="182" stroke="#F6F8FB" stroke-width="1"/><line x1="480" y1="22" x2="480" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="560" y1="22" x2="560" y2="182" stroke="#F6F8FB" stroke-width="1"/><line x1="640" y1="22" x2="640" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="720" y1="22" x2="720" y2="182" stroke="#F6F8FB" stroke-width="1"/><line x1="800" y1="22" x2="800" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="880" y1="22" x2="880" y2="182" stroke="#F6F8FB" stroke-width="1"/><line x1="960" y1="22" x2="960" y2="182" stroke="#EEF1F6" stroke-width="1.5"/><line x1="1040" y1="22" x2="1040" y2="182" stroke="#F6F8FB" stroke-width="1"/>
+    <!-- ruler -->
+    <text x="4" y="14" font-size="10.5" fill="#8590A2">0s</text><text x="164" y="14" font-size="10.5" fill="#8590A2">10s</text><text x="324" y="14" font-size="10.5" fill="#8590A2">20s</text><text x="484" y="14" font-size="10.5" fill="#8590A2">30s</text><text x="644" y="14" font-size="10.5" fill="#8590A2">40s</text><text x="804" y="14" font-size="10.5" fill="#8590A2">50s</text>
+    <text x="964" y="14" font-size="10.5" fill="#8590A2">60s</text>
+
+    <!-- Track 1: Python scan -->
+    <rect x="4" y="26" width="640" height="28" rx="3" fill="#E3EEFF" stroke="#3B78E7" stroke-width="1.2"/>
+    <rect x="4" y="26" width="640" height="28" rx="3" fill="#3B78E7" opacity="0.88"/>
+    <rect x="384" y="26" width="64" height="28" fill="#9DC0F7"/>
+    <text x="16" y="44" font-size="11.5" font-weight="600" fill="#FFFFFF">参数扫描 · 步骤 3/8 · Node-PC</text>
+    <!-- checkpoint diamonds -->
+    <polygon points="192,22 198,28 192,34 186,28" fill="#1E4FA3" stroke="#fff" stroke-width="1"/><polygon points="384,22 390,28 384,34 378,28" fill="#1E4FA3" stroke="#fff" stroke-width="1"/><polygon points="576,22 582,28 576,34 570,28" fill="#1E4FA3" stroke="#fff" stroke-width="1"/>
+
+    <!-- Track 2: ASR -->
+    <rect x="4" y="66" width="280" height="26" rx="3" fill="#22A07A" opacity="0.9"/>
+    <text x="16" y="83" font-size="11" font-weight="600" fill="#FFFFFF">本地 ASR 完成 18s</text>
+    <rect x="720" y="66" width="160" height="26" rx="3" fill="#E2F6EE" stroke="#22A07A" stroke-dasharray="4 3"/>
+    <text x="732" y="83" font-size="11" font-weight="600" fill="#15805E">排队 · 等供电窗口</text>
+
+    <!-- Track 3: Embedding on server -->
+    <rect x="224" y="106" width="560" height="26" rx="3" fill="#7B61D1" opacity="0.86"/>
+    <text x="236" y="123" font-size="11" font-weight="600" fill="#FFFFFF">向量索引（bge-m3）· Node-Server</text>
+
+    <!-- Track 4: mail blocked -->
+    <rect x="480" y="146" width="480" height="26" rx="3" fill="url(#ht-A)" stroke="#E59A2B" stroke-width="1.3"/>
+    <text x="492" y="163" font-size="11" font-weight="700" fill="#9A6200">‖ 邮件外发暂停（外网断开 + 待授权）</text>
+
+    <!-- NOW playhead at t=38s (x=608) -->
+    <line x1="608" y1="18" x2="608" y2="184" stroke="#E04848" stroke-width="2"/>
+    <polygon points="600,18 616,18 608,26" fill="#E04848"/>
+  </svg></div>
+        </div>
+      </main>
+
+      <aside class="insp">
+        <div class="card">
+          <div class="sec-h"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/></svg>上下文预算<span class="r">18.4k / 128k</span></div>
+          <div style="display:flex;align-items:center;gap:10px;padding:10px 10px 12px">
+            <svg width="132" height="132" viewBox="0 0 140 140">
+    <path d="M 70.00 20.00 A 50 50 0 0 1 119.88 66.51" stroke="#3B78E7" stroke-width="15" fill="none"/><path d="M 119.99 69.13 A 50 50 0 0 1 84.62 117.82" stroke="#22A07A" stroke-width="15" fill="none"/><path d="M 82.10 118.51 A 50 50 0 0 1 29.04 98.68" stroke="#7B61D1" stroke-width="15" fill="none"/><path d="M 27.60 96.50 A 50 50 0 0 1 26.70 45.00" stroke="#E59A2B" stroke-width="15" fill="none"/><path d="M 28.07 42.77 A 50 50 0 0 1 67.38 20.07" stroke="#CBD3DF" stroke-width="15" fill="none"/>
+    <text x="70" y="68" text-anchor="middle" font-size="21" font-weight="700" fill="#222B3B">18.4k</text>
+    <text x="70" y="86" text-anchor="middle" font-size="10.5" fill="#7A8494">tokens</text>
+  </svg>
+            <div class="leg" style="flex:1">
+              <div><i class="sw" style="background:#3B78E7"></i>选区 25%</div>
+              <div><i class="sw" style="background:#22A07A"></i>记忆 22%</div>
+              <div><i class="sw" style="background:#7B61D1"></i>讲义 20%</div>
+              <div><i class="sw" style="background:#E59A2B"></i>任务 18%</div>
+              <div><i class="sw" style="background:#CBD3DF"></i>余量 15%</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="sec-h"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>本次调用<span class="r">4 项</span></div>
+          <div class="cap-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3B78E7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>讲义检索<span class="st-dot" style="background:#22A07A"></span></div>
+          <div class="cap-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3B78E7" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/></svg>本地脚本<span class="st-dot" style="background:#3B78E7"></span></div>
+          <div class="cap-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E59A2B" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14"/><path d="M3 6l9 7 9-7"/></svg>邮件草稿<span class="badge" style="margin-left:auto;font-size:10px;background:#FDF3DF;color:#9A6200;padding:1px 6px;border-radius:3px">待确认</span></div>
+          <div class="cap-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8E98A8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6z"/></svg>云端同步<span class="badge" style="margin-left:auto;font-size:10px;background:#EEF1F6;color:#7B8698;padding:1px 6px;border-radius:3px">离线挂起</span></div>
+        </div>
+
+        <div class="card" style="border-color:#F0DCB2;background:#FFFBF3">
+          <div class="sec-h" style="border-color:#F6E8C9;color:#8A5300"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#C47B0E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5L21 12l-9 9.5L3 12z"/><path d="M12 7.5v5"/></svg>待批准 · 邮件外发</div>
+          <div style="padding:8px 12px 11px">
+            <div style="font-size:11.5px;color:#6B5A3A;display:flex;justify-content:space-between"><span>影响范围</span><span class="mono">Once</span></div>
+            <div class="risk-bars"><div style="background:#E59A2B"></div><div style="background:#F3E6C8"></div><div style="background:#F3E6C8"></div></div>
+            <div style="font-size:11.5px;color:#6B5A3A;margin-top:6px;margin-bottom:10px">去向：外部 SMTP（仅草稿）</div>
+            <div style="display:flex;gap:8px">
+              <div style="flex:1;background:#2F6BDE;color:#fff;text-align:center;padding:7px 0;border-radius:3px;font-weight:600;font-size:12px;display:flex;align-items:center;justify-content:center;gap:5px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>允许一次</div>
+              <div style="width:64px;background:#fff;color:#4A5568;border:1px solid #D5DCE6;text-align:center;padding:7px 0;border-radius:3px;font-weight:600;font-size:12px">拒绝</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:auto;padding:8px 10px;display:flex;align-items:center;gap:8px">
+          <svg width="58" height="59" viewBox="0 0 120 122" xmlns="http://www.w3.org/2000/svg">
+  <ellipse cx="60" cy="112" rx="31" ry="4.2" fill="rgba(20,30,50,0.12)"/>
+  <path d="M27.3 26.5 L28.1 8.7 L44.9 14.6 Z" fill="#F7F4EF" stroke="#D2CCC0" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M75.1 14.6 L91.9 8.7 L92.7 26.5 Z" fill="#F7F4EF" stroke="#D2CCC0" stroke-width="2.4" stroke-linejoin="round"/>
+  <defs><clipPath id="pc-petA"><circle cx="60" cy="56" r="46"/></clipPath></defs>
+  <circle cx="60" cy="56" r="46" fill="#F7F4EF"/>
+  <g clip-path="url(#pc-petA)"><circle cx="60" cy="14.6" r="69" fill="#E5E0D6"/></g>
+  <circle cx="60" cy="56" r="45.5" fill="none" stroke="#D2CCC0" stroke-width="1.1"/>
+  <ellipse cx="31" cy="20" rx="5" ry="3.2" transform="rotate(-30 31 20)" fill="#E5BCAE"/>
+  <ellipse cx="89" cy="20" rx="5" ry="3.2" transform="rotate(30 89 20)" fill="#E5BCAE"/>
+  <rect x="46.8" y="50" width="4.4" height="6.6" rx="2.2" fill="#1E232B"/><rect x="68.8" y="50" width="4.4" height="6.6" rx="2.2" fill="#1E232B"/>
+  <ellipse cx="60" cy="68" rx="10.5" ry="6.6" fill="#E5BCAE"/><rect x="55.2" y="65.6" width="2.4" height="4.6" rx="1.2" fill="#6A473B"/><rect x="62.4" y="65.6" width="2.4" height="4.6" rx="1.2" fill="#6A473B"/>
+  </svg>
+          <div style="flex:1">
+            <div style="font-size:11.5px;font-weight:700;margin-bottom:5px">Pet 状态正常</div>
+            <div style="display:flex;gap:5px">
+              <span style="background:#E3F6EE;color:#15805E;padding:2px 5px;border-radius:3px;display:flex" title="内网正常"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#15805E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6z"/></svg></span>
+              <span style="background:#E4EEFF;color:#2563EB;padding:2px 5px;border-radius:3px;display:flex" title="2 个后台任务"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></span>
+              <span style="background:#EEF1F6;color:#8A94A6;padding:2px 5px;border-radius:3px;display:flex" title="麦克风关闭"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#8A94A6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div></div><script src="topo-browser.js"></script></body></html>

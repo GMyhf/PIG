@@ -1,0 +1,145 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1600px;height:1250px;overflow:hidden;font-family:"Segoe UI","Microsoft YaHei",sans-serif;background:repeating-linear-gradient(0deg,#F4F3FC 0,#F4F3FC 1px,#EAE8F7 1px,#EAE8F7 2px);color:#25264A;padding:24px 30px}
+.top{height:104px;background:#fff;border-radius:18px;border:1px solid #E3DFF8;padding:14px 22px;display:flex;align-items:center;gap:18px;box-shadow:0 8px 20px rgba(80,60,160,0.06);margin-bottom:18px}
+.top img{width:104px;height:92px;object-fit:contain}
+.word{font-size:48px;font-weight:900;font-style:italic;color:#25284E;letter-spacing:0.02em;line-height:1}
+.sub{font-size:13px;color:#5F5A8E;font-weight:600;margin-top:5px}
+.badge{margin-left:auto;background:#EEEAFF;color:#6A53D8;font-weight:700;font-size:12.5px;padding:8px 14px;border-radius:12px}
+.layout{display:grid;grid-template-columns:1.05fr 1fr;gap:20px;height:1040px}
+
+/* Left: Real desktop scene */
+.desk-card{background:#fff;border-radius:20px;border:1px solid #E3DFF8;overflow:hidden;box-shadow:0 12px 28px rgba(70,50,150,0.10);display:flex;flex-direction:column}
+.card-h{padding:13px 20px;border-bottom:1px solid #ECE8FA;font-size:14px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+.card-h span{font-size:11.5px;color:#7A74A8;font-weight:500}
+.desk{flex:1;position:relative;overflow:hidden;background:
+  repeating-linear-gradient(0deg,rgba(255,255,255,0.20) 0,rgba(255,255,255,0.20) 1px,transparent 1px,transparent 4px),
+  radial-gradient(circle at 20% 15%, #E9DFFF 0%, transparent 50%),
+  radial-gradient(circle at 85% 80%, #D9E6FF 0%, transparent 55%),
+  linear-gradient(135deg,#DCD4FF 0%,#EAE6FF 48%,#CFDCF8 100%)}
+.wm{position:absolute;left:28px;top:22px;font-size:12px;color:#6E64A8;font-weight:600;opacity:.75}
+
+/* Dark indigo float window (matching ref style) */
+.fwin{position:absolute;left:38px;top:150px;width:600px;height:466px;background:linear-gradient(145deg,#25284E 0%,#353A6E 100%);border:1px solid rgba(172,175,255,0.45);border-radius:22px;box-shadow:0 26px 50px -14px rgba(32,25,90,0.45),0 0 0 5px rgba(139,124,246,0.08);color:#F5F3FF;padding:20px 24px}
+.peek-boy{position:absolute;right:28px;top:-92px;width:250px;height:126px;display:flex;align-items:flex-end;justify-content:center;pointer-events:none}
+.peek-boy img{max-width:100%;max-height:132px;object-fit:contain;filter:drop-shadow(0 4px 8px rgba(20,16,50,0.25))}
+.fw-top{display:flex;align-items:center;gap:12px}
+.fw-top img{width:52px;height:46px;object-fit:contain}
+.fw-title{font-size:28px;font-weight:900;font-style:italic;letter-spacing:0.03em;line-height:1}
+.fw-status{font-size:12px;color:#C5C8EC;margin-top:5px;display:flex;align-items:center;gap:6px}
+.gdot{width:8px;height:8px;background:#4ADE80;border-radius:50%;box-shadow:0 0 8px rgba(74,222,128,0.7)}
+.fw-btns{margin-left:auto;display:flex;gap:10px;align-self:flex-start}
+.cbtn{width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,0.09);display:flex;align-items:center;justify-content:center;color:#DFE0FF;font-size:16px}
+.chat-user{align-self:flex-end;margin:18px 0 12px auto;max-width:76%;background:linear-gradient(135deg,#8B7CF6,#B794F6);padding:10px 15px;border-radius:16px 16px 4px 16px;font-size:13.5px;line-height:1.5}
+.chat-ai{background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.09);border-radius:16px 16px 16px 4px;padding:12px 15px;font-size:13px;line-height:1.6;color:#EEEDFF;max-width:90%}
+.mini-chips{display:flex;gap:8px;margin-top:9px;flex-wrap:wrap}
+.mchip{background:rgba(139,124,246,0.24);border:1px solid rgba(165,150,255,0.3);padding:4px 10px;border-radius:9px;font-size:11.5px;color:#DDD6FF}
+.mchip.green{background:rgba(74,222,128,0.14);border-color:rgba(74,222,128,0.25);color:#B8F7D0}
+.fw-input{position:absolute;left:24px;right:24px;bottom:20px;background:rgba(18,20,45,0.45);border:1px solid rgba(170,175,255,0.22);border-radius:14px;padding:9px 10px 9px 16px;display:flex;align-items:center}
+.fw-input span{color:#A4A7DB;font-size:13px;flex:1}
+.send{background:linear-gradient(135deg,#8B7CF6,#B794F6);padding:8px 18px;border-radius:10px;font-size:12.5px;font-weight:700;color:#fff}
+
+/* Light lavender mini notification float */
+.lfloat{position:absolute;left:72px;top:644px;width:380px;background:rgba(252,251,255,0.96);border:1px solid #DCD4FF;border-radius:18px;box-shadow:0 16px 34px -10px rgba(70,50,160,0.22);padding:14px 16px;color:#2D2A52}
+.lf-head{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;color:#5B4BC4}
+.lf-item{display:flex;align-items:center;gap:10px;margin-top:10px;background:#F4F1FF;border-radius:12px;padding:9px 11px;font-size:12.5px;font-weight:600}
+.lf-tag{font-size:10.5px;background:#E4DCFF;color:#6347D9;padding:2px 6px;border-radius:6px}
+.qinput{position:absolute;left:72px;bottom:34px;width:380px;background:rgba(252,251,255,0.96);border:1px solid #DCD4FF;border-radius:14px;box-shadow:0 12px 26px rgba(70,50,160,0.16);padding:11px 14px;display:flex;align-items:center;gap:10px;font-size:12.5px;color:#8A82B8} .qinput b{margin-left:auto;font-size:10.5px;background:#EFEAFF;color:#6A53D8;padding:3px 7px;border-radius:5px} .qcrown{position:absolute;left:466px;bottom:26px;width:86px;height:86px;object-fit:contain;filter:drop-shadow(0 8px 10px rgba(50,35,120,0.18))}
+.lmoji{position:absolute;right:12px;top:-44px;width:68px;height:60px;object-fit:contain}
+
+/* Desktop resident pets showcase */
+.pet-zone{position:absolute;right:26px;top:644px;width:260px;height:260px;display:flex;flex-direction:column;align-items:center}
+.pet-float{width:196px;height:200px;object-fit:contain;animation:bob 3.2s ease-in-out infinite;filter:drop-shadow(0 18px 18px rgba(50,35,120,0.22))}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+.pet-tag{font-size:11.5px;font-weight:700;color:#4B3FB8;background:rgba(255,255,255,0.88);padding:4px 12px;border-radius:12px;margin-top:-4px;box-shadow:0 4px 12px rgba(70,50,150,0.12)}
+
+/* Right: Real extracted asset library grid */
+.lib-card{background:#fff;border-radius:20px;border:1px solid #E3DFF8;overflow:hidden;box-shadow:0 12px 28px rgba(70,50,150,0.10);display:flex;flex-direction:column}
+.lib-body{padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px;flex:1;overflow:hidden}
+.sec-t{font-size:12px;font-weight:700;color:#6357B8;padding:2px 2px 0}
+.grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:7px}
+.grid5{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}
+.gcell{background:#F7F5FF;border:1px solid #ECE7FC;border-radius:10px;height:104px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4px 2px}
+.gcell img{max-width:88%;max-height:78px;object-fit:contain}
+.gcell span{font-size:10px;color:#6E6798;margin-top:3px;font-weight:600}
+.gcell.tall{height:128px}
+.gcell.tall img{max-height:102px}
+.lib-foot{margin-top:auto;background:#F4F1FF;border-radius:10px;padding:8px 12px;font-size:11.5px;color:#574E8F;line-height:1.5}
+</style></head><body>
+<div class="top">
+  <img src="pig-sprites/logo_pig1.png">
+  <div><div class="word">PIG</div><div class="sub">Personal Intelligence Grid · 双搭档 IP 视觉设定（原画拆件版）</div></div>
+  <span class="badge">30 个透明底原画素材 · 零手绘几何替代</span>
+</div>
+
+<div class="layout">
+  <div class="desk-card">
+    <div class="card-h"><span>桌面实机效果预览（深靛悬浮窗 + 浅色小通知 + 常驻猪球）</span><span>所有角色均为原画抠图</span></div>
+    <div class="desk">
+      <div class="wm">DESKTOP PREVIEW · 紫蓝柔光 + 细条纹桌面</div>
+
+      <div class="fwin">
+        <div class="peek-boy"><img src="pig-sprites/boy_table.png"></div>
+        <div class="fw-top">
+          <img src="pig-sprites/logo_pig1.png">
+          <div><div class="fw-title">PIG</div><div class="fw-status"><span class="gdot"></span>运行中 · 轻松陪伴</div></div>
+          <div class="fw-btns"><div class="cbtn">−</div><div class="cbtn">×</div></div>
+        </div>
+        <div class="chat-user">今天下午想听一场冷原子的讲座，顺便看看脑子里的题～</div>
+        <div class="chat-ai">
+          找到 <b style="color:#C8B8FF">3 场冷原子讲座</b>啦！周四 16:00 那场和你的笔记主题最接近，我已经按你的日程排好提醒了。局域网的 3 台电脑都在线，要算参数随时说！
+          <div class="mini-chips"><span class="mchip">周四 16:00 · 冷原子</span><span class="mchip green">局域网 3 节点可用</span><span class="mchip">已同步 12 条笔记</span></div>
+        </div>
+        <div class="fw-input"><span>和 PIG 说点什么…</span><div class="send">发送</div></div>
+      </div>
+
+      <div class="lfloat">
+        <img class="lmoji" src="pig-sprites/mochi3.png">
+        <div class="lf-head">● 今日提醒 · 浅色主题浮窗</div>
+        <div class="lf-item"><span class="lf-tag">16:00</span><span>超冷原子量子简并讲座</span><span style="margin-left:auto;color:#7B72D8">投到平板 →</span></div>
+        <div class="lf-item"><span class="lf-tag" style="background:#FCE1F0;color:#C84B88">群摘要</span><span>竞赛群改到周日讨论</span></div>
+      </div>
+
+      <div class="qinput"><span style="color:#7B62E8;font-weight:700">PIG</span><span>快速问一句…</span><b>Alt Space</b></div><img class="qcrown" src="pig-sprites/mochi4.png">
+      <div class="pet-zone">
+        <img class="pet-float" src="pig-sprites/mecha_front.png">
+        <div class="pet-tag">常驻桌面猪球 Pet（原画实体）</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="lib-card">
+    <div class="card-h"><span>已拆好的 30 个高清原画透明素材（节选展示）</span><span>存于 design/assets/pig-sprites/</span></div>
+    <div class="lib-body">
+      <div class="sec-t">少年 · 6 种表情头像（原画抠图）</div>
+      <div class="grid6">
+        <div class="gcell"><img src="pig-sprites/exp1.png"><span>开心</span></div><div class="gcell"><img src="pig-sprites/exp2.png"><span>疑惑</span></div><div class="gcell"><img src="pig-sprites/exp3.png"><span>惊讶</span></div><div class="gcell"><img src="pig-sprites/exp4.png"><span>困倦</span></div><div class="gcell"><img src="pig-sprites/exp5.png"><span>生气</span></div><div class="gcell"><img src="pig-sprites/exp6.png"><span>闪亮</span></div>
+      </div>
+      <div class="sec-t">少年 · 动作立绘与 Logo</div>
+      <div class="grid5">
+        <div class="gcell tall"><img src="pig-sprites/boy_front.png"><span>标准站姿</span></div>
+        <div class="gcell tall"><img src="pig-sprites/boy_hug.png"><span>抱小猪</span></div>
+        <div class="gcell tall"><img src="pig-sprites/boy_cheer.png"><span>开心举手</span></div>
+        <div class="gcell tall"><img src="pig-sprites/boy_run.png"><span>奔跑</span></div>
+        <div class="gcell tall"><img src="pig-sprites/logo_pig1.png" style="max-height:90px"><span>白猪头 Logo</span></div>
+      </div>
+      <div class="sec-t">猪球 · 多姿态原画素材</div>
+      <div class="grid5">
+        <div class="gcell tall"><img src="pig-sprites/mecha_front.png"><span>机甲正视</span></div>
+        <div class="gcell tall"><img src="pig-sprites/mecha_sleep.png"><span>趴睡 Zzz</span></div>
+        <div class="gcell tall"><img src="pig-sprites/mecha_hug.png"><span>抱爱心</span></div>
+        <div class="gcell tall"><img src="pig-sprites/mecha_walk.png"><span>迈步走动</span></div>
+        <div class="gcell tall"><img src="pig-sprites/mecha_side.png"><span>侧面耳麦</span></div>
+      </div>
+      <div class="sec-t">白糯米小团猪 · 4 种软萌形态</div>
+      <div class="grid5" style="grid-template-columns:repeat(4,1fr)">
+        <div class="gcell"><img src="pig-sprites/mochi1.png"><span>团子一</span></div>
+        <div class="gcell"><img src="pig-sprites/mochi2.png"><span>趴趴融化</span></div>
+        <div class="gcell"><img src="pig-sprites/mochi3.png"><span>小爱心</span></div>
+        <div class="gcell"><img src="pig-sprites/mochi4.png"><span>小皇冠</span></div>
+      </div>
+      <div class="lib-foot">技术路线：高清原画 → Python OpenCV 描边漫水 / U2-Net 神经网络双路互备抠图（30 张约 15 秒）→ 透明底 PNG 精灵库 → HTML/原生窗口骨骼位移动画（呼吸、浮动、换表情、趴窗）。</div>
+    </div>
+  </div>
+</div>
+</body></html>

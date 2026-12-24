@@ -1,0 +1,92 @@
+{
+  "checks": [
+    {
+      "name": "平时无审批无菜单 -> 只有小猪",
+      "pass": true,
+      "detail": {
+        "size": [
+          228,
+          292
+        ],
+        "pose": "idle"
+      }
+    },
+    {
+      "name": "审批自动弹出且✓圆按钮存在",
+      "pass": true,
+      "detail": {
+        "attachment": "approval"
+      }
+    },
+    {
+      "name": "点✓批掉后任务真执行成功且审批泡收起",
+      "pass": true,
+      "detail": {
+        "remainingApprovals": 0,
+        "attachment": null,
+        "bubble": [
+          "已办好啦，事情顺利完成！"
+        ]
+      }
+    },
+    {
+      "name": "反馈气泡几秒后自动消失 -> 只剩小猪",
+      "pass": true,
+      "detail": {
+        "size": [
+          228,
+          290
+        ]
+      }
+    },
+    {
+      "name": "回车后输入框立即收起进入思考姿态",
+      "pass": true,
+      "detail": {
+        "pose": "thinking"
+      }
+    },
+    {
+      "name": "回复以气泡框在小猪上方飘出",
+      "pass": true,
+      "detail": {
+        "reply": "（晃着粉嘟嘟的卷尾巴，把带着麦香的热乎小包子塞到你手里）早安呀！今天哪怕走得慢一点也没关系，出门就会碰到软乎乎的风、甜滋滋的小事，所有小期待都会慢慢撞进你怀里的～"
+      }
+    },
+    {
+      "name": "展示一段时间后气泡自动消失回到纯小猪",
+      "pass": true,
+      "detail": {
+        "size": [
+          228,
+          292
+        ]
+      }
+    },
+    {
+      "name": "右键小猪浮现四个任务圆圈",
+      "pass": true,
+      "detail": {}
+    },
+    {
+      "name": "点换肤圆圈立即换肤并收起圆圈",
+      "pass": true,
+      "detail": {
+        "skin": "mochi",
+        "attachment": null
+      }
+    },
+    {
+      "name": "桌面最终回到干净待机小猪",
+      "pass": true,
+      "detail": {
+        "attachment": null,
+        "skin": "mecha",
+        "bubbles": []
+      }
+    }
+  ],
+  "allPass": true,
+  "pid": 12840,
+  "alive": true
+}

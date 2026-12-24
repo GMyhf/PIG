@@ -1,0 +1,46 @@
+{
+  "verifiedAt": "2026-12-24T04:42:15.843Z",
+  "results": {
+    "overviewHasBareOwnedId": false,
+    "overviewHasMutedTechEnum": false,
+    "settingsHasBareOwnedId": false,
+    "settingsPrivacyLabel": "仅限自有设备（本机与已配对信任设备）",
+    "meshSummaryAfterStart": {
+      "total": 3,
+      "online": 3,
+      "offline": 0,
+      "demoActive": true,
+      "lastProbeAt": "2026-12-24T04:41:57.680Z"
+    },
+    "meshNodesInfo": [
+      {
+        "name": "本机主节点",
+        "kind": "local",
+        "status": "online",
+        "latencyMs": 0,
+        "sourceType": "real",
+        "detail": "已注册 19 项能力 · 进程号 22892"
+      },
+      {
+        "name": "SSH · webserver",
+        "kind": "ssh-server",
+        "status": "online",
+        "latencyMs": 1362,
+        "sourceType": "real",
+        "detail": "远端 webserver（4 核 CPU，负载 0.29）· 远端进程号 769856"
+      },
+      {
+        "name": "模拟器节点",
+        "kind": "emulator",
+        "status": "online",
+        "latencyMs": 6,
+        "sourceType": "simulated",
+        "detail": "独立设备进程 10668 · 模拟电量 86%"
+      }
+    ],
+    "meshLinkTestBanner": "链路实测通过（3ms）：本机本地能力调用成功，返回 0 条数据。",
+    "meshDemoStopped": true,
+    "petHistoryCount": 7
+  },
+  "ok": true
+}

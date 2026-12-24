@@ -1,0 +1,25 @@
+export { NodeRuntime } from './node-runtime.js';
+export type { NodeRuntimeOptions } from './node-runtime.js';
+export { CapabilityRegistry, CapabilityGateway } from './capability.js';
+export type { CapabilityRecord, CapabilityListFilter, InvokeOptions, CapabilityGatewayOptions } from './capability.js';
+export { createHttpApiServer, RuntimeHttpServer } from './http-server.js';
+export { startMockOpenAiServer } from './mock-openai.js';
+export type { MockOpenAiOptions, MockOpenAiServerHandle } from './mock-openai.js';
+
+// R1 基础设施模块
+export { LifecycleManager } from './lifecycle.js';
+export type { ServiceModule, ModuleContext } from './lifecycle.js';
+export { SubprocessUnitHost } from './unit-host.js';
+export type { SubprocessUnitHostOptions } from './unit-host.js';
+export { ModelStore } from './model-store.js';
+export { PackageManager } from './package-manager.js';
+export { ConnectivityMonitor, OfflinePreflight } from './offline.js';
+
+// 主代理平台模块
+export { SetupCore } from './setup-core.js';
+export { RemoteCore } from './remote-core.js';
+export { SearchCore } from './search-core.js';
+export { ChatCore } from './chat-core.js';
+export { AnalysisCore } from './analysis-core.js';
+export { PetOrchestrator, CameraManager } from './pet-camera-core.js';
+export * from './scenarios.js';

@@ -1,0 +1,240 @@
+{
+  "generatedAt": "2026-12-23T18:49:00.790Z",
+  "command": "node scripts/benchmark.mjs",
+  "environment": {
+    "nodeVersion": "v24.22.1",
+    "platform": "win32",
+    "osRelease": "10.0.22621",
+    "arch": "x64",
+    "cpuModel": "13th Gen Intel(R) Core(TM) i7-1360P",
+    "cpuLogicalCores": 16,
+    "totalMemoryGB": 15.73
+  },
+  "benchmarks": {
+    "memory": {
+      "status": "ok",
+      "sqliteFile": "memory.db（真实文件 WAL 模式，非 :memory:）",
+      "sqliteFileSizeBytes": 10686464,
+      "embedderMode": "本地确定性 hash-bigram 256 维向量（非神经语义模型，用于启用 BM25+向量双通道 RRF）",
+      "insertedCount": 2000,
+      "proposeStatusCounts": {
+        "committed": 2000
+      },
+      "write": {
+        "totalMs": 3789.7,
+        "throughputPerSec": 527.75,
+        "perItemLatencyMs": {
+          "count": 2000,
+          "minMs": 1.032,
+          "meanMs": 1.89,
+          "p50Ms": 1.494,
+          "p95Ms": 3.261,
+          "p99Ms": 7.299,
+          "maxMs": 27.291
+        }
+      },
+      "query": {
+        "text": "冷原子物理",
+        "limit": 10,
+        "latencyMs": {
+          "count": 200,
+          "minMs": 24.255,
+          "meanMs": 32.31,
+          "p50Ms": 29.478,
+          "p95Ms": 46.725,
+          "p99Ms": 58.223,
+          "maxMs": 58.665
+        },
+        "throughputQueriesPerSec": 30.95,
+        "top1ExpectedTopicHitRate": 1,
+        "runsWithExpectedTopicInTop10Rate": 1,
+        "meanExpectedTopicItemsInTop10": 10,
+        "firstQueryTop3Sample": [
+          {
+            "memoryId": "mem_bench_6",
+            "body": "冷原子物理 与激光冷却专题 6：冷原子干涉仪测量重力加速度，Ramsey 脉冲序列相位噪声与真空度优化。 [条目编号 6]",
+            "score": 0.031754032258064516
+          },
+          {
+            "memoryId": "mem_bench_2",
+            "body": "冷原子物理 与激光冷却专题 2：冷原子干涉仪测量重力加速度，Ramsey 脉冲序列相位噪声与真空度优化。 [条目编号 2]",
+            "score": 0.030886196246139225
+          },
+          {
+            "memoryId": "mem_bench_22",
+            "body": "冷原子物理 与激光冷却专题 22：冷原子干涉仪测量重力加速度，Ramsey 脉冲序列相位噪声与真空度优化。 [条目编号 22]",
+            "score": 0.029437229437229435
+          }
+        ]
+      }
+    },
+    "policy": {
+      "status": "ok",
+      "sqliteFile": "policy.db（真实文件 WAL 模式）",
+      "cedar": {
+        "sampleCount": 200,
+        "policyCount": 2,
+        "sanityCheck": {
+          "forbidBranchDenied": true,
+          "permitBranchAllowed": true
+        },
+        "allowCount": 180,
+        "denyCount": 20,
+        "latencyMs": {
+          "count": 200,
+          "minMs": 0.25,
+          "meanMs": 0.459,
+          "p50Ms": 0.389,
+          "p95Ms": 0.835,
+          "p99Ms": 1.043,
+          "maxMs": 1.119
+        }
+      },
+      "oncePermit": {
+        "issuedAndConsumedPairs": 500,
+        "consumeSuccessCount": 500,
+        "totalMs": 1634.38,
+        "pairsPerSec": 305.93,
+        "cycleLatencyMs": {
+          "count": 500,
+          "minMs": 1.53,
+          "meanMs": 3.267,
+          "p50Ms": 2.511,
+          "p95Ms": 12.035,
+          "p99Ms": 14.975,
+          "maxMs": 21.574
+        },
+        "p95CycleMs": 12.035
+      },
+      "auditChain": {
+        "recordCount": 1500,
+        "ok": true,
+        "verifySampleCount": 10,
+        "verifyLatencyMs": {
+          "count": 10,
+          "minMs": 12.261,
+          "meanMs": 14.331,
+          "p50Ms": 13.17,
+          "p95Ms": 20.258,
+          "p99Ms": 20.258,
+          "maxMs": 20.258
+        }
+      }
+    },
+    "subprocessUnitHost": {
+      "status": "ok",
+      "modulePath": "packages/runtime/dist/unit-host.js（编译 dist）",
+      "coldStartMs": 112.2,
+      "ipc": {
+        "sampleCount": 200,
+        "verifiedEchoCount": 200,
+        "latencyMs": {
+          "count": 200,
+          "minMs": 0.104,
+          "meanMs": 0.207,
+          "p50Ms": 0.185,
+          "p95Ms": 0.302,
+          "p99Ms": 0.355,
+          "maxMs": 0.987
+        }
+      },
+      "crashRecovery": {
+        "signal": "SIGKILL",
+        "trials": 5,
+        "successCount": 5,
+        "restartCountObserved": 5,
+        "recoveryMsSamples": [
+          136.72,
+          157.94,
+          128.02,
+          136.91,
+          115.67
+        ],
+        "recoveryMs": {
+          "count": 5,
+          "minMs": 115.669,
+          "meanMs": 135.052,
+          "p50Ms": 136.716,
+          "p95Ms": 157.942,
+          "p99Ms": 157.942,
+          "maxMs": 157.942
+        }
+      }
+    },
+    "nodeRuntime": {
+      "status": "ok",
+      "modulePath": "packages/runtime/dist/node-runtime.js",
+      "tscNote": null,
+      "httpBaseUrlNote": "startHttpServer(0) 随机本地回环端口",
+      "gatewayMemoryQuery": {
+        "sampleCount": 200,
+        "nonEmptyResultCount": 200,
+        "latencyMs": {
+          "count": 200,
+          "minMs": 1.908,
+          "meanMs": 3.07,
+          "p50Ms": 2.966,
+          "p95Ms": 3.935,
+          "p99Ms": 6.713,
+          "maxMs": 12.966
+        }
+      },
+      "httpHealthSequential": {
+        "sampleCount": 100,
+        "totalMs": 71.94,
+        "throughputReqPerSec": 1390.01,
+        "latencyMs": {
+          "count": 100,
+          "minMs": 0.444,
+          "meanMs": 0.716,
+          "p50Ms": 0.582,
+          "p95Ms": 1.164,
+          "p99Ms": 1.662,
+          "maxMs": 3.527
+        }
+      },
+      "httpHealthConcurrent50": {
+        "totalRequests": 1000,
+        "concurrency": 50,
+        "totalMs": 418.34,
+        "throughputReqPerSec": 2390.39,
+        "latencyMs": {
+          "count": 1000,
+          "minMs": 7.18,
+          "meanMs": 20.712,
+          "p50Ms": 14.456,
+          "p95Ms": 81.64,
+          "p99Ms": 125.288,
+          "maxMs": 137.927
+        }
+      },
+      "healthDuringChildCrash": {
+        "status": "ok",
+        "unitHostDiscoveryPath": "capabilities.resolve('compute.code.exec').unitHost",
+        "rounds": 4,
+        "concurrentPerRound": 50,
+        "crashesTriggered": 4,
+        "unitHostRestartCountDelta": 4,
+        "sampleCount": 200,
+        "latencyMs": {
+          "count": 200,
+          "minMs": 5.325,
+          "meanMs": 11.397,
+          "p50Ms": 10.657,
+          "p95Ms": 18.782,
+          "p99Ms": 19.877,
+          "maxMs": 20.153
+        },
+        "perRoundMaxMs": [
+          20.153,
+          7.049,
+          15.847,
+          10.657
+        ],
+        "runtimeAliveAfterKills": true,
+        "mainHeartbeatTargetLt50msMaxPassed": true
+      }
+    }
+  },
+  "totalDurationSec": 23.05
+}

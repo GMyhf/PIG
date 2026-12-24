@@ -1,0 +1,58 @@
+{
+  "testedAt": "2026-12-23T19:18:58.931Z",
+  "modelKey": "embedding-bge-m3-q8",
+  "sha256IntegrityVerified": true,
+  "subprocessPid": 28900,
+  "mainProcessPid": 18280,
+  "firstInferenceIncludingModelLoadMs": 3076,
+  "embeddingDim": 1024,
+  "bgeModelId": "Xenova/bge-m3",
+  "bgeBackend": "transformers",
+  "query": "怎样让电池用得更久",
+  "semanticTargetDocId": "d_semantic",
+  "realBgeRanking": [
+    {
+      "id": "d_semantic",
+      "sim": 0.707
+    },
+    {
+      "id": "d_lexical_trap",
+      "sim": 0.6731
+    },
+    {
+      "id": "d_apple",
+      "sim": 0.3839
+    },
+    {
+      "id": "d_weather",
+      "sim": 0.3739
+    },
+    {
+      "id": "d_bose",
+      "sim": 0.285
+    }
+  ],
+  "hashFallbackRanking": [
+    {
+      "id": "d_lexical_trap",
+      "sim": 0.1847
+    },
+    {
+      "id": "d_semantic",
+      "sim": 0.0857
+    },
+    {
+      "id": "d_bose",
+      "sim": 0.0567
+    },
+    {
+      "id": "d_weather",
+      "sim": 0.0435
+    },
+    {
+      "id": "d_apple",
+      "sim": 0.0295
+    }
+  ],
+  "realBgeTop1IsSemanticTarget": true
+}

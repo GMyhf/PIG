@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="auto" data-font="md">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#7c5cff" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/ui/assets/pwa-icon-192.png" />
+  <title>PIG · 总控制台</title>
+  <link rel="icon" type="image/png" href="/ui/assets/mecha_front.png" />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+<!-- Connect 接入动画开屏 -->
+<div id="connect-splash">
+  <div class="splash-box">
+    <button class="btn sm ghost splash-skip" id="splash-skip">跳过</button>
+    <div id="splash-wordmark"></div>
+    <canvas id="splash-canvas" width="320" height="140"></canvas>
+    <div class="splash-text" id="splash-text">正在接入个人智能网格…</div>
+    <div class="splash-sub" id="splash-sub">连接本机、远端服务器与设备节点</div>
+  </div>
+</div>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand-row">
+      <img src="/ui/assets/mecha_front.png" alt="PIG 猪伙伴" />
+      <div>
+        <div class="brand-title" id="brand-wordmark"></div>
+        <div class="brand-sub">个人智能网格</div>
+      </div>
+    </div>
+    <div class="nav-item active" data-tab="overview"><div class="nav-left">总览总控</div></div>
+    <div class="nav-item" data-tab="mesh"><div class="nav-left">组网拓扑</div></div>
+    <div class="nav-item" data-tab="chat"><div class="nav-left">对话与任务</div></div>
+    <div class="nav-item" data-tab="approvals"><div class="nav-left">审批中心</div><span id="nav-approval-badge" class="badge hidden">0</span></div>
+    <div class="nav-item" data-tab="memory"><div class="nav-left">记忆库</div></div>
+    <div class="nav-item" data-tab="routine"><div class="nav-left">自动化日程</div></div>
+    <div class="nav-item" data-tab="settings"><div class="nav-left">系统设置</div></div>
+    <div class="sidebar-foot">
+      <img src="/ui/assets/boy_front.png" alt="少年向导" />
+      <div>
+        <div class="sf-name">少年向导 · 猪球</div>
+        <div class="sf-sub" id="sb-node-status">正在连接节点…</div>
+        <a href="/pet" target="_blank" style="font-size:12px;font-weight:600">打开猪球浮窗 ↗</a>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div id="panic-banner" class="banner err"><span>系统处于急停保护中：外部写入与高耗操作已暂停。</span><button class="btn sm danger" id="btn-panic-off-top">解除急停</button></div>
+    <div id="offline-banner" class="banner warn"><span>尚未连接外部大模型：本地记忆、计算、组网与审批照常可用；需要大模型时会先挂起等待，绝不编造回答。</span><button class="btn sm" data-goto="settings">配置模型</button></div>
+
+    <!-- 1. Overview -->
+    <section id="page-overview" class="page active">
+      <div class="topbar">
+        <div><h1>总控制台</h1><p class="sub-plain">网格运行总览、能源与本地能力状态</p></div>
+        <div class="topbar-actions">
+          <button class="btn" id="btn-replay-connect">重播接入动画</button>
+          <button class="btn" id="btn-refresh-overview">刷新</button>
+          <a class="btn primary" href="/pet" target="_blank">打开猪球浮窗</a>
+        </div>
+      </div>
+      <div class="guide-card" style="position:relative">
+        <img src="/ui/assets/mecha_peek.png" alt="猪球探头" style="width:120px;height:76px;object-fit:contain" />
+        <div>
+          <strong>猪球和少年向导都在岗，随时听候安排。</strong>
+          <div class="muted" id="guide-desc" style="margin-top:5px">日常对话、消息与审批建议直接在猪球浮窗里处理；这里查看组网拓扑和深度配置。</div>
+        </div>
+      </div>
+      <div class="grid grid-4" id="stat-cards" style="margin-bottom:18px"></div>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3>电源与离线预检 <span id="energy-pill" class="pill">—</span></h3>
+          <div id="energy-detail" class="kv-text">读取中…</div>
+          <div class="space-between" style="margin-top:14px">
+            <button class="btn sm" id="btn-run-preflight">运行离线 9 项预检</button>
+            <span class="kv-text" id="preflight-summary"></span>
+          </div>
+          <div id="preflight-result" style="margin-top:10px"></div>
+        </div>
+        <div class="card">
+          <h3>权限审计完整性 <span id="audit-chain-pill" class="pill">—</span></h3>
+          <div id="audit-recent" style="max-height:250px;overflow:auto"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Mesh Topology -->
+    <section id="page-mesh" class="page">
+      <div class="topbar">
+        <div><h1>组网拓扑</h1><p class="sub-plain">实时查看本机、SSH 远端服务器与设备/模拟器节点的连接状态与通信延迟</p></div>
+        <div class="topbar-actions">
+          <button class="btn primary" id="btn-mesh-start-demo">启动三方模拟网格</button>
+          <button class="btn" id="btn-mesh-stop-demo">停止模拟网格</button>
+          <button class="btn" id="btn-mesh-probe">立即探测</button>
+        </div>
+      </div>
+      <div class="mesh-canvas-wrap">
+        <canvas id="mesh-canvas"></canvas>
+        <div class="mesh-legend">
+          <span><i class="mesh-dot" style="background:#7c5cff"></i>本机主节点</span>
+          <span><i class="mesh-dot" style="background:#0d9488"></i>SSH 服务器（真实远端）</span>
+          <span><i class="mesh-dot" style="background:#db2777"></i>模拟器 / 设备节点</span>
+          <span><i class="mesh-dot" style="background:#16a374"></i>在线链路</span>
+          <span><i class="mesh-dot" style="background:#e11d48"></i>离线链路</span>
+        </div>
+      </div>
+      <div id="mesh-status-banner" class="kv-text" style="margin-bottom:12px"></div>
+      <div class="grid grid-2" style="margin-bottom:16px">
+        <div class="card">
+          <h3>手动添加节点</h3>
+          <div class="form-row">
+            <div class="field"><label>节点名称</label><input id="mn-name" placeholder="例如：实验室 PC 或手机节点" /></div>
+            <div class="field"><label>节点类型</label><select id="mn-kind"><option value="peer">普通网格节点</option><option value="emulator">模拟器节点</option><option value="server">服务器节点</option></select></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label>连接方式</label><select id="mn-transport"><option value="http">HTTP 网络地址</option><option value="ssh">SSH 别名（config 免密）</option></select></div>
+            <div class="field" id="mn-host-field"><label>IP 地址</label><input id="mn-host" placeholder="192.168.1.50" /></div>
+            <div class="field" id="mn-port-field"><label>端口</label><input id="mn-port" placeholder="17890" /></div>
+            <div class="field" id="mn-alias-field" style="display:none"><label>SSH 别名（读取自 config）</label><input id="mn-alias" list="ssh-alias-list" placeholder="webserver" /><datalist id="ssh-alias-list"></datalist></div>
+          </div>
+          <label class="row kv-text" style="margin-bottom:12px;gap:6px"><input type="checkbox" id="mn-owned" checked style="width:auto" />这是我自己的设备（可处理私有数据）</label>
+          <div class="row">
+            <button class="btn primary" id="btn-mesh-add">添加节点</button>
+            <span class="kv-text" id="mn-msg"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h3>壁纸接入 Connect 动画</h3>
+          <div class="kv-text" style="margin-bottom:10px">开启后会在桌面右下角出现半透明「接入网格」面板（保留原壁纸画面）。关闭程序或意外退出时都会<strong>自动恢复原桌面壁纸</strong>。</div>
+          <div class="row">
+            <button class="btn primary" id="btn-wallpaper-toggle">开启壁纸接入动画</button>
+            <button class="btn" id="btn-wallpaper-preview">预览壁纸叠加效果</button>
+          </div>
+          <div id="wallpaper-preview-wrap" style="margin-top:10px"></div>
+        </div>
+      </div>
+      <div id="mesh-link-result" style="margin-bottom:12px"></div>
+      <div class="card">
+        <h3>节点列表与链路测试</h3>
+        <div id="mesh-nodes-list"></div>
+      </div>
+    </section>
+
+    <!-- 3. Chat & Tasks -->
+    <section id="page-chat" class="page">
+      <div class="topbar">
+        <div><h1>对话与任务</h1><p class="sub-plain">日常输入输出与消息审批建议在猪球浮窗里完成；这里用于调试与下发流程任务</p></div>
+        <div class="topbar-actions">
+          <a class="btn primary" href="/pet" target="_blank">去浮窗对话</a>
+          <select id="chat-mode" style="width:auto"><option value="chat">猪伙伴快聊</option><option value="agent">智能工具模式</option></select>
+        </div>
+      </div>
+      <div class="grid" style="grid-template-columns: 1.25fr 1fr" id="chat-grid-wrap">
+        <div class="chat-box" style="position:relative">
+          <div class="guide-peek-slot"><img src="/ui/assets/boy_front.png" alt="少年向导侧探头" /></div>
+          <div class="chat-msgs" id="chat-msgs"></div>
+          <div class="chat-input">
+            <input id="chat-input" placeholder="输入问题，回车发送…" />
+            <button class="btn primary" id="btn-send-chat">发送</button>
+          </div>
+        </div>
+        <div class="card" style="display:flex;flex-direction:column">
+          <h3>流程任务调试</h3>
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn sm" data-demo-dag="code">本地计算演示</button>
+            <button class="btn sm" data-demo-dag="memory">记忆检索演示</button>
+            <button class="btn sm" data-demo-dag="approval">权限审批演示</button>
+          </div>
+          <textarea id="dag-json" rows="7" class="mono"></textarea>
+          <div class="row" style="margin-top:10px">
+            <button class="btn primary" id="btn-run-dag">执行流程任务</button>
+          </div>
+          <h3 style="margin-top:16px">执行事件</h3>
+          <pre id="stream-log" class="mono" style="background:var(--bg-soft);padding:12px;border-radius:10px;flex:1;overflow:auto;min-height:150px;margin:0"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Approvals -->
+    <section id="page-approvals" class="page">
+      <div class="topbar">
+        <div><h1>审批中心</h1><p class="sub-plain">批准一次仅授权执行这一次，执行后授权票立即作废不能复用</p></div>
+        <div class="topbar-actions"><button class="btn" id="btn-refresh-approvals">刷新列表</button></div>
+      </div>
+      <div id="approvals-list"></div>
+    </section>
+
+    <!-- 5. Memory -->
+    <section id="page-memory" class="page">
+      <div class="topbar">
+        <div><h1>记忆库</h1><p class="sub-plain">你说过的内容直接记住；系统推测的内容会明确标为“待确认假设”，由你决定是否转正</p></div>
+      </div>
+      <div class="grid grid-3" style="margin-bottom:16px">
+        <div class="card">
+          <h3>写入记忆</h3>
+          <div class="field"><label>内容</label><textarea id="mem-new-body" placeholder="例如：我喜欢的研究方向是量子光学"></textarea></div>
+          <div class="field"><label>类型</label><select id="mem-new-kind"><option value="fact">事实</option><option value="preference">偏好</option><option value="profile">个人资料</option></select></div>
+          <div class="field"><label>来源</label><select id="mem-new-source"><option value="user_stated">我亲口说的</option><option value="inferred">推测得出（待确认）</option><option value="tool_derived">工具整理</option></select></div>
+          <button class="btn primary" id="btn-add-memory">保存记忆</button>
+          <div class="kv-text" id="mem-add-result" style="margin-top:10px"></div>
+        </div>
+        <div class="card" style="grid-column: span 2">
+          <h3>检索记忆</h3>
+          <div class="form-row">
+            <input id="mem-q" placeholder="输入关键词检索记忆，回车搜索…" />
+            <select id="mem-channels" style="max-width:150px"><option value="hybrid">智能混合</option><option value="vector">语义相近</option><option value="bm25">精确关键词</option></select>
+            <select id="mem-slot" style="max-width:170px"><option value="">全部记忆</option><option value="memory_core">仅核心已确认记忆</option></select>
+            <button class="btn primary" id="btn-search-memory">搜索</button>
+          </div>
+          <div id="memory-results" style="margin-top:12px"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Routine -->
+    <section id="page-routine" class="page">
+      <div class="topbar">
+        <div><h1>自动化日程</h1><p class="sub-plain">夜间休息时间非紧急提醒只静默记录，不弹窗打扰</p></div>
+      </div>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3>新建提醒规则</h3>
+          <div class="field"><label>规则名称</label><input id="rt-goal" placeholder="例如：起身喝水" /></div>
+          <div class="form-row">
+            <div class="field"><label>触发方式</label><select id="rt-kind"><option value="interval">每隔一段时间</option><option value="daily">每天固定时间</option><option value="once">只提醒一次</option></select></div>
+            <div class="field"><label>间隔分钟 / 时间</label><input id="rt-val" value="60" /></div>
+          </div>
+          <div class="field"><label>提醒内容</label><input id="rt-notify" placeholder="提醒时要告诉我的内容" /></div>
+          <button class="btn primary" id="btn-add-routine">添加规则</button>
+          <div class="kv-text" id="rt-add-msg" style="margin-top:8px"></div>
+        </div>
+        <div class="card">
+          <h3 class="space-between">已注册规则 <button class="btn sm" id="btn-refresh-routines">刷新</button></h3>
+          <div id="routine-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. Settings -->
+    <section id="page-settings" class="page">
+      <div class="topbar">
+        <div><h1>系统设置</h1><p class="sub-plain">外部模型与密钥保管、垂类模型、隐私与急停、主题外观</p></div>
+      </div>
+      <div class="grid grid-2" style="margin-bottom:16px">
+        <div class="card">
+          <h3>添加外部模型服务</h3>
+          <div class="form-row">
+            <div class="field"><label>接口协议</label><select id="pv-type"><option value="openai-compatible">通用 OpenAI 格式</option><option value="anthropic">Claude 接口格式</option></select></div>
+            <div class="field"><label>服务位置</label><select id="pv-deployment"><option value="cloud">外部云端</option><option value="local">这台电脑</option><option value="lan">局域网自有设备</option></select></div>
+          </div>
+          <div class="field"><label>接口地址</label><input id="pv-baseurl" placeholder="https://api.example.com/v1" /></div>
+          <div class="form-row">
+            <div class="field"><label>模型名称</label><input id="pv-model" placeholder="模型 ID，例如 gpt-4o-mini" /></div>
+            <div class="field"><label>密钥（加密保管）</label><input id="pv-key" type="password" placeholder="不会写进配置文件" autocomplete="off" /></div>
+          </div>
+          <div class="row">
+            <button class="btn primary" id="btn-add-provider">保存并启用</button>
+            <span class="kv-text" id="pv-msg"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h3 class="space-between">已接入的模型服务 <button class="btn sm" id="btn-refresh-providers">刷新</button></h3>
+          <div id="provider-list"></div>
+        </div>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <h3 class="space-between">本地垂类小模型（语音转写与语义向量，手动触发才下载） <button class="btn sm" id="btn-refresh-models">刷新</button></h3>
+        <div id="models-list"></div>
+      </div>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3>隐私与急停保护</h3>
+          <div class="row" style="margin-bottom:14px">
+            <button class="btn danger" id="btn-toggle-panic">触发急停保护</button>
+            <span class="pill" id="settings-panic-pill">读取中</span>
+          </div>
+          <div class="field"><label>敏感数据允许发送到哪里</label>
+            <select id="set-dataflow">
+              <option value="owned_nodes_only">仅限自有设备（本机与已配对信任设备）</option>
+              <option value="trusted_grid">受信网格内节点</option>
+              <option value="public_allowed">允许发送至外部云端</option>
+            </select>
+          </div>
+          <button class="btn" id="btn-save-privacy">保存隐私设置</button>
+        </div>
+        <div class="card">
+          <h3>主题、字号与猪球皮肤</h3>
+          <div class="form-row">
+            <div class="field"><label>主题</label><select id="ui-theme"><option value="auto">跟随系统</option><option value="light">浅色柔紫</option><option value="dark">深色靛蓝</option></select></div>
+            <div class="field"><label>字号</label><select id="ui-font"><option value="xs">特小</option><option value="sm">偏小</option><option value="md">标准</option><option value="lg">偏大</option><option value="xl">特大</option></select></div>
+            <div class="field"><label>猪球皮肤</label><select id="ui-skin"><option value="mecha">机械猪球（耳麦面罩）</option><option value="mochi">白团子小猪</option></select></div>
+          </div>
+          <div class="row" style="align-items:center;margin-top:8px">
+            <img id="settings-skin-preview" src="/ui/assets/mecha_front.png" style="width:70px;height:76px;object-fit:contain" alt="皮肤预览" />
+            <span class="kv-text">猪球常驻桌面陪伴，少年担任向导。</span>
+          </div>
+          <button class="btn primary" style="margin-top:12px" id="btn-save-appearance">保存外观设置</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast-wrap"></div>
+<div class="modal-mask" id="approval-modal"><div class="modal" id="approval-modal-body"></div></div>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>
