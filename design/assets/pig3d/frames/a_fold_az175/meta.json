@@ -1,0 +1,11 @@
+{
+ "anims": {
+  "run": {
+   "frames": 16,
+   "fps": 24
+  }
+ },
+ "res": 512,
+ "skin": "a",
+ "ear": "fold"
+}

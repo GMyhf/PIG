@@ -43,6 +43,48 @@ export interface InvokeOptions {
   [key: string]: unknown;
 }
 
+export type DeliveryClass = 'official_core' | 'official_plugin' | 'unit' | 'test_fixture' | 'mock_adapter';
+
+export const GATEWAY_DELIVERY_CLASS = 'official_core' as const;
+
+/** 仅用于测试/演示或本地回放桩的能力 ID（不作为正式产品能力冒充交付）。 */
+const TEST_FIXTURE_CAP_IDS = new Set([
+  'unit.echo',
+  'ai.pig.asr.transcribe.local-mock',
+  'model.complete.mock',
+]);
+
+export function defaultDeliveryClass(capabilityId: string, rec?: Record<string, any>): DeliveryClass {
+  if (rec?.deliveryClass) return rec.deliveryClass as DeliveryClass;
+  if (TEST_FIXTURE_CAP_IDS.has(capabilityId) || capabilityId.startsWith('test.') || capabilityId.startsWith('demo.mock')) return 'test_fixture';
+  if (capabilityId.startsWith('connector.')) return 'official_plugin';
+  if (rec?.unitHost) return 'unit';
+  if (capabilityId.startsWith('compute.') || capabilityId.startsWith('ai.pig.')) return 'unit';
+  return 'official_core';
+}
+
+/** 把能力名归类到所属 Core，供 Pet 动作映射与运行态展示使用。 */
+export function classifyCoreForCapability(capabilityId: string): string {
+  const c = capabilityId.toLowerCase();
+  if (c.startsWith('memory.') || c.includes('embedding') || c.includes('memory_core')) return 'memory';
+  if (c.includes('search') || c.startsWith('data.search') || c.includes('lookup')) return 'search';
+  if (c.startsWith('policy') || c.includes('approv') || c.includes('permit')) return 'policy';
+  if (c.startsWith('energy') || c.includes('power') || c.includes('charge') || c.includes('battery')) return 'energy';
+  if (c.startsWith('compute.') || c.includes('code.exec') || c.includes('workflow')) return 'compute';
+  if (c.startsWith('connector.')) return 'connector';
+  if (c.startsWith('ai.pig.llm') || c.startsWith('model.')) return 'llm';
+  return 'other';
+}
+
+function normalizeRiskClass(rc: unknown): string {
+  const v = String(rc ?? '').toLowerCase();
+  if (v === 'readonly' || v === 'read_only' || v === 'pure_local') return 'read_only';
+  if (v === 'side_effect' || v === 'local_write') return 'local_write';
+  if (v === 'external_side_effect' || v === 'external') return 'external_side_effect';
+  if (v === 'irreversible') return 'irreversible';
+  return 'read_only';
+}
+
 export class CapabilityRegistry {
   readonly localNodeId: string;
   private readonly records = new Map<string, Map<string, CapabilityRecord>>();
@@ -86,8 +128,13 @@ export class CapabilityRegistry {
       for (const [nodeId, rec] of byNode) {
         if (filter?.nodeId && filter.nodeId !== nodeId) continue;
         if (filter?.tag && !((rec.tags as unknown[]) ?? []).includes(filter.tag)) continue;
-        const { handler: _handler, unitHost: _unitHost, ...serializable } = rec;
-        out.push(serializable as Record<string, any>);
+        const { handler: _handler, unitHost: _unitHost, ...rest } = rec;
+        const serializable: Record<string, any> = {
+          ...rest,
+          deliveryClass: defaultDeliveryClass(capId, rec),
+          coreTag: classifyCoreForCapability(capId),
+        };
+        out.push(serializable);
       }
     }
     out.sort((a, b) => a.capabilityId.localeCompare(b.capabilityId) || a.nodeId.localeCompare(b.nodeId));
@@ -116,6 +163,9 @@ export interface CapabilityGatewayOptions {
   events?: any;
   strictMode?: boolean;
   fetchFn?: typeof fetch;
+  energy?: any;
+  /** 远端请求签名钩子（由 NodeRuntime 注入 RemoteCore 签名器）：返回附加到 HTTP 请求的 header 字典。 */
+  signRemoteRequest?: (method: string, url: string, bodyObj: unknown) => Record<string, string>;
 }
 
 export class CapabilityGateway {
@@ -126,6 +176,11 @@ export class CapabilityGateway {
   readonly events?: any;
   readonly strictMode: boolean;
   private readonly fetchFn: typeof fetch;
+  energy?: any;
+  signRemoteRequest?: (method: string, url: string, bodyObj: unknown) => Record<string, string>;
+  private readonly activeMap = new Map<string, { capabilityId: string; coreTag: string; startedAt: number; count: number; targetNodeId?: string }>();
+  private lastActivityFinishedAt = 0;
+  private lastActivityCore: string | null = null;
 
   constructor(opts: CapabilityGatewayOptions) {
     if (!opts?.registry) throw new PigException('PIG_INVALID_ARGUMENT', 'CapabilityGateway requires registry');
@@ -136,6 +191,34 @@ export class CapabilityGateway {
     this.events = opts.events;
     this.strictMode = Boolean(opts.strictMode);
     this.fetchFn = opts.fetchFn ?? globalThis.fetch.bind(globalThis);
+    this.energy = opts.energy;
+    this.signRemoteRequest = opts.signRemoteRequest;
+  }
+
+  /** 当前正在执行的能力及所属 Core（桌面 Pet 据此播放对应 Core 专属动作）。 */
+  getActivity(): { busy: boolean; active: Array<{ capabilityId: string; coreTag: string; startedAt: number; elapsedMs: number; targetNodeId?: string }>; recentCore: string | null } {
+    const now = Date.now();
+    const active = [...this.activeMap.values()].map((a) => ({
+      capabilityId: a.capabilityId, coreTag: a.coreTag, startedAt: a.startedAt, elapsedMs: now - a.startedAt, targetNodeId: a.targetNodeId,
+    }));
+    return { busy: active.length > 0, active, recentCore: active[0]?.coreTag ?? this.lastActivityCore };
+  }
+
+  private activityEnter(capabilityId: string, targetNodeId?: string): void {
+    const prev = this.activeMap.get(capabilityId);
+    if (prev) prev.count += 1;
+    else this.activeMap.set(capabilityId, { capabilityId, coreTag: classifyCoreForCapability(capabilityId), startedAt: Date.now(), count: 1, targetNodeId });
+  }
+
+  private activityLeave(capabilityId: string): void {
+    const cur = this.activeMap.get(capabilityId);
+    if (!cur) return;
+    cur.count -= 1;
+    if (cur.count <= 0) {
+      this.activeMap.delete(capabilityId);
+      this.lastActivityFinishedAt = Date.now();
+      this.lastActivityCore = cur.coreTag;
+    }
   }
 
   private shouldEvaluatePolicy(descriptor: CapabilityRecord, opts: InvokeOptions): boolean {
@@ -144,6 +227,7 @@ export class CapabilityGateway {
     if (Array.isArray(descriptor.requiredPermissions) && descriptor.requiredPermissions.length > 0) return true;
     const rc = descriptor.riskClass;
     if (rc && rc !== 'read_only') return true;
+    if (opts.riskClass !== undefined && normalizeRiskClass(opts.riskClass) !== 'read_only') return true;
     return false;
   }
 
@@ -162,7 +246,7 @@ export class CapabilityGateway {
       action: descriptor.capabilityId,
       resource: descriptor.resourceRef || descriptor.capabilityId,
       params: input,
-      riskClass: descriptor.riskClass || 'read_only',
+      riskClass: descriptor.riskClass ? normalizeRiskClass(descriptor.riskClass) : normalizeRiskClass(opts.riskClass),
       context: { ...(descriptor.cedarContext ?? {}) },
     };
     if (opts.permitTicket !== undefined && opts.permitTicket !== null) {
@@ -253,8 +337,30 @@ export class CapabilityGateway {
 
     if (record && (isRemoteTarget || (!this.hasLocalExecutor(record) && record.endpointUrl))) {
       if (record.endpointUrl) {
-        return this.invokeRemote(record.endpointUrl, capabilityId, input, opts);
+        this.activityEnter(capabilityId, opts.targetNodeId);
+        try {
+          return await this.invokeRemote(record.endpointUrl, capabilityId, input, opts);
+        } finally {
+          this.activityLeave(capabilityId);
+        }
       }
+    }
+
+    // 显式请求 Grid 调度（opts.preferRemote / input.preferRemote）：让 Calc 在参与调度的节点里选址
+    if (this.hasLocalExecutor(record || ({} as any)) && (opts.preferRemote || (input as any)?.preferRemote) && this.calc?.scorePlacement) {
+      try {
+        const placement = await this.calc.scorePlacement({ capabilityId, ...(input as any) });
+        const cands: any[] = Array.isArray(placement?.candidates) ? placement.candidates : [];
+        for (const cand of cands) {
+          const nid = cand?.nodeId ?? cand?.node?.nodeId;
+          const url = cand?.endpointUrl ?? cand?.httpUrl ?? (nid ? this.registry.resolveExact(capabilityId, nid)?.endpointUrl : undefined);
+          if (url && nid && nid !== this.localNodeId) {
+            this.activityEnter(capabilityId, nid);
+            try { return await this.invokeRemote(url, capabilityId, input, { ...opts, targetNodeId: nid }); }
+            finally { this.activityLeave(capabilityId); }
+          }
+        }
+      } catch { /* Calc 无可用远端候选时回落本机执行 */ }
     }
 
     if (!record || !this.hasLocalExecutor(record)) {
@@ -291,7 +397,24 @@ export class CapabilityGateway {
     // Local execution path: policy & permit gate (uniform regardless of handler vs unitHost).
     await this.enforcePolicy(record, input, opts);
 
+    // 子进程 Unit / 显式声明需要能源检查的能力执行前查询 Energy 硬约束（不通过抛 PIG_ENERGY_CONSTRAINT，由 Workflow 接住转 paused_checkpoint）
+    if (this.energy && (record.unitHost || (record as any).checkEnergy === true) && opts.skipEnergyCheck !== true) {
+      if (typeof this.energy.assertEnergyAllowed === 'function') {
+        await this.energy.assertEnergyAllowed({
+          energyWh: (input as any)?.energyWhEstimate ?? (input as any)?.energyWh,
+          computeClass: (input as any)?.computeClass,
+          durationS: (input as any)?.durationS,
+        });
+      } else if (typeof this.energy.getEnergyConstraint === 'function' && ((input as any)?.energyWhEstimate || (input as any)?.energyWh)) {
+        const ec = await this.energy.getEnergyConstraint({ energyWh: (input as any)?.energyWhEstimate ?? (input as any)?.energyWh });
+        if (ec && ec.allowed === false) {
+          throw new PigException('PIG_ENERGY_CONSTRAINT', '当前能源状态不允许执行该计算任务', { details: ec as any });
+        }
+      }
+    }
+
     const startedAt = Date.now();
+    this.activityEnter(capabilityId, opts.targetNodeId);
     try {
       const out = await this.executeLocal(record, input, opts);
       if (record.outputSchema && typeof record.outputSchema.safeParse === 'function') {
@@ -309,6 +432,8 @@ export class CapabilityGateway {
     } catch (err) {
       this.emitInvoked(record, startedAt, false, toPigException(err).code, opts);
       throw err;
+    } finally {
+      this.activityLeave(capabilityId);
     }
   }
 
@@ -457,17 +582,19 @@ export class CapabilityGateway {
     const onAbort = (): void => controller.abort();
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const res = await this.fetchFn(`${base}/v1/capabilities/invoke`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
+      const bodyObj = {
           capabilityId,
           input,
           targetNodeId: opts.targetNodeId,
           caller: opts.caller,
           permitTicket: opts.permitTicket,
           timeoutMs,
-        }),
+        };
+        const extraHeaders = this.signRemoteRequest ? this.signRemoteRequest('POST', `${base}/v1/capabilities/invoke`, bodyObj) : {};
+      const res = await this.fetchFn(`${base}/v1/capabilities/invoke`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...extraHeaders },
+        body: JSON.stringify(bodyObj),
         signal: controller.signal,
       });
       const body = (await res.json().catch(() => ({}))) as Record<string, any>;

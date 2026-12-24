@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type { ConnectorModule, ConnectorResult } from '../types.js';
+import { buildCapabilityDescriptors } from '../utils.js';
 
 export type CampusPlatform = 'treehole' | 'pkuknow' | 'homework_email';
 
@@ -14,7 +15,7 @@ export interface CampusConnectorOptions {
   credentialRef?: string;
   headerName?: string;
   timeoutMs?: number;
-  endpoints?: Partial<Record<'list_items' | 'fetch_latest', string>>;
+  endpoints?: Partial<Record<'list_items' | 'fetch_latest' | 'search', string>>;
 }
 
 const EXTERNAL_PARAM: Record<CampusPlatform, string> = {
@@ -114,6 +115,7 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
     capabilities: [
       `connector.${connectorId}.list_items`,
       `connector.${connectorId}.fetch_latest`,
+      `connector.${connectorId}.search`,
     ],
     auth: {
       authType: options.credentialRef ? ('api_key' as const) : ('none' as const),
@@ -140,6 +142,15 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
         networkDependency: 'online_optional' as const,
         timeoutMsDefault: timeoutMs,
       },
+      {
+        opId: 'search',
+        description: `在已拉取（或新拉取）的 ${platform} 条目中按关键词检索`,
+        riskClass: 'read_only' as const,
+        requiredPermissions: [`network:${platform}`],
+        idempotent: true,
+        networkDependency: 'online_optional' as const,
+        timeoutMsDefault: timeoutMs,
+      },
     ],
     events: [],
     errorTaxonomy: {
@@ -151,6 +162,17 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
     },
     riskClass: 'read_only' as const,
     networkDependency: 'online_optional' as const,
+    deliveryClass: 'official_plugin',
+  };
+
+  let lastPulledItems: any[] = [];
+
+  const matchByKeyword = (items: any[], query: string, limit?: number): any[] => {
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? items.filter((it) => JSON.stringify(it ?? '').toLowerCase().includes(q))
+      : items;
+    return filtered.slice(0, Math.max(1, Math.min(100, limit ?? 20)));
   };
 
   function isHostAllowed(targetUrl: string): boolean {
@@ -179,9 +201,33 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
     return builtinDemoData(platform);
   }
 
-  return {
+  const moduleImpl: ConnectorModule = {
     spec,
+    listCapabilityDescriptors: () => buildCapabilityDescriptors(spec as any),
     async execute(ctx, opId, input: any): Promise<ConnectorResult> {
+      if (opId === 'search') {
+        const query = String(input?.query ?? input?.q ?? (typeof input === 'string' ? input : '')).trim();
+        const limit = typeof input?.limit === 'number' ? input.limit : 20;
+        const canUseCache = lastPulledItems.length > 0 && input?.refresh !== true;
+        if (canUseCache) {
+          const matched = matchByKeyword(lastPulledItems, query, limit);
+          return {
+            ok: true,
+            output: { items: matched, results: matched, count: matched.length, query, platform, cached: true },
+            meta: { sourceMode: 'cache_filter', externalParam, fetchedAt: new Date().toISOString(), untrustedContent: true },
+          };
+        }
+        const sub = await moduleImpl.execute(ctx, 'list_items', { ...(input ?? {}), limit: Math.max(limit, 50) });
+        if (!sub.ok) return sub;
+        const pool = Array.isArray((sub.output as any)?.items) ? (sub.output as any).items : [];
+        lastPulledItems = pool;
+        const matched = matchByKeyword(pool, query, limit);
+        return {
+          ok: true,
+          output: { items: matched, results: matched, count: matched.length, query, platform, cached: false },
+          meta: { ...(sub.meta ?? {}), externalParam, untrustedContent: true },
+        };
+      }
       if (opId !== 'list_items' && opId !== 'fetch_latest') {
         return {
           ok: false,
@@ -191,6 +237,7 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
 
       if (!baseUrl) {
         let items = getFixtureItems();
+        lastPulledItems = items;
         if (opId === 'fetch_latest') {
           const limit = typeof input?.limit === 'number' ? input.limit : 5;
           items = items.slice(0, limit);
@@ -320,6 +367,7 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
         }
 
         const items = extractItems(parsed);
+        lastPulledItems = items;
         return {
           ok: true,
           output: {
@@ -350,4 +398,5 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
       }
     },
   };
+  return moduleImpl;
 }

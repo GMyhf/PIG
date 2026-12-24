@@ -756,7 +756,7 @@ describe('5. Evolution 自修复闭环与真实 Policy/Vault/权限边界', () =
     const goodRes = await evo.runDraftTests(good.proposalId);
     expect(goodRes.status).toBe('ready_for_approval');
     expect(goodRes.ok).toBe(true);
-    expect(goodRes.report.mode).toBe('node_check_and_fixture_structure');
+    expect(goodRes.report.mode).toBe('subprocess_sandbox');
 
     // Real filesystem isolation: production dir untouched; proposal files written only under proposals/<id>.
     expect(fs.existsSync(path.join(dataDir, 'proposals', good.proposalId, 'connector.mjs'))).toBe(true);

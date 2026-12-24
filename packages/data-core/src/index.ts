@@ -1,4 +1,14 @@
 export { DataCore, computeBucketHash, computeManifestRootHash } from './core.js';
+export { createSyncHttpHandler, runDataSync, DataSyncClient } from './sync.js';
+export type {
+  SyncWithPeerOptions,
+  SyncWithPeerResult,
+  SyncObjectPackage,
+  SyncApplyResult,
+  SyncManifestSummary,
+  SyncManifestObjectEntry,
+  SyncHttpHandler,
+} from './sync.js';
 export { parseObjectRef, makeFloatingRef, makePinnedRef, bucketIndex } from './refs.js';
 export { mergeText3 } from './diff3.js';
 export type { Diff3Result } from './diff3.js';

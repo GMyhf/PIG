@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ConnectorModule, ConnectorResult, CourseEvent } from '../types.js';
+import { buildCapabilityDescriptors } from '../utils.js';
 
 export type { CourseEvent };
 
@@ -563,7 +564,7 @@ export function createScheduleIcsConnector(
     kind: 'api' as const,
     sandboxTier: 'N' as const,
     platforms: ['win32', 'linux', 'darwin'],
-    capabilities: ['connector.schedule-ics.parse_schedule'],
+    capabilities: ['connector.schedule-ics.parse_schedule', 'connector.schedule-ics.search'],
     auth: { authType: 'none' as const, credentialSlots: [] },
     operations: [
       {
@@ -575,6 +576,15 @@ export function createScheduleIcsConnector(
         networkDependency: 'offline_capable' as const,
         timeoutMsDefault: 15_000,
       },
+      {
+        opId: 'search',
+        description: '在已解析的课表事件（或传入 icsText/csvText）中按关键词检索课程',
+        riskClass: 'read_only' as const,
+        requiredPermissions: [],
+        idempotent: true,
+        networkDependency: 'offline_capable' as const,
+        timeoutMsDefault: 10_000,
+      },
     ],
     events: [],
     errorTaxonomy: {
@@ -584,11 +594,55 @@ export function createScheduleIcsConnector(
     },
     riskClass: 'read_only' as const,
     networkDependency: 'online_optional' as const,
+    deliveryClass: 'official_plugin',
   };
+
+  let lastParsedEvents: CourseEvent[] = [];
 
   return {
     spec,
+    listCapabilityDescriptors: () => buildCapabilityDescriptors(spec as any),
     async execute(ctx, opId, input: any): Promise<ConnectorResult> {
+      if (opId === 'search') {
+        const src = input ?? {};
+        const query = String(src.query ?? src.q ?? (typeof input === 'string' ? input : '')).trim();
+        const limit = Math.max(1, Math.min(100, Number(src.limit ?? 20) || 20));
+        let pool: CourseEvent[] = lastParsedEvents;
+        if (src.icsText || src.csvText) {
+          try {
+            pool = await parseSchedule(
+              { icsText: src.icsText, csvText: src.csvText, timezoneOffsetHours: src.timezoneOffsetHours },
+              { allowedHosts: opts.allowedHosts },
+            );
+          } catch {
+            pool = lastParsedEvents;
+          }
+        }
+        const qLower = query.toLowerCase();
+        const matched = query
+          ? pool.filter((ev) =>
+              [ev.title, ev.location, ev.description, (ev as any).teacher, ev.courseId]
+                .filter(Boolean)
+                .some((s) => String(s).toLowerCase().includes(qLower)),
+            )
+          : pool;
+        const items = matched.slice(0, limit).map((ev) => ({
+          id: ev.courseId,
+          title: ev.title,
+          name: ev.title,
+          snippet: [ev.startAt, ev.location, ev.description].filter(Boolean).join(' | '),
+          startAt: ev.startAt,
+          endAt: ev.endAt,
+          location: ev.location,
+          url: '',
+        }));
+        return {
+          ok: true,
+          output: { query, items, results: items, events: items, count: items.length },
+          meta: { fetchedAt: new Date().toISOString(), untrustedContent: true, externalParam: 'U-02', sourceMode: 'local_parse' },
+        };
+      }
+
       if (opId !== 'parse_schedule') {
         return {
           ok: false,
@@ -607,6 +661,7 @@ export function createScheduleIcsConnector(
           },
           { allowedHosts: opts.allowedHosts ?? src.allowedHosts },
         );
+        lastParsedEvents = events;
 
         const memory = opts.memory ?? ctx?.memory;
         if (src.proposeToMemory === true && memory && typeof memory.propose === 'function') {

@@ -1,0 +1,16 @@
+{
+  "run_up_anim": "run",
+  "run_up_facing": "front",
+  "run_down_anim": "idle",
+  "stopped_anim": "idle",
+  "stopped_attach": null,
+  "saw_thinking_action": "pace",
+  "got_reply": "OK",
+  "radial_circle_kinds": [
+    "menu_panel",
+    "skin",
+    "voice_call"
+  ],
+  "skin_after_switch": "mochi",
+  "skin_restored": "mecha"
+}

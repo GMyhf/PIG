@@ -42,6 +42,16 @@ export interface EnergyReservation {
   validUntil?: number;
 }
 
+export interface EnergySettlementResult {
+  reservationId: string;
+  taskId: string;
+  reservedWh: number;
+  actualWh: number;
+  deltaWh: number;
+  released: boolean;
+  settledAt: string;
+}
+
 export interface BudgetState {
   acPower: boolean;
   battery_unknown?: boolean;
@@ -53,11 +63,15 @@ export interface BudgetState {
   usableFullCapacityWh: number | null;
   estimatedRuntimeSec: number | null;
   currencyNote?: string;
+  batterySaverOn?: boolean | null;
+  thermalStatus?: string;
+  snapshot?: PowerSnapshot;
 }
 
 export interface EnergyConstraintResult {
   allowed: boolean;
   reason?: string;
+  reasons: string[];
   hardConstraints: string[];
   thermalStatus: string;
 }
@@ -115,6 +129,26 @@ const MIGRATIONS = [
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+    `,
+  },
+  {
+    version: 5002,
+    name: 'energy_execution_ledger',
+    sql: `
+      CREATE TABLE IF NOT EXISTS energy_executions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        reservation_id TEXT,
+        history_key TEXT,
+        reserved_wh REAL,
+        actual_wh REAL,
+        delta_wh REAL,
+        duration_sec REAL,
+        avg_watts REAL,
+        energy_wh REAL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_energy_executions_res ON energy_executions(reservation_id);
     `,
   },
 ];
@@ -305,21 +339,35 @@ export class EnergyCore {
     modelId?: string;
     sizeBucket?: string;
     computeClass?: ComputeClass;
-    durationSec: number;
-    avgWatts: number;
+    durationSec?: number;
+    durationMs?: number;
+    avgWatts?: number;
+    energyWh?: number;
   }): void {
-    if (
-      !input ||
-      typeof input.durationSec !== 'number' ||
-      !(input.durationSec > 0) ||
-      typeof input.avgWatts !== 'number' ||
-      !(input.avgWatts >= 0) ||
-      !Number.isFinite(input.durationSec) ||
-      !Number.isFinite(input.avgWatts)
-    ) {
-      throw new PigException('PIG_INVALID_ARGUMENT', 'recordExecutionEnergy requires positive durationSec and non-negative avgWatts');
+    if (!input) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'recordExecutionEnergy requires input');
     }
-    const key = this.historyKey(input);
+    const durationSec =
+      typeof input.durationSec === 'number' && Number.isFinite(input.durationSec) && input.durationSec > 0
+        ? input.durationSec
+        : typeof input.durationMs === 'number' && Number.isFinite(input.durationMs) && input.durationMs > 0
+          ? input.durationMs / 1000
+          : NaN;
+    const avgWatts =
+      typeof input.avgWatts === 'number' && Number.isFinite(input.avgWatts) && input.avgWatts >= 0
+        ? input.avgWatts
+        : typeof input.energyWh === 'number' && Number.isFinite(input.energyWh) && input.energyWh >= 0 && durationSec > 0
+          ? (input.energyWh * 3600) / durationSec
+          : NaN;
+    if (!(durationSec > 0) || !(avgWatts >= 0) || !Number.isFinite(avgWatts)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'recordExecutionEnergy requires positive durationSec/durationMs and non-negative avgWatts (or derivable from energyWh)');
+    }
+    const computeClass = input.computeClass ?? 'light';
+    const key = this.historyKey({ ...input, computeClass });
+    const energyWh =
+      typeof input.energyWh === 'number' && Number.isFinite(input.energyWh) && input.energyWh >= 0
+        ? input.energyWh
+        : (avgWatts * durationSec) / 3600;
     const alpha = 0.3;
     this.db.tx(() => {
       const existing = this.db.raw.prepare('SELECT key, samples, ewma_watts, ewma_duration_sec, m2 FROM energy_history WHERE key = ?')
@@ -329,20 +377,24 @@ export class EnergyCore {
         this.db.raw.prepare(
             'INSERT INTO energy_history (key, samples, ewma_watts, ewma_duration_sec, m2, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
           )
-          .run(key, 1, input.avgWatts, input.durationSec, 0, nowIso);
-        return;
+          .run(key, 1, avgWatts, durationSec, 0, nowIso);
+      } else {
+        const samples = Number(existing.samples) + 1;
+        const prevEwma = Number(existing.ewma_watts);
+        const newEwma = alpha * avgWatts + (1 - alpha) * prevEwma;
+        const newDur = alpha * durationSec + (1 - alpha) * Number(existing.ewma_duration_sec);
+        // EWMA variance recursion: var_t = (1-alpha) * (var_{t-1} + alpha * (x - mean_{t-1})^2)
+        const prevVar = Number(existing.m2);
+        const newVar = (1 - alpha) * (prevVar + alpha * Math.pow(avgWatts - prevEwma, 2));
+        this.db.raw.prepare(
+            'UPDATE energy_history SET samples = ?, ewma_watts = ?, ewma_duration_sec = ?, m2 = ?, updated_at = ? WHERE key = ?',
+          )
+          .run(samples, newEwma, newDur, newVar, nowIso, key);
       }
-      const samples = Number(existing.samples) + 1;
-      const prevEwma = Number(existing.ewma_watts);
-      const newEwma = alpha * input.avgWatts + (1 - alpha) * prevEwma;
-      const newDur = alpha * input.durationSec + (1 - alpha) * Number(existing.ewma_duration_sec);
-      // EWMA variance recursion: var_t = (1-alpha) * (var_{t-1} + alpha * (x - mean_{t-1})^2)
-      const prevVar = Number(existing.m2);
-      const newVar = (1 - alpha) * (prevVar + alpha * Math.pow(input.avgWatts - prevEwma, 2));
       this.db.raw.prepare(
-          'UPDATE energy_history SET samples = ?, ewma_watts = ?, ewma_duration_sec = ?, m2 = ?, updated_at = ? WHERE key = ?',
+          'INSERT INTO energy_executions (kind, reservation_id, history_key, reserved_wh, actual_wh, delta_wh, duration_sec, avg_watts, energy_wh, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         )
-        .run(samples, newEwma, newDur, newVar, nowIso, key);
+        .run('execution', null, key, null, null, null, durationSec, avgWatts, energyWh, nowIso);
     });
   }
 
@@ -360,6 +412,10 @@ export class EnergyCore {
       : this.getPowerSnapshotSync();
     const ac = isAcPowerSource(snap);
     const committed = this.sumCommitted();
+    const mode = this.getMode();
+    const saverActive = mode === 'Battery Saver' || snap.batterySaverOn === true;
+    // Battery Saver tightens allocatable budget by raising the protected reserve floor to 40%.
+    const effectiveReservePercent = saverActive ? Math.max(this.reservePercent, 0.4) : this.reservePercent;
 
     if (ac) {
       return {
@@ -368,17 +424,26 @@ export class EnergyCore {
         E_reserve: 0,
         E_committed: committed,
         E_allocatable: Number.POSITIVE_INFINITY,
-        reservePercent: this.reservePercent,
+        reservePercent: effectiveReservePercent,
         usableFullCapacityWh: snap.usableFullCapacityWh.value,
         estimatedRuntimeSec: snap.estimatedRuntimeSec.value,
+        batterySaverOn: snap.batterySaverOn,
+        thermalStatus: snap.thermal.status,
+        snapshot: snap,
       };
     }
 
-    const fullCap = snap.usableFullCapacityWh.value ?? this.defaultFullCapacityWh;
-    const reserve = fullCap * this.reservePercent;
+    const rawFullCap = snap.usableFullCapacityWh.value ?? this.defaultFullCapacityWh;
+    const ratio = snap.health.fullChargeDesignRatio;
+    // Apply health design ratio (fullCharge/designCapacity) to shrink usable full capacity.
+    const fullCap = typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 ? rawFullCap * ratio : rawFullCap;
+    const reserve = fullCap * effectiveReservePercent;
     let eNow = snap.availableEnergyWh.value;
     if (eNow === null && snap.batteryPercent.value !== null) {
       eNow = (snap.batteryPercent.value / 100) * fullCap;
+    } else if (eNow !== null && typeof ratio === 'number' && ratio > 0) {
+      // Remaining energy cannot exceed the health-adjusted usable full capacity.
+      eNow = Math.min(eNow, fullCap);
     }
 
     if (eNow === null) {
@@ -390,9 +455,12 @@ export class EnergyCore {
         E_reserve: reserve,
         E_committed: committed,
         E_allocatable: 0,
-        reservePercent: this.reservePercent,
+        reservePercent: effectiveReservePercent,
         usableFullCapacityWh: fullCap,
         estimatedRuntimeSec: snap.estimatedRuntimeSec.value,
+        batterySaverOn: snap.batterySaverOn,
+        thermalStatus: snap.thermal.status,
+        snapshot: snap,
       };
     }
 
@@ -403,32 +471,208 @@ export class EnergyCore {
       E_reserve: reserve,
       E_committed: committed,
       E_allocatable: allocatable,
-      reservePercent: this.reservePercent,
+      reservePercent: effectiveReservePercent,
       usableFullCapacityWh: fullCap,
       estimatedRuntimeSec: snap.estimatedRuntimeSec.value,
+      batterySaverOn: snap.batterySaverOn,
+      thermalStatus: snap.thermal.status,
+      snapshot: snap,
     };
   }
 
-  reserveEnergy(input: { taskId: string; energyWh: number; ttlMs?: number }): EnergyReservation {
+  reserveEnergy(input: {
+    taskId: string;
+    energyWh: number;
+    ttlMs?: number;
+    reservationId?: string;
+  }): EnergyReservation {
     if (!input || typeof input.taskId !== 'string' || !input.taskId || !(input.energyWh >= 0) || !Number.isFinite(input.energyWh)) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'reserveEnergy requires taskId and non-negative energyWh');
     }
     const ttlMs = typeof input.ttlMs === 'number' && input.ttlMs > 0 ? input.ttlMs : 10 * 60 * 1000;
-    const nowMs = Date.now();
-    const validUntil = nowMs + ttlMs;
-    const reservationId = `res_${randomUUID()}`;
+    return this.db.tx(() => {
+      const nowMs = Date.now();
+      // Idempotent replay: return existing reservation without double counting E_committed.
+      if (typeof input.reservationId === 'string' && input.reservationId) {
+        const existing = this.db.raw.prepare(
+            'SELECT reservation_id, task_id, energy_wh, state, valid_until FROM energy_reservations WHERE reservation_id = ?',
+          )
+          .get(input.reservationId) as
+          | { reservation_id: string; task_id: string; energy_wh: number; state: 'active' | 'released' | 'expired'; valid_until: number }
+          | undefined;
+        if (existing) {
+          if (existing.task_id !== input.taskId || Number(existing.energy_wh) !== input.energyWh) {
+            throw new PigException('PIG_CONFLICT', `reservationId ${input.reservationId} already exists with different parameters`, {
+              retryable: false,
+            });
+          }
+          const state = existing.state === 'active' && Number(existing.valid_until) <= nowMs ? 'expired' : existing.state;
+          return {
+            reservationId: existing.reservation_id,
+            taskId: existing.task_id,
+            energyWh: Number(existing.energy_wh),
+            validUntilTaskStart: Number(existing.valid_until),
+            state,
+            validUntil: Number(existing.valid_until),
+          };
+        }
+      }
+
+      // Recompute budget inside the transaction (BEGIN IMMEDIATE serializes concurrent writers).
+      const budget = this.getBudgetState();
+      if (!budget.acPower && (input.energyWh > budget.E_allocatable || (budget.battery_unknown && input.energyWh > 0))) {
+        throw new PigException(
+          'PIG_ENERGY_CONSTRAINT',
+          `Energy reservation rejected: requested ${input.energyWh}Wh > E_allocatable ${budget.E_allocatable}Wh`,
+          {
+            retryable: true,
+            details: {
+              requestedWh: input.energyWh,
+              E_allocatable: budget.E_allocatable,
+              E_committed: budget.E_committed,
+              E_now: budget.E_now,
+              battery_unknown: budget.battery_unknown === true,
+            },
+          },
+        );
+      }
+
+      const validUntil = nowMs + ttlMs;
+      const reservationId = input.reservationId || `res_${randomUUID()}`;
+      this.db.raw.prepare(
+          "INSERT INTO energy_reservations (reservation_id, task_id, energy_wh, state, valid_until, created_at, released_at) VALUES (?, ?, ?, 'active', ?, ?, NULL)",
+        )
+        .run(reservationId, input.taskId, input.energyWh, validUntil, new Date(nowMs).toISOString());
+      return {
+        reservationId,
+        taskId: input.taskId,
+        energyWh: input.energyWh,
+        validUntilTaskStart: validUntil,
+        state: 'active' as const,
+        validUntil,
+      };
+    });
+  }
+
+  settleReservation(
+    reservationId: string,
+    actualWh: number,
+    opts?: {
+      durationSec?: number;
+      durationMs?: number;
+      avgWatts?: number;
+      unitId?: string;
+      modelId?: string;
+      sizeBucket?: string;
+      computeClass?: ComputeClass;
+    },
+  ): EnergySettlementResult {
+    if (
+      typeof reservationId !== 'string' ||
+      !reservationId ||
+      typeof actualWh !== 'number' ||
+      !Number.isFinite(actualWh) ||
+      actualWh < 0
+    ) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'settleReservation requires reservationId and non-negative finite actualWh');
+    }
+    return this.db.tx(() => {
+      const row = this.db.raw.prepare(
+          'SELECT reservation_id, task_id, energy_wh, state FROM energy_reservations WHERE reservation_id = ?',
+        )
+        .get(reservationId) as
+        | { reservation_id: string; task_id: string; energy_wh: number; state: string }
+        | undefined;
+      if (!row) {
+        throw new PigException('PIG_NOT_FOUND', `Reservation ${reservationId} not found`, { retryable: false });
+      }
+      const nowIso = new Date().toISOString();
+      if (row.state !== 'active') {
+        // Idempotent settlement: never double-count released reservations.
+        const prior = this.db.raw.prepare(
+            "SELECT reserved_wh, actual_wh, delta_wh FROM energy_executions WHERE reservation_id = ? AND kind = 'settle' ORDER BY id DESC LIMIT 1",
+          )
+          .get(reservationId) as { reserved_wh: number | null; actual_wh: number | null; delta_wh: number | null } | undefined;
+        return {
+          reservationId,
+          taskId: row.task_id,
+          reservedWh: prior?.reserved_wh ?? Number(row.energy_wh),
+          actualWh: prior?.actual_wh ?? actualWh,
+          deltaWh: prior?.delta_wh ?? 0,
+          released: true,
+          settledAt: nowIso,
+        };
+      }
+
+      const reservedWh = Number(row.energy_wh);
+      const deltaWh = actualWh - reservedWh;
+      this.db.raw.prepare(
+          "UPDATE energy_reservations SET state = 'released', released_at = ?, energy_wh = ? WHERE reservation_id = ?",
+        )
+        .run(nowIso, actualWh, reservationId);
+
+      const durationSec =
+        typeof opts?.durationSec === 'number' && opts.durationSec > 0
+          ? opts.durationSec
+          : typeof opts?.durationMs === 'number' && opts.durationMs > 0
+            ? opts.durationMs / 1000
+            : 60;
+      const avgWatts =
+        typeof opts?.avgWatts === 'number' && Number.isFinite(opts.avgWatts) && opts.avgWatts >= 0
+          ? opts.avgWatts
+          : (actualWh * 3600) / durationSec;
+      const key = this.historyKey({
+        unitId: opts?.unitId,
+        modelId: opts?.modelId,
+        sizeBucket: opts?.sizeBucket,
+        computeClass: opts?.computeClass ?? 'light',
+      });
+
+      // Write settlement delta ledger + update energy_history EWMA so estimation learns from actuals.
+      this.db.raw.prepare(
+          'INSERT INTO energy_executions (kind, reservation_id, history_key, reserved_wh, actual_wh, delta_wh, duration_sec, avg_watts, energy_wh, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run('settle', reservationId, key, reservedWh, actualWh, deltaWh, durationSec, avgWatts, actualWh, nowIso);
+      this.updateEwmaInTx(key, durationSec, avgWatts);
+      this.db.raw.prepare(
+          'INSERT INTO energy_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        )
+        .run(`settlement_delta:${reservationId}`, JSON.stringify({ deltaWh, reservedWh, actualWh, settledAt: nowIso }));
+
+      return {
+        reservationId,
+        taskId: row.task_id,
+        reservedWh,
+        actualWh,
+        deltaWh,
+        released: true,
+        settledAt: nowIso,
+      };
+    });
+  }
+
+  private updateEwmaInTx(key: string, durationSec: number, avgWatts: number): void {
+    const alpha = 0.3;
+    const nowIso = new Date().toISOString();
+    const existing = this.db.raw.prepare('SELECT key, samples, ewma_watts, ewma_duration_sec, m2 FROM energy_history WHERE key = ?')
+      .get(key) as HistoryRow | undefined;
+    if (!existing) {
+      this.db.raw.prepare(
+          'INSERT INTO energy_history (key, samples, ewma_watts, ewma_duration_sec, m2, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .run(key, 1, avgWatts, durationSec, 0, nowIso);
+      return;
+    }
+    const samples = Number(existing.samples) + 1;
+    const prevEwma = Number(existing.ewma_watts);
+    const newEwma = alpha * avgWatts + (1 - alpha) * prevEwma;
+    const newDur = alpha * durationSec + (1 - alpha) * Number(existing.ewma_duration_sec);
+    const prevVar = Number(existing.m2);
+    const newVar = (1 - alpha) * (prevVar + alpha * Math.pow(avgWatts - prevEwma, 2));
     this.db.raw.prepare(
-        "INSERT INTO energy_reservations (reservation_id, task_id, energy_wh, state, valid_until, created_at, released_at) VALUES (?, ?, ?, 'active', ?, ?, NULL)",
+        'UPDATE energy_history SET samples = ?, ewma_watts = ?, ewma_duration_sec = ?, m2 = ?, updated_at = ? WHERE key = ?',
       )
-      .run(reservationId, input.taskId, input.energyWh, validUntil, new Date(nowMs).toISOString());
-    return {
-      reservationId,
-      taskId: input.taskId,
-      energyWh: input.energyWh,
-      validUntilTaskStart: validUntil,
-      state: 'active',
-      validUntil,
-    };
+      .run(samples, newEwma, newDur, newVar, nowIso, key);
   }
 
   releaseReservation(reservationId: string, actualWh?: number): void {
@@ -484,9 +728,48 @@ export class EnergyCore {
     return {
       allowed: hardConstraints.length === 0,
       ...(reason ? { reason } : {}),
+      reasons: [...hardConstraints],
       hardConstraints,
       thermalStatus,
     };
+  }
+
+  assertEnergyAllowed(opts: {
+    energyWh?: number;
+    computeClass?: string;
+    durationS?: number;
+    allowEmergencyReserve?: boolean;
+  } = {}): EnergyConstraintResult {
+    let taskEnergyWh = opts.energyWh;
+    if (typeof taskEnergyWh !== 'number' && opts.computeClass) {
+      taskEnergyWh = this.estimateTaskEnergy({
+        computeClass: opts.computeClass as ComputeClass,
+        ...(opts.durationS !== undefined ? { expectedDurationSec: opts.durationS } : {}),
+      }).energyWh.conservative;
+    }
+    const res = this.getEnergyConstraint({
+      ...(typeof taskEnergyWh === 'number' ? { taskEnergyWh } : {}),
+      ...(typeof opts.durationS === 'number' ? { taskDurationSec: opts.durationS } : {}),
+      ...(opts.allowEmergencyReserve !== undefined ? { allowEmergencyReserve: opts.allowEmergencyReserve } : {}),
+    });
+    if (!res.allowed) {
+      throw new PigException(
+        'PIG_ENERGY_CONSTRAINT',
+        `Energy constraint rejected: ${res.reasons.join(', ') || res.reason || 'energy_budget_exceeded'}`,
+        {
+          retryable: true,
+          details: {
+            reason: res.reason,
+            reasons: res.reasons,
+            hardConstraints: res.hardConstraints,
+            thermalStatus: res.thermalStatus,
+            ...(opts.computeClass ? { computeClass: opts.computeClass } : {}),
+            ...(typeof opts.energyWh === 'number' ? { energyWh: opts.energyWh } : {}),
+          },
+        },
+      );
+    }
+    return res;
   }
 
   getMode(): EnergyMode {

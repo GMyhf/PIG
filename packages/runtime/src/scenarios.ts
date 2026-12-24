@@ -1633,119 +1633,108 @@ function taskIdSeed(): string {
 
 async function scenario14Evolution(rt: any): Promise<ScenarioBody> {
   const evo = rt.evolution;
+  const cm = rt.connector;
   assert(evo && typeof evo.proposeConnectorDraft === 'function', 'runtime.evolution 应为已实现 EvolutionCore 实例');
+  assert(cm && typeof cm.executeOp === 'function', 'runtime.connector 应为已实现 ConnectorManager 实例');
   const connectorId = `evo-connector-${uid('c')}`;
 
-  const spec = {
-    contractVersion: '1.0',
-    connectorId,
-    kind: 'api',
-    sandboxTier: 'N',
-    version: '0.1.0',
-    operations: [
-      { opId: 'parse_items', description: '只读解析条目', riskClass: 'read_only', requiredPermissions: [], idempotent: true, timeoutMsDefault: 5000 },
-    ],
-    requiredPermissions: [],
+  const baseOps = [
+    { opId: 'parse_items', description: '只读解析条目', riskClass: 'read_only', requiredPermissions: [], idempotent: true, timeoutMsDefault: 5000 },
+  ];
+  const specV1 = {
+    contractVersion: '1.0', connectorId, kind: 'api', sandboxTier: 'N', version: '0.1.0',
+    operations: baseOps, requiredPermissions: [],
   };
-  const goodCode = 'export async function run(input) { return { ok: true, parsed: (input && input.items) || [] }; }\nexport default { run };\n';
+  // v1 / v2 均为可执行的连接器代码（沙箱真跑 run(input) 入口并校验 fixtures 输出）
+  const goodCodeV1 = 'export async function run(input) { return { ok: true, parsed: (input && input.items) || [], rev: "v1" }; }\nexport default { run };\n';
+  const goodCodeV2 = 'export async function run(input) { return { ok: true, parsed: (input && input.items) || [], rev: "v2", healed: true }; }\nexport default { run };\n';
   const fixtures = [
-    { input: { items: [1, 2] }, expectedOutput: { ok: true } },
-    { input: { items: [] }, expectedOutput: { ok: true } },
+    { opId: 'parse_items', input: { items: [1, 2] }, expectedOutput: { ok: true } },
+    { opId: 'parse_items', input: { items: [] }, expectedOutput: { ok: true } },
   ];
 
-  // 1. 无回放 fixtures 草稿直接拒绝
-  const noFix = evo.proposeConnectorDraft({ connectorId, spec, code: goodCode, fixtures: [] });
+  const callWithPermit = async (input: Record<string, unknown>) => {
+    const action = `connector.${connectorId}.parse_items`;
+    const permit = rt.policy.issuePermit({
+      principal: { type: 'principal', id: 'local' }, action, params: input, maxUses: 1, ttlMs: 60_000,
+    });
+    return cm.executeOp(connectorId, 'parse_items', input, { permitTicket: permit.permitId });
+  };
+  // 0. 无回放 fixtures 草稿直接拒绝
+  const noFix = evo.proposeConnectorDraft({ connectorId, spec: specV1, code: goodCodeV1, fixtures: [] });
   assert(noFix.status === 'rejected' && noFix.reason === 'missing_replay_fixtures', `无 fixtures 草稿必须拒绝，实际 ${JSON.stringify(noFix)}`);
 
-  // 2. 带脱敏回放 fixtures 的正常草稿 + 沙箱回放测试
-  const draft = evo.proposeConnectorDraft({ connectorId, spec, code: goodCode, fixtures });
-  assert(draft.proposalId && draft.status === 'draft', '正常草稿应创建成功');
-  const draftTest = await evo.runDraftTests(draft.proposalId);
-  assert(draftTest.ok === true && draftTest.status === 'ready_for_approval', `草稿回放测试应通过并 ready_for_approval，实际 ${draftTest.status}`);
-
-  const stageWithoutHuman = evo.approveAndStage(draft.proposalId, { autoInstall: false });
+  // 1. 安装基线 v1：草稿 → 子进程沙箱真测试 → 缺人批拒绝 → 人批真安装进 ConnectorManager
+  const draftV1 = evo.proposeConnectorDraft({ connectorId, spec: specV1, code: goodCodeV1, fixtures });
+  const draftTest1 = await evo.runDraftTests(draftV1.proposalId);
+  assert(draftTest1.ok === true && draftTest1.status === 'ready_for_approval', `v1 草稿子进程测试应通过，实际 ${draftTest1.status}`);
+  const stageWithoutHuman = evo.approveAndStage(draftV1.proposalId, { autoInstall: false });
   assert(stageWithoutHuman.ok === false && stageWithoutHuman.requires_human_approval === true, '缺少 approvedBy 时 staging 必须要求人工审批');
+  const stageV1 = await Promise.resolve(evo.approveAndStage(draftV1.proposalId, { approvedBy: 'scenario-operator', install: true }));
+  assert(stageV1.ok === true && stageV1.status === 'active', `v1 人批安装应成功，实际 ${JSON.stringify(stageV1)}`);
+  const unauthOut: any = await cm.executeOp(connectorId, 'parse_items', { items: [7, 8] });
+  assert(unauthOut && unauthOut.ok === false, '未持授权票直连 Connector 执行必须被拒绝');
+  const outV1 = await callWithPermit({ items: [7, 8] });
+  const v1Payload = (outV1 && outV1.output !== undefined) ? outV1.output : outV1;
+  assert(v1Payload && v1Payload.rev === 'v1', `安装后运行模块应为 v1，实际 ${JSON.stringify(outV1)}`);
 
-  // 3. 权限不变且失败率 ≥30%（样本≥10）触发 L2 候选验证与自动热替换
-  const belowThreshold = await evo.proposeSelfHeal({
-    connectorId,
-    failureRate: 0.1,
-    sampleCount: 20,
-    newCode: goodCode,
-    fixtures,
-  });
+  // 2. L2 自修复（失败率 ≥30%、权限 digest 不变、子进程沙箱夹具全过）→ 真热替换为 v2，活模块输出变 v2
+  const belowThreshold = await evo.proposeSelfHeal({ connectorId, failureRate: 0.1, sampleCount: 20, newCode: goodCodeV2, fixtures });
   assert(belowThreshold.requires_human_approval === true, '失败率 <30% 不得自动触发自修复');
-
   const healOk = await evo.proposeSelfHeal({
-    connectorId,
-    failureRate: 0.4,
-    sampleCount: 20,
-    newCode: goodCode,
-    fixtures,
+    connectorId, failureRate: 0.4, sampleCount: 20, newCode: goodCodeV2, fixtures,
+    newSpec: { ...specV1, version: '0.2.0' },
   });
-  assert(healOk.status === 'hot_swapped' && healOk.hotSwapped === true && healOk.requires_human_approval === false, `权限不变的 L2 自修复应通过回放并 hot_swapped，实际 ${JSON.stringify(healOk)}`);
+  assert(healOk.status === 'hot_swapped' && healOk.hotSwapped === true, `L2 自修复应 hot_swapped，实际 ${JSON.stringify(healOk)}`);
+  const outV2raw = await callWithPermit({ items: [1, 2] });
+  const outV2 = (outV2raw && outV2raw.output !== undefined) ? outV2raw.output : outV2raw;
+  assert(outV2 && outV2.rev === 'v2', `L2 热替换后活模块应输出 v2，实际 ${JSON.stringify(outV2)}`);
 
-  // 4. 权限 Digest 改变强制 requires_human_approval
+  // 3. 权限 Digest 改变强制人批，拒绝自动热换
   const permChanged = await evo.proposeSelfHeal({
-    connectorId,
-    failureRate: 0.5,
-    sampleCount: 20,
-    newCode: goodCode,
-    fixtures,
-    newSpec: {
-      ...spec,
-      version: '0.2.0',
-      operations: [
-        ...spec.operations,
-        { opId: 'admin_write', description: '新增写权限操作', riskClass: 'local_write', requiredPermissions: ['storage:admin_write'] },
-      ],
-    },
+    connectorId, failureRate: 0.5, sampleCount: 20, newCode: goodCodeV2, fixtures,
+    newSpec: { ...specV1, version: '0.3.0', operations: [...baseOps, { opId: 'admin_write', description: '新增写权限操作', riskClass: 'local_write', requiredPermissions: ['storage:admin_write'] }] },
   });
   assert(permChanged.requires_human_approval === true && permChanged.status === 'requires_human_approval', `权限 Digest 改变必须强制人工审批，实际 ${JSON.stringify(permChanged)}`);
 
-  // 5. 错误率飙升 >20%（样本≥10）触发 L3 自动回滚与 autoUpdateHold
+  // 4. L3 错误率 >20%（样本≥10）自动回滚到 v1，且 ConnectorManager 活模块重新输出 v1（非仅改 KV）
   const sequence: boolean[] = [false, true, false, true, false, true, false, true, false, false];
   let lastOutcome: any = null;
   for (const ok of sequence) {
-    lastOutcome = evo.recordConnectorOutcome({
-      connectorId,
-      opId: 'parse_items',
-      ok,
-      ...(ok ? {} : { errorCode: 'UPSTREAM_CHANGED' }),
-    });
-    if (lastOutcome?.action === 'rolled_back') break;
+    lastOutcome = await Promise.resolve(evo.recordConnectorOutcome({
+      connectorId, opId: 'parse_items', ok, ...(ok ? {} : { errorCode: 'UPSTREAM_CHANGED' }),
+    }));
+    if (lastOutcome?.action === 'rolled_back' || lastOutcome?.action === 'rollback_failed') break;
   }
   assert(lastOutcome?.action === 'rolled_back' && lastOutcome.autoUpdateHold === true, `错误率飙升应触发自动回滚，实际 ${JSON.stringify(lastOutcome)}`);
+  await evo.lastRollbackPromise;   // 若回滚走异步磁盘重载，等待模块切换落定
+  const afterRbRaw = await callWithPermit({ items: [5, 6] });
+  const afterRb = (afterRbRaw && afterRbRaw.output !== undefined) ? afterRbRaw.output : afterRbRaw;
+  assert(afterRb && afterRb.rev === 'v1', `L3 回滚后活模块必须恢复为 v1，实际 ${JSON.stringify(afterRb)}`);
   const holdOn = evo.getAutoUpdateHold(connectorId) === true;
   assert(holdOn, '回滚后 getAutoUpdateHold(connectorId) 应为 true');
-  const metrics = evo.getMetrics(connectorId);
 
   return {
     title: SCENARIO_TITLES[14],
     status: 'passed',
     externalParams: [],
-    mockOrStubUsed: ['desensitized-replay-fixtures'],
+    mockOrStubUsed: ['desensitized-replay-fixtures', 'scripted-maintenance-patch-code（非 LLM 生成，LLM 生成由专门用例覆盖）'],
     evidence: {
       connectorId,
       rejectedNoFixtures: noFix.status === 'rejected',
-      noFixReason: noFix.reason,
-      draftProposalId: draft.proposalId,
-      draftSandboxTestOk: draftTest.ok,
-      draftTestStatus: draftTest.status,
-      draftFixturesTotal: draftTest.report?.total,
+      draftV1SandboxTestOk: draftTest1.ok,
+      v1InstalledLiveModuleRev: v1Payload.rev,
+      unauthExecuteRejected: unauthOut.ok === false,
       stageWithoutHumanRejected: stageWithoutHuman.requires_human_approval === true,
       belowThresholdBlocked: belowThreshold.requires_human_approval === true,
       l2SelfHealStatus: healOk.status,
       l2HotSwapped: healOk.hotSwapped === true,
-      l2PermissionsUnchanged: healOk.permissionsDigest === draft.permissionsDigest,
+      l2PermissionsUnchanged: healOk.permissionsDigest === draftV1.permissionsDigest,
+      liveModuleAfterHotSwapRev: outV2.rev,
       permissionDigestChangedRequiresHuman: permChanged.requires_human_approval === true,
       l3RollbackAction: lastOutcome.action,
-      l3RollbackReason: lastOutcome.reason,
-      l3TotalSamples: lastOutcome.total,
-      l3Failures: lastOutcome.failures,
-      l3ErrorRate: lastOutcome.errorRate,
+      liveModuleAfterRollbackRev: afterRb.rev,
       autoUpdateHold: holdOn,
-      metricsAfter: metrics ?? null,
     },
   };
 }

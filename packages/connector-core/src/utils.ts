@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ConnectorContractSpec } from './types.js';
+import type { ConnectorCapabilityDescriptor, ConnectorContractSpec, RiskClass } from './types.js';
 
 export function canonicalJsonStringify(value: unknown): string {
   if (value === null) return 'null';
@@ -64,4 +64,33 @@ export function computePermissionsDigest(spec: ConnectorContractSpec): string {
     }))
     .sort((a: { opId: string }, b: { opId: string }) => a.opId.localeCompare(b.opId));
   return sha256Hex(canonicalJsonStringify({ permissions, operations }));
+}
+
+export function sideEffectClassForRisk(riskClass: string | undefined): string {
+  switch (riskClass) {
+    case 'read_only':
+      return 'none';
+    case 'local_write':
+      return 'local_write';
+    case 'external_side_effect':
+      return 'external';
+    case 'irreversible':
+      return 'irreversible';
+    default:
+      return 'unknown';
+  }
+}
+
+export function buildCapabilityDescriptors(spec: ConnectorContractSpec): ConnectorCapabilityDescriptor[] {
+  const deliveryClass = (spec as Record<string, unknown>).deliveryClass as string | undefined;
+  return (spec.operations ?? []).map((op) => ({
+    capabilityId: `connector.${spec.connectorId}.${op.opId}`,
+    connectorId: spec.connectorId,
+    opId: op.opId,
+    riskClass: (op.riskClass ?? 'read_only') as RiskClass,
+    sideEffectClass: sideEffectClassForRisk(op.riskClass),
+    requiredPermissions: Array.isArray(op.requiredPermissions) ? op.requiredPermissions : [],
+    ...(op.description ? { description: op.description } : {}),
+    ...(deliveryClass ? { deliveryClass } : {}),
+  }));
 }

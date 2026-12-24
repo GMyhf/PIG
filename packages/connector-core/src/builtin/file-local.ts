@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ConnectorModule, ConnectorResult } from '../types.js';
+import { buildCapabilityDescriptors } from '../utils.js';
 
 export interface FileLocalConnectorOptions {
   allowedRoots?: string[];
@@ -31,7 +32,12 @@ export function createFileLocalConnector(opts: FileLocalConnectorOptions = {}): 
     kind: 'file' as const,
     sandboxTier: 'N' as const,
     platforms: ['win32', 'linux', 'darwin'],
-    capabilities: ['connector.file-local.read_text', 'connector.file-local.list_dir', 'connector.file-local.write_text'],
+    capabilities: [
+      'connector.file-local.read_text',
+      'connector.file-local.list_dir',
+      'connector.file-local.write_text',
+      'connector.file-local.search',
+    ],
     auth: { authType: 'none' as const, credentialSlots: [] },
     operations: [
       {
@@ -61,6 +67,15 @@ export function createFileLocalConnector(opts: FileLocalConnectorOptions = {}): 
         networkDependency: 'offline_capable' as const,
         timeoutMsDefault: 10_000,
       },
+      {
+        opId: 'search',
+        description: '在白名单目录内按文件名或文本内容检索文件',
+        riskClass: 'read_only' as const,
+        requiredPermissions: ['file:read'],
+        idempotent: true,
+        networkDependency: 'offline_capable' as const,
+        timeoutMsDefault: 15_000,
+      },
     ],
     events: [],
     errorTaxonomy: {
@@ -70,6 +85,7 @@ export function createFileLocalConnector(opts: FileLocalConnectorOptions = {}): 
     },
     riskClass: 'read_only' as const,
     networkDependency: 'offline_capable' as const,
+    deliveryClass: 'official_plugin',
   };
 
   const forbidden = (msg: string): ConnectorResult => ({
@@ -79,6 +95,7 @@ export function createFileLocalConnector(opts: FileLocalConnectorOptions = {}): 
 
   return {
     spec,
+    listCapabilityDescriptors: () => buildCapabilityDescriptors(spec as any),
     async execute(ctx, opId, input: any): Promise<ConnectorResult> {
       const rawRoots: string[] = (
         Array.isArray(ctx?.allowedRoots) && ctx.allowedRoots.length > 0
@@ -90,6 +107,96 @@ export function createFileLocalConnector(opts: FileLocalConnectorOptions = {}): 
       const roots: string[] = rawRoots.map((r: string) => realOrResolved(path.resolve(String(r))));
 
       const rawPath = input?.path ?? input?.filePath ?? input?.dir ?? (typeof input === 'string' ? input : undefined);
+      if (opId === 'search') {
+        const query = String(input?.query ?? input?.q ?? (typeof input === 'string' ? input : '')).trim();
+        if (!query) {
+          return { ok: false, error: { code: 'INVALID_ARGUMENT', retryable: false, messageSafe: 'search 需要非空 query' } };
+        }
+        const limitRaw = Number(input?.limit ?? 20);
+        const limit = Math.max(1, Math.min(100, Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 20));
+        const maxDepth = Math.max(1, Math.min(12, Number(input?.maxDepth ?? 6) || 6));
+        const maxVisited = Math.max(100, Math.min(50_000, Number(input?.maxVisited ?? 5000) || 5000));
+        let searchRoots = roots;
+        if (typeof rawPath === 'string' && rawPath) {
+          const target = path.resolve(rawPath);
+          if (!roots.some((r) => isInsideRoot(target, r))) {
+            return forbidden('路径越界：search 起点不在 allowedRoots 白名单目录内');
+          }
+          try {
+            const real = fs.realpathSync(target);
+            if (!roots.some((r) => isInsideRoot(real, r))) {
+              return forbidden('路径越界：search 真实路径不在白名单内');
+            }
+            searchRoots = [real];
+          } catch {
+            return { ok: false, error: { code: 'FILE_NOT_FOUND', retryable: false, messageSafe: 'search 目录不存在' } };
+          }
+        }
+        const qLower = query.toLowerCase();
+        const skipDirs = new Set(['node_modules', '.git', '.svn', 'dist', '.cache']);
+        const binaryExts = new Set([
+          '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.zip', '.gz', '.tar', '.7z', '.exe', '.dll',
+          '.pdf', '.woff', '.woff2', '.ttf', '.bin', '.wasm', '.mp4', '.mp3', '.onnx', '.pt',
+        ]);
+        const found: any[] = [];
+        let visited = 0;
+        const stack: Array<{ dir: string; depth: number }> = searchRoots.map((dir) => ({ dir, depth: 0 }));
+        while (stack.length > 0 && found.length < limit && visited < maxVisited) {
+          const cur = stack.pop()!;
+          let entries: fs.Dirent[];
+          try {
+            entries = fs.readdirSync(cur.dir, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const ent of entries) {
+            if (found.length >= limit || visited >= maxVisited) break;
+            visited++;
+            const full = path.join(cur.dir, ent.name);
+            if (ent.isDirectory()) {
+              if (!skipDirs.has(ent.name) && cur.depth < maxDepth) stack.push({ dir: full, depth: cur.depth + 1 });
+              continue;
+            }
+            if (!ent.isFile()) continue;
+            const nameMatch = ent.name.toLowerCase().includes(qLower);
+            let contentMatch = false;
+            let snippet = '';
+            if (!nameMatch && !binaryExts.has(path.extname(ent.name).toLowerCase())) {
+              try {
+                const stat = fs.statSync(full);
+                if (stat.size <= 512 * 1024) {
+                  const text = fs.readFileSync(full, 'utf8');
+                  const idx = text.toLowerCase().indexOf(qLower);
+                  if (idx >= 0) {
+                    contentMatch = true;
+                    snippet = text.slice(Math.max(0, idx - 40), idx + query.length + 80).replace(/\s+/g, ' ').trim();
+                  }
+                }
+              } catch {
+                // unreadable file skipped
+              }
+            }
+            if (nameMatch || contentMatch) {
+              found.push({
+                id: full,
+                path: full,
+                ref: full,
+                name: ent.name,
+                title: ent.name,
+                snippet: snippet || (nameMatch ? `文件名匹配: ${ent.name}` : ''),
+                score: contentMatch ? 1 : 0.8,
+                matchType: contentMatch ? 'content' : 'filename',
+              });
+            }
+          }
+        }
+        return {
+          ok: true,
+          output: { query, items: found, results: found, count: found.length, roots: searchRoots },
+          meta: { fetchedAt: new Date().toISOString(), untrustedContent: true },
+        };
+      }
+
       if (typeof rawPath !== 'string' || !rawPath) {
         return {
           ok: false,

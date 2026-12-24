@@ -205,7 +205,7 @@ export class OfflinePreflight {
       try {
         const est = this.energy.estimateTaskEnergy({
           expectedDurationSec: spec.expectedDurationSec,
-          computeClass: hasLlmStep ? 'medium' : 'light',
+          computeClass: hasLlmStep ? 'cpu_heavy' : 'light',
         });
         if (est?.runtimeSec?.conservative !== undefined) {
           estimate = {
@@ -398,15 +398,24 @@ export class OfflinePreflight {
       let detail = `estimated conservative energy=${estimate.energyWh.conservative.toFixed(4)}Wh`;
       if (this.energy && typeof this.energy.getBudgetState === 'function') {
         try {
-          const b = this.energy.getBudgetState();
+          const b = await Promise.resolve(this.energy.getBudgetState());
+          // Thermal critical is a hard red line regardless of AC/battery power.
+          let thermalStatus: unknown =
+            b?.snapshot?.thermal?.status ?? b?.thermal?.status ?? b?.thermalStatus;
+          if (!thermalStatus && typeof this.energy.getPowerSnapshot === 'function') {
+            try {
+              const ps = await Promise.resolve(this.energy.getPowerSnapshot());
+              thermalStatus = ps?.thermal?.status;
+            } catch { /* ignore snapshot probe failure */ }
+          }
+          if (thermalStatus === 'critical' || b?.thermal === 'critical' || b?.thermalState === 'critical') {
+            status = 'fail';
+            missing.push('thermal_critical');
+          }
           if (b && b.acPower !== true) {
             if (typeof b.E_allocatable === 'number' && estimate.energyWh.conservative > b.E_allocatable) {
               status = 'fail';
-              missing.push('energy_budget_exceeded');
-            }
-            if (b.thermal === 'critical' || b.thermalState === 'critical') {
-              status = 'fail';
-              missing.push('thermal_critical');
+              if (!missing.includes('energy_budget_exceeded')) missing.push('energy_budget_exceeded');
             }
           }
         } catch { /* ignore budget probe failure */ }

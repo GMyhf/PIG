@@ -12,6 +12,7 @@ export type {
   EstimateProfile,
   TaskEnergyEstimate,
   EnergyReservation,
+  EnergySettlementResult,
   BudgetState,
   EnergyConstraintResult,
 } from './energy-core.js';

@@ -12,6 +12,7 @@
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -34,6 +35,7 @@ ap.add_argument('--skin', default='a')             # a 粉白装甲 | b 夜紫�
 ap.add_argument('--anims', default='')             # 逗号分隔；空 = 全部
 ap.add_argument('--pose', default='rest')
 ap.add_argument('--tag', default='still')
+ap.add_argument('--meta-key', default='')
 ap.add_argument('--res', type=int, default=448)
 ap.add_argument('--samples', type=int, default=32)
 ap.add_argument('--cam', default='pet')            # pet | front | side | back | iso | top
@@ -204,8 +206,8 @@ C_NOSTRIL = np.array(srgb_lin('#B6435E'))
 C_EAR = np.array(srgb_lin('#EE8598'))
 C_SUIT = np.array(srgb_lin(SK['suit']))
 
-mat_skin = make_mat('Skin', '#F4B4A2', rough=0.50, vcol=True, sss=0.08)
-mat_tail = make_mat('Tail', '#EE8B9D', rough=0.50, sss=0.08)
+mat_skin = make_mat('Skin', '#F4B4A2', rough=0.50, vcol=True, sss=0.0)
+mat_tail = make_mat('Tail', '#EE8B9D', rough=0.50, sss=0.0)
 MATS = {
     'white': make_mat('ArmorWhite', SK['top'], rough=0.34, coat=0.4),
     'teal': make_mat('ArmorTeal', SK['trim'], rough=0.32, coat=0.4),
@@ -383,6 +385,118 @@ for o in parts.values():
     mod = o.modifiers.new('Armature', 'ARMATURE')
     mod.object = arm
 
+# ---------------- 外置道具（笔记本 / 环绕数据块，随 body 骨骼矩阵刚性跟随） ----------------
+def _body_delta_matrix():
+    pb = arm.pose.bones['body']
+    return arm.matrix_world @ pb.matrix @ pb.bone.matrix_local.inverted()
+
+
+def _box_verts_sdf(cx, cy, cz, sx, sy, sz, rot_x_deg=0.0):
+    hx, hy, hz = sx / 2.0, sy / 2.0, sz / 2.0
+    local = [(-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
+             (-hx, -hy, hz), (hx, -hy, hz), (hx, hy, hz), (-hx, hy, hz)]
+    R = Matrix.Rotation(rad(rot_x_deg), 4, 'X')
+    T = Vector(to_bl((cx, cy, cz)))
+    out = []
+    for v in local:
+        b = R @ Vector(to_bl(v))
+        out.append(b + T)
+    faces = [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (4, 0, 3, 7)]
+    return out, faces
+
+
+def _octa_verts(r):
+    v = [(r, 0, 0), (-r, 0, 0), (0, r, 0), (0, -r, 0), (0, 0, r), (0, 0, -r)]
+    f = [(0, 2, 4), (2, 1, 4), (1, 3, 4), (3, 0, 4), (2, 0, 5), (1, 2, 5), (3, 1, 5), (0, 3, 5)]
+    return v, f
+
+
+mat_lap_shell = make_mat('LaptopShell', '#5E748C', rough=0.32, coat=0.5)
+mat_lap_key = make_mat('LaptopKeys', '#202832', rough=0.50)
+mat_lap_scr = make_mat('LaptopScreen', '#7CEBFF', rough=0.20, emit_hex='#3FD8FF', emit=1.2)
+mat_orb = make_mat('MemOrb', '#BFF8FF', rough=0.18, emit_hex='#4FE8FF', emit=4.5)
+
+LAPTOP_OBJS = []
+_lap_specs = [
+    ('LaptopBase', (0.0, 0.06, 1.30), (1.08, 0.06, 0.60), 0.0, mat_lap_shell),
+    ('LaptopKeys', (0.0, 0.095, 1.25), (0.88, 0.018, 0.40), 0.0, mat_lap_key),
+    ('LaptopLid', (0.0, 0.27, 1.58), (1.08, 0.42, 0.06), 14.0, mat_lap_shell),
+]
+for nm, cen, sz, rx, mtl in _lap_specs:
+    v, f = _box_verts_sdf(cen[0], cen[1], cen[2], sz[0], sz[1], sz[2], rx)
+    o = new_mesh_obj(nm, v, f, mtl)
+    bev = o.modifiers.new('SoftBevel', 'BEVEL')
+    bev.width = 0.014
+    bev.segments = 2
+    LAPTOP_OBJS.append(o)
+# 屏幕发光面板：贴在盖子朝猪一侧（局部 y=-0.034 朝猪面）
+v, f = _box_verts_sdf(0.0, 0.0, 0.0, 0.94, 0.012, 0.33, 0.0)
+scr_local = [Vector(vv) for vv in v]
+R_lid = Matrix.Rotation(rad(14.0), 4, 'X')
+T_lid = Vector(to_bl((0.0, 0.27, 1.58)))
+scr_world = []
+for vv in scr_local:
+    # vv 是以屏幕中心为原点的 Blender 向量（局部 y 轴沿盖子厚度方向）
+    p_world = T_lid + (R_lid @ Vector((vv.x, -0.034 + vv.y, vv.z)))
+    scr_world.append(p_world)
+scr_obj = new_mesh_obj('LaptopScreenFace', scr_world, f, mat_lap_scr)
+LAPTOP_OBJS.append(scr_obj)
+# 背部小猪核心发光圆徽（简单的扁圆柱）
+bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.13, depth=0.02, location=(0, 0, 0))
+logo_obj = bpy.context.active_object
+logo_obj.name = 'LaptopLogo'
+logo_obj.data.materials.append(mat_core)
+bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+# 移到盖子外侧中心并跟盖子一起转 14 度
+for vtx in logo_obj.data.vertices:
+    pv = Vector((vtx.co.x, vtx.co.y, vtx.co.z))
+    # 圆柱原沿 Z，绕 X 转 90 度立起来贴在盖子外侧（盖子外侧朝向 -pig = +SDF z）
+    pv = Matrix.Rotation(rad(90), 4, 'X') @ pv
+    pv = R_lid @ pv + T_lid + (R_lid @ Vector((0.0, 0.034, 0.0)))
+    vtx.co = pv
+LAPTOP_OBJS.append(logo_obj)
+
+ORBIT_OBJS = []
+for k in range(3):
+    v, f = _octa_verts(0.145)
+    o = new_mesh_obj(f'OrbitCube_{k}', v, f, mat_orb)
+    ORBIT_OBJS.append(o)
+
+
+def update_props(pose_spec):
+    prop = pose_spec.get('prop')
+    M = _body_delta_matrix()
+    for o in LAPTOP_OBJS:
+        o.hide_render = (prop != 'laptop')
+    if prop == 'laptop':
+        sit_drop = pose_spec.get('body', {}).get('loc', (0.0, 0.0, 0.0))[1]
+        for o in LAPTOP_OBJS:
+            o.matrix_world = Matrix.Translation((0.0, 0.0, sit_drop * 0.25)) @ LAPTOP_REST[o]
+    else:
+        for o in LAPTOP_OBJS:
+            o.matrix_world = LAPTOP_REST[o]
+    orb_col = pose_spec.get('orbit_color') or SK['core_emit']
+    bsdf_o = mat_orb.node_tree.nodes.get('Principled BSDF')
+    bsdf_o.inputs['Emission Color'].default_value = srgb_lin(orb_col) + [1.0]
+    bsdf_o.inputs['Base Color'].default_value = srgb_lin(orb_col) + [1.0]
+    oa = float(pose_spec.get('orbit', 0.0))
+    for k, o in enumerate(ORBIT_OBJS):
+        o.hide_render = (prop != 'orbit')
+        if prop == 'orbit':
+            ang = oa + k * (2.0 * math.pi / 3.0)
+            # 绕身体胸前环行（SDF 空间），再随 body 矩阵平移（但不随 body 360 打转跑太远，保持绕身体自身转）
+            ox = 0.82 * math.cos(ang)
+            oz = 1.24 + 0.30 * math.sin(ang)
+            oy = 0.80 + 0.14 * math.sin(ang * 2.0)
+            loc_bl = Vector(to_bl((ox, oy, oz)))
+            body_m = M @ Matrix.Translation(loc_bl)
+            o.matrix_world = body_m @ Matrix.Rotation(ang * 2.0, 4, 'Z') @ Matrix.Diagonal((1.0, 1.0, 1.0, 1.0))
+
+
+LAPTOP_REST = {o: o.matrix_world.copy() for o in LAPTOP_OBJS}
+for o in LAPTOP_OBJS + ORBIT_OBJS:
+    o.hide_render = True
+
 # ---------------- 眼睛（跟随 body 骨骼的独立小件） ----------------
 EYE_OBJS = {}
 EYE_R = CFG['eye_radius']
@@ -469,7 +583,7 @@ def update_core(spec):
 
 # ---------------- 姿态 ----------------
 def P(**kw):
-    p = {'body': {}, 'legs': {}, 'ears': {}, 'tail': [None] * 4, 'eyes': {'mode': 'bead'}, 'core': None}
+    p = {'body': {}, 'legs': {}, 'ears': {}, 'tail': [None] * 4, 'eyes': {'mode': 'bead'}, 'core': None, 'prop': None}
     p.update(kw)
     return p
 
@@ -505,10 +619,13 @@ def apply_pose(p):
         pb = arm.pose.bones['leg_' + leg['name']]
         sgn = 1.0 if leg['x'] > 0 else -1.0
         pb.rotation_euler = (rad(-fore), 0.0, rad(sgn * side))
+    ear_damp = 0.35 if args.ear == 'fold' else 1.0   # 垂耳动作摆动幅度收敛，避免耳朵往上翘成立耳
     for tag, sgn in (('L', 1.0), ('R', -1.0)):
         e = (p.get('ears') or {}).get(tag) or ((0.0, 0.0), (0.0, 0.0))
-        arm.pose.bones[f'ear_{tag}1'].rotation_euler = (rad(e[0][0]), 0.0, rad(sgn * e[0][1]))
-        arm.pose.bones[f'ear_{tag}2'].rotation_euler = (rad(e[1][0]), 0.0, rad(sgn * e[1][1]))
+        ex1, ey1 = e[0][0] * ear_damp, e[0][1] * ear_damp
+        ex2, ey2 = e[1][0] * ear_damp, e[1][1] * ear_damp
+        arm.pose.bones[f'ear_{tag}1'].rotation_euler = (rad(ex1), 0.0, rad(sgn * ey1))
+        arm.pose.bones[f'ear_{tag}2'].rotation_euler = (rad(ex2), 0.0, rad(sgn * ey2))
     tl = p.get('tail') or [None] * 4
     for k in range(4):
         v = tl[k] or (0.0, 0.0)
@@ -516,6 +633,7 @@ def apply_pose(p):
     bpy.context.view_layer.update()
     update_eyes(p.get('eyes') or {'mode': 'bead'})
     update_core(p.get('core'))
+    update_props(p)
 
 
 # ---------------- 动作库（t ∈ [0,1)） ----------------
@@ -669,23 +787,134 @@ def anim_lie(t):
     )
 
 
+def anim_pace(t):
+    """原地打转思考：绕竖直偏航轴 360° 转圈踱步，首尾无缝。"""
+    step = math.sin(2 * math.pi * 4 * t)
+    bob = 0.022 * abs(step)
+    return P(
+        body=dict(loc=(0.0, bob, 0.0), rot=(6.0, 360.0 * t, 3.0 * math.sin(2 * math.pi * 2 * t)), scale=1.0),
+        legs={'fl': (24.0 * step, 0.0), 'br': (24.0 * step, 0.0), 'fr': (-24.0 * step, 0.0), 'bl': (-24.0 * step, 0.0)},
+        ears={'L': ((6.0, 4.0), (4.0, 0.0)), 'R': ((6.0, -4.0), (4.0, 0.0))},
+        tail=[(4.0, 12.0 * math.sin(2 * math.pi * 4 * t - 0.5 * k)) for k in range(4)],
+        eyes={'mode': 'half'},
+        core=(SK['core_emit'], 2.4 + 2.0 * abs(math.sin(2 * math.pi * 2 * t))),
+    )
+
+
+def anim_work(t):
+    """坐下来抱电脑办公：后臀坐下、前蹄在笔记本键盘上交替敲击、认真盯屏。"""
+    k1 = math.sin(2 * math.pi * 6 * t)
+    k2 = math.sin(2 * math.pi * 6 * t + math.pi)
+    s = math.sin(2 * math.pi * t)
+    return P(
+        body=dict(loc=(0.0, -0.21 + 0.006 * s, 0.06), rot=(12.0 + 1.4 * s, 1.8 * math.sin(2 * math.pi * 2 * t), 0.0), scale=1.0),
+        legs={'fl': (56.0 + 6.0 * k1, 8.0), 'fr': (56.0 + 6.0 * k2, -8.0),
+              'bl': (-26.0, 36.0), 'br': (-26.0, 36.0)},
+        ears={'L': ((8.0, 2.0 * s), (4.0, 0.0)), 'R': ((8.0, -2.0 * s), (4.0, 0.0))},
+        tail=[(-4.0, 8.0 * math.sin(2 * math.pi * 2 * t - 0.5 * k)) for k in range(4)],
+        eyes={'mode': 'line' if 0.84 <= t < 0.90 else 'bead'},
+        core=('#5CE6FF', 3.4),
+        prop='laptop',
+    )
+
+
+def anim_mem(t):
+    """Memory Core：捧起记忆光球、数据块绕身体环行检索。"""
+    s = math.sin(2 * math.pi * t)
+    return P(
+        body=dict(loc=(0.0, 0.012 * s, 0.0), rot=(3.0 + 2.0 * s, 6.0 * math.sin(2 * math.pi * t), 0.0), scale=1.0),
+        legs={'fl': (54.0 + 4.0 * s, -8.0), 'fr': (54.0 + 4.0 * s, 8.0), 'bl': (0.0, 0.0), 'br': (0.0, 0.0)},
+        ears={'L': ((-6.0, 3.0), (-4.0, 0.0)), 'R': ((-6.0, -3.0), (-4.0, 0.0))},
+        tail=[(4.0, 10.0 * s) for _ in range(4)],
+        eyes={'mode': 'wide'},
+        core=('#4FE8FF', 4.2),
+        prop='orbit', orbit=2.0 * math.pi * t, orbit_color='#4FE8FF',
+    )
+
+
+def anim_search(t):
+    """Search Core：举蹄探索、左右张望寻找信息。"""
+    look = math.sin(2 * math.pi * t)
+    probe = math.sin(4 * math.pi * t)
+    return P(
+        body=dict(loc=(0.0, 0.01 * abs(probe), 0.0), rot=(-4.0, 26.0 * look, 2.0 * look), scale=1.02),
+        legs={'fl': (42.0 + 14.0 * probe, 10.0), 'fr': (8.0, 0.0), 'bl': (0.0, 0.0), 'br': (0.0, 0.0)},
+        ears={'L': ((-10.0, 6.0), (-6.0, 0.0)), 'R': ((4.0, -4.0), (4.0, 0.0))},
+        tail=[(4.0, 12.0 * math.sin(4 * math.pi * t - 0.5 * k)) for k in range(4)],
+        eyes={'mode': 'wide'},
+        core=('#62B8FF', 3.8),
+    )
+
+
+def anim_policy(t):
+    """Policy / 审批：端正举手请求用户拍板，琥珀色核心呼吸提示。"""
+    s = math.sin(2 * math.pi * t)
+    return P(
+        body=dict(loc=(0.0, 0.015 + 0.008 * s, 0.0), rot=(-5.0, 0.0, 2.0 * s), scale=1.03),
+        legs={'fl': (104.0 + 6.0 * s, 4.0), 'fr': (6.0, 0.0), 'bl': (0.0, 0.0), 'br': (0.0, 0.0)},
+        ears={'L': ((-8.0, 5.0), (-4.0, 0.0)), 'R': ((8.0, -4.0), (6.0, 0.0))},
+        tail=[(2.0, 5.0 * s) for _ in range(4)],
+        eyes={'mode': 'wide'},
+        core=('#FFB020', 3.2 + 1.8 * abs(s)),
+    )
+
+
+def anim_charge(t):
+    """Energy Core 充能：趴坐闭眼充能，翠绿能量光点环绕。"""
+    s = math.sin(2 * math.pi * t)
+    return P(
+        body=dict(loc=(0.0, SLEEP_DROP * 0.72 + 0.008 * s, 0.0), rot=(-4.0, 0.0, 0.0), scale=1.0 + 0.015 * s),
+        legs={k: (v[0] * 0.72, v[1] * 0.9) for k, v in SPLOOT.items()},
+        ears={'L': ((10.0, -2.0), (4.0, 0.0)), 'R': ((10.0, 2.0), (4.0, 0.0))},
+        tail=[(-4.0, 4.0 * s) for _ in range(4)],
+        eyes={'mode': 'arc'},
+        core=('#3DFF9E', 2.5 + 2.5 * (0.5 + 0.5 * s)),
+        prop='orbit', orbit=2.0 * math.pi * t, orbit_color='#3DFF9E',
+    )
+
+
+def anim_run(t):
+    """全方向奔跑：前倾冲刺、大跨步对角飞奔、垂耳向后弹跳。"""
+    ph = 2 * math.pi * 2 * t
+    s = math.sin(ph)
+    c = math.cos(2 * math.pi * t)
+    air = abs(math.sin(math.pi * 4 * t))
+    return P(
+        body=dict(loc=(0.0, 0.07 * air - 0.01, 0.0), rot=(17.0 + 3.0 * math.sin(ph), 0.0, 4.5 * c), scale=1.0),
+        legs={'fl': (54.0 * s, 0.0), 'br': (48.0 * s, 0.0), 'fr': (-54.0 * s, 0.0), 'bl': (-48.0 * s, 0.0)},
+        ears={'L': ((16.0 + 10.0 * air, 3.0), (10.0 * air, 0.0)), 'R': ((16.0 + 10.0 * air, -3.0), (10.0 * air, 0.0))},
+        tail=[(10.0 + 8.0 * math.sin(ph - 0.4 * k), 4.0) for k in range(4)],
+        eyes={'mode': 'bead'},
+        core=(SK['core_emit'], 3.4),
+    )
+
+
 ANIMS = {
-    'idle': (60, 20, anim_idle),
-    'listen': (36, 20, anim_listen),
-    'think': (36, 20, anim_think),
-    'happy': (40, 24, anim_happy),
-    'roll': (72, 30, anim_roll),
-    'lie': (24, 24, anim_lie),
-    'sleep': (60, 20, anim_sleep),
-    'wake': (40, 24, anim_wake),
-    'error': (36, 20, anim_error),
-    'walk': (24, 20, anim_walk),
+    'idle': (32, 20, anim_idle),
+    'listen': (20, 20, anim_listen),
+    'think': (20, 20, anim_think),
+    'happy': (28, 24, anim_happy),
+    'roll': (32, 24, anim_roll),
+    'lie': (16, 20, anim_lie),
+    'sleep': (28, 20, anim_sleep),
+    'wake': (24, 24, anim_wake),
+    'error': (20, 20, anim_error),
+    'walk': (16, 20, anim_walk),
+    'pace': (28, 20, anim_pace),
+    'work': (24, 24, anim_work),
+    'mem': (24, 20, anim_mem),
+    'search': (20, 20, anim_search),
+    'policy': (20, 20, anim_policy),
+    'charge': (24, 20, anim_charge),
+    'run': (16, 24, anim_run),
 }
 POSES = {'rest': P(), 'sleep': anim_sleep(0.0), 'roll_mid': anim_roll(0.45), 'roll_side': anim_roll(0.28),
          'happy': anim_happy(0.5), 'think': anim_think(0.0), 'error': anim_error(0.2), 'walk': anim_walk(0.25),
          'listen': anim_listen(0.0), 'wake': anim_wake(0.5), 'lie': anim_lie(0.5), 'lie_end': anim_lie(1.0),
          'roll_a': anim_roll(0.15), 'roll_b': anim_roll(0.35), 'roll_c': anim_roll(0.55), 'roll_d': anim_roll(0.70),
-         'roll_e': anim_roll(0.85), 'happy_land': anim_happy(0.92), 'wake_end': anim_wake(0.95), 'think_b': anim_think(0.5)}
+         'roll_e': anim_roll(0.85), 'happy_land': anim_happy(0.92), 'wake_end': anim_wake(0.95), 'think_b': anim_think(0.5),
+         'pace': anim_pace(0.12), 'work': anim_work(0.2), 'mem': anim_mem(0.2), 'search': anim_search(0.2),
+         'policy': anim_policy(0.2), 'charge': anim_charge(0.2), 'run': anim_run(0.25)}
 
 # ---------------- 灯光 / 相机 / 渲染 ----------------
 def area_light(name, loc, energy, size, color='#FFFFFF'):
@@ -744,7 +973,7 @@ scene.render.engine = 'CYCLES'
 scene.cycles.device = 'CPU'
 scene.cycles.samples = args.samples
 scene.cycles.use_adaptive_sampling = True
-scene.cycles.adaptive_threshold = 0.03
+scene.cycles.adaptive_threshold = 0.035
 scene.cycles.use_denoising = True
 scene.cycles.denoiser = 'OPENIMAGEDENOISE'
 scene.render.film_transparent = True
@@ -782,14 +1011,12 @@ elif args.mode == 'frames':
         suffix = '' if abs(args.az - 10.0) < 0.5 else f'_az{int(round(args.az))}'
         out = ROOT / 'frames' / f'{args.skin}_{args.ear}{suffix}'
     set_cam('pet')
-    meta_path = out / 'meta.json'
-    meta = json.loads(meta_path.read_text(encoding='utf-8')) if meta_path.exists() else {'anims': {}}
-    meta.setdefault('anims', {})
+    frag_anims = {}
     t0 = time.time()
     done = 0
     for name in names:
         n, fps, fn = ANIMS[name]
-        meta['anims'][name] = dict(frames=n, fps=fps)
+        frag_anims[name] = dict(frames=n, fps=fps)
         for i in range(n):
             if i % args.every != 0:
                 continue
@@ -797,8 +1024,12 @@ elif args.mode == 'frames':
             render_to(out / name / f'{i:03d}.png')
             done += 1
         print(f'[pig3d] {name}: {n} frames ({time.time() - t0:.0f}s total)', flush=True)
-    meta.update(res=args.res, skin=args.skin, ear=args.ear)
-    meta_path.write_text(json.dumps(meta, indent=1), encoding='utf-8')
+        # 每完成一个动作立即原子落盘分片，避免崩溃丢进度或并发抢写 meta.json
+        mkey = args.meta_key or '_'.join(names)
+        fp = out / f'meta_fragment_{mkey}.json'
+        tmp_fp = out / f'meta_fragment_{mkey}.json.tmp.{os.getpid()}'
+        tmp_fp.write_text(json.dumps({'anims': frag_anims, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'az': args.az}, indent=1), encoding='utf-8')
+        tmp_fp.replace(fp)
     print(f'[pig3d] frames done: {done} renders in {time.time() - t0:.0f}s', flush=True)
 elif args.mode == 'turn':
     # 转向过渡帧：方位角 0..35 每 3° 一帧（负角度由播放器镜像），idle / walk 各一套姿态

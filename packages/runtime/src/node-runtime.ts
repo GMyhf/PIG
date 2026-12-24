@@ -41,6 +41,11 @@ import { ChatCore } from './chat-core.js';
 import { AnalysisCore } from './analysis-core.js';
 import { PetOrchestrator, CameraManager } from './pet-camera-core.js';
 import { CapabilityRegistry, CapabilityGateway } from './capability.js';
+import { MemoryExtractor } from './memory-extractor.js';
+import { createPowerPcSampler } from './power-sampler.js';
+import { loadOrCreateVaultIdentity } from './setup-core.js';
+import { LanDiscovery } from './lan-discovery.js';
+import { signRequestHeaders } from './node-transport-auth.js';
 import { RuntimeHttpServer } from './http-server.js';
 
 export interface NodeRuntimeOptions {
@@ -328,8 +333,12 @@ export class NodeRuntime {
   readonly search: SearchCore;
   readonly chat: ChatCore;
   readonly analysis: AnalysisCore;
+  readonly memoryExtractor: MemoryExtractor;
   readonly pet: PetOrchestrator;
   readonly camera: CameraManager;
+  readonly discoveredLanPeers: Map<string, Record<string, unknown>> = new Map();
+  lanDiscovery?: LanDiscovery;
+  private calcProbeTimer?: NodeJS.Timeout;
 
   readonly unitWrappersDir: string;
   codeExecHost: SubprocessUnitHost;
@@ -394,6 +403,14 @@ export class NodeRuntime {
     }
 
     this.vault = new CredentialVault({ dir: path.join(this.dataDir, 'vault'), protection: 'file_key' });
+    try {
+      // 真实 Windows DPAPI 保护迁移（自检失败或非 Windows 自动安全保留 file_key；已在副本实测原秘密保留）
+      if ((this.vault as any).getProtectionMeta?.().effectiveProtection !== 'dpapi') (this.vault as any).upgradeProtection?.('dpapi');
+    } catch { /* non-fatal: keep file_key */ }
+    try {
+      // SetupCore 与 NodeRuntime 共用同一身份密钥（存入 Vault，保持既有公钥不变）
+      loadOrCreateVaultIdentity(this.vault, this.dataDir);
+    } catch { /* non-fatal */ }
     this.policy = new PolicyEngine({
       db: this.db,
       keyPair: { publicKeyPem, privateKeyPem },
@@ -442,7 +459,7 @@ export class NodeRuntime {
     const bgeModelReady = fs.existsSync(path.join(bgeResolvedDir, 'config.json')) || fs.existsSync(path.join(bgeResolvedDir, 'onnx'));
     const useTransformersEmbed = embCfg.backend !== 'hash-fallback'
       && (embCfg.backend === 'transformers' || (bgeModelReady && Boolean(tfMjsPath)));
-    this.embeddingModelId = useTransformersEmbed ? String(embCfg.modelId || 'bge-m3-local-onnx') : DEFAULT_HASH_MODEL_ID;
+    this.embeddingModelId = useTransformersEmbed ? String(embCfg.modelId || 'Xenova/bge-m3') : DEFAULT_HASH_MODEL_ID;
     if (useTransformersEmbed) {
       const bgeModelDir = bgeResolvedDir;
       let unitEntryPath = '';
@@ -508,7 +525,17 @@ export class NodeRuntime {
       },
     });
 
-    this.data = new DataCore({ dir: path.join(this.dataDir, 'data-core'), nodeId: this.nodeId, hlc: this.hlc });
+    this.data = new DataCore({
+      dir: path.join(this.dataDir, 'data-core'), nodeId: this.nodeId, hlc: this.hlc,
+      policy: this.policy,
+      embed: async (texts: string[]) => {
+        try {
+          const r: any = await this.gateway.invoke('ai.pig.embedding.embed', { texts }, { timeoutMs: 30000, silent: true });
+          const vecs = r?.vectors ?? r;
+          return Array.isArray(vecs) ? vecs.map((v: any) => Array.from(v as ArrayLike<number>)) : [];
+        } catch { return []; }
+      },
+    } as any);
 
     this.context = new ContextManager({
       nodeId: this.nodeId,
@@ -585,8 +612,13 @@ export class NodeRuntime {
       events: this.events,
     });
     this.energy = new EnergyCore({ nodeId: this.nodeId, db: this.db });
+    try {
+      (this.energy as any).setPowerSampler(createPowerPcSampler({ nodeId: this.nodeId }) as any);
+    } catch { /* keep snapshot/report fallback */ }
     this.calc = new CalcCore({ nodeId: this.nodeId, energy: this.energy, gateway: this.gateway, db: this.db });
     (this.gateway as any).calc = this.calc;
+    (this.gateway as any).energy = this.energy;
+    try { void (this.calc as any).probeLocalResources?.()?.catch?.(() => {}); } catch { /* non-fatal */ }
 
     // Policy enforcement is centralized in CapabilityGateway (single place that checks descriptor
     // riskClass/permissions and atomically consumes Once permits). Not passing policy here avoids
@@ -619,7 +651,13 @@ export class NodeRuntime {
       workflow: this.workflow,
       gateway: this.gateway,
       quietHours: this.config.quietHours,
-    });
+      onReminder: async (info: any) => {
+        // 纯提醒规则到点经 DisplayCore（内部再走 Life 免打扰/冷却抑制链）真实投递
+        await this.display.sendNotification({
+          title: info.title || 'PIG 日程提醒', body: info.body, category: 'schedule', urgency: info.urgency || 'normal',
+        });
+      },
+    } as any);
     this.display = new DisplayCore({
       db: this.db,
       events: this.events,
@@ -634,7 +672,10 @@ export class NodeRuntime {
       events: this.events,
       db: this.db,
       connectorsDir: path.join(this.dataDir, 'connectors'),
-    });
+      registerCapability: (capId: string, handler: any) => {
+        this.registerConnectorGatewayCapability(capId, handler);
+      },
+    } as any);
     try {
       if (typeof createBuiltinConnectors === 'function') {
         const builtins = createBuiltinConnectors({ fileAllowedRoots: [this.dataDir, process.cwd()] }) || [];
@@ -650,6 +691,16 @@ export class NodeRuntime {
       this.logger.warn?.({ err }, 'createBuiltinConnectors unavailable');
     }
 
+    // 兜底确保所有已注册 connector 的 op（含 search）都进了能力网关（official_plugin）
+    try {
+      for (const d of (this.connector.listCapabilityDescriptors?.() || []) as any[]) {
+        if (!this.capabilities.resolve(d.capabilityId, this.nodeId)) {
+          const capId = d.capabilityId;
+          this.registerConnectorGatewayCapability(capId, (input: any, ctx: any) => this.connector.executeOp(d.connectorId, d.opId, input, { ...ctx, policyEnforcedByGateway: true }));
+        }
+      }
+    } catch { /* non-fatal */ }
+
     const EvolutionCtor: any = (EvolutionModule as any).EvolutionCore ?? EvolutionFallback;
     this.evolution = new EvolutionCtor({
       db: this.db,
@@ -658,6 +709,12 @@ export class NodeRuntime {
       policy: this.policy,
       dataDir: path.join(this.dataDir, 'evolution'),
     });
+    try {
+      (this.connector as any).setOutcomeListener?.((info: any) => {
+        if (info?.errorCode === 'CONNECTOR_NOT_FOUND') return;
+        void Promise.resolve((this.evolution as any)?.recordConnectorOutcome?.(info)).catch(() => {});
+      });
+    } catch { /* non-fatal */ }
 
     this.modelStore = new ModelStore({ modelsDir: path.join(this.dataDir, 'models') });
     this.packageManager = new PackageManager({ unitsDir: path.join(this.dataDir, 'units') });
@@ -680,16 +737,40 @@ export class NodeRuntime {
       dataDir: path.join(this.dataDir, 'remote'),
       db: this.db,
     });
-    this.search = new SearchCore({ dataCore: this.data, memory: this.memory });
+    this.search = new SearchCore({ dataCore: this.data, memory: this.memory, connectorManager: this.connector });
     this.chat = new ChatCore({
       db: this.db,
       dataDir: path.join(this.dataDir, 'chat'),
       dataCore: this.data,
       events: this.events,
-    });
+      provider: this.provider,
+      memory: this.memory,
+    } as any);
     this.analysis = new AnalysisCore({ provider: this.provider });
+    this.memoryExtractor = new MemoryExtractor({ provider: this.provider, memory: this.memory, dataCore: this.data } as any);
     this.pet = new PetOrchestrator({ policy: this.policy });
-    this.camera = new CameraManager();
+    try {
+      (this.pet as any).setVoiceHandlers?.({
+        asr: async (audioBase64: string) => ({ text: await this.transcribeWav({ audioBase64 }) }),
+        chat: async (text: string) => (await this.chat.chat({ text })).reply,
+      });
+    } catch { /* non-fatal */ }
+    this.camera = new CameraManager({ idleTimeoutMs: 120_000, dataCore: this.data, policy: this.policy } as any);
+    try {
+      (this.gateway as any).signRemoteRequest = (method: string, url: string, bodyObj: unknown) => {
+        const u = new URL(url);
+        // 仅对已 SAS 互信的对端附带签名头（未互信对端保持兼容，非 loopback 服务端仍强制要求签名）
+        const bodyTarget = String((bodyObj as any)?.targetNodeId || '');
+        const peers = (this.remote as any).getPeers?.() || [];
+        const trusted = peers.find((p: any) => p.sasVerified && (
+          (bodyTarget && p.nodeId === bodyTarget) ||
+          (Array.isArray(p.endpoints) && p.endpoints.some((ep: any) => String(ep?.url || ep).includes(u.host)))
+        ));
+        if (!trusted && !(this.config as any).requireSignedRemote) return {};
+        const pathname = u.pathname;
+        return signRequestHeaders(this.remote, pathname, bodyObj, { method }) as unknown as Record<string, string>;
+      };
+    } catch { /* non-fatal */ }
 
     // Subprocess Unit Hosts (lazy fork on first execute; pre-started in start()).
     this.unitWrappersDir = path.join(this.dataDir, 'unit-wrappers');
@@ -774,12 +855,47 @@ export class NodeRuntime {
     }
   }
 
+  private registerConnectorGatewayCapability(capId: string, handler: (input: any, ctx?: any) => any): void {
+    let desc: any;
+    try { desc = (this.connector?.listCapabilityDescriptors?.() || []).find((x: any) => x.capabilityId === capId); } catch { /* ignore */ }
+    const rcRaw = String(desc?.riskClass || 'local_write');
+    const riskClass = rcRaw === 'read_only' ? 'read_only' : (rcRaw === 'irreversible' ? 'irreversible' : 'local_write');
+    this.registerCapability({
+      capabilityId: capId,
+      riskClass,
+      deliveryClass: 'official_plugin',
+      timeoutMs: 30_000,
+      handler: async (input: any, ctx: any) => {
+        const r: any = await handler(input, { ...ctx, policyEnforcedByGateway: true });
+        if (r && typeof r === 'object' && r.ok === false) {
+          throw new PigException(String(r.error?.code || r.code || 'PIG_UPSTREAM_ERROR'), String(r.error?.message || r.message || `Connector ${capId} 执行失败`), { details: r.error ?? r });
+        }
+        return r && typeof r === 'object' && 'output' in r ? r.output : r;
+      },
+    }, { networkDependency: 'online_optional' });
+  }
+
+  /** 语音转写公共入口：支持 wavPath 或 audioBase64（自动落盘 wav 交给真实 sherpa 子进程）。 */
+  async transcribeWav(input: { wavPath?: string; audioBase64?: string }): Promise<string> {
+    let wavPath = input.wavPath;
+    if (!wavPath && input.audioBase64) {
+      const cleanB64 = input.audioBase64.replace(/^data:audio\/[^;]+;base64,/, '');
+      const dir = path.join(this.dataDir, 'voice');
+      fs.mkdirSync(dir, { recursive: true });
+      wavPath = path.join(dir, `asr_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.wav`);
+      fs.writeFileSync(wavPath, Buffer.from(cleanB64, 'base64'));
+    }
+    if (!wavPath) throw new PigException('PIG_INVALID_ARGUMENT', '语音转写需要 wavPath 或 audioBase64');
+    const out: any = await this.gateway.invoke('ai.pig.asr.transcribe', { wavPath }, { timeoutMs: 120_000 });
+    return String(out?.text ?? out?.transcript ?? '').trim();
+  }
+
   private registerBuiltinCapabilities(): void {
     if (this.builtinsRegistered) return;
     this.builtinsRegistered = true;
 
     // Memory / Data / Context local core capabilities (smooth default local calls).
-    this.registerCapability({ capabilityId: 'memory.propose', riskClass: 'read_only', handler: (input: any) => this.memory.propose({ subject: { type: 'user', id: 'user_local' }, sourceKind: 'user_stated', ...(input || {}) }) });
+    this.registerCapability({ capabilityId: 'memory.propose', riskClass: 'read_only', handler: (input: any) => this.memory.propose({ subject: { type: 'user', id: 'user_local' }, ...(input || {}), sourceKind: (input as any)?.sourceKind || 'tool_derived' }) });
     this.registerCapability({ capabilityId: 'memory.query', riskClass: 'read_only', handler: (input: any) => this.memory.query(input || {}) });
     this.registerCapability({ capabilityId: 'memory.graph', riskClass: 'read_only', handler: (input: any) => Promise.resolve(this.memory.graphQuery(input || {})) });
     this.registerCapability({ capabilityId: 'memory.feedback', riskClass: 'read_only', handler: (input: any) => this.memory.feedback(input || {}) });
@@ -812,6 +928,21 @@ export class NodeRuntime {
         { networkDependency: 'online_optional', modelReady: true },
       );
     }
+
+    // Federated search / task decomposition / agent delegation capabilities (official_core)
+    this.registerCapability({ capabilityId: 'search.query', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 15_000, handler: (input: any) => this.search.search(input || {}) });
+    this.registerCapability({ capabilityId: 'analysis.decompose', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 30_000, handler: (input: any) => this.analysis.decomposeTask(input || { text: '' }) });
+    this.registerCapability({ capabilityId: 'agent.delegate', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 120_000, handler: (input: any) => (this.agent as any).delegate(input || {}) });
+    // Calc 跨机迁移前确认停止旧节点执行（内部控制接口，避免触发二次交互审批导致迁移死锁）
+    this.registerCapability({
+      capabilityId: 'task.stop', riskClass: 'read_only', deliveryClass: 'official_core',
+      handler: async (input: any) => {
+        const tid = String(input?.taskId || '');
+        if (!tid) return { stopped: false, reason: 'taskId_required' };
+        try { await Promise.resolve((this.workflow as any).cancel(tid, { reason: 'calc_migrate_stop' })); } catch { /* already terminal */ }
+        return { stopped: true, taskId: tid, attemptId: input?.attemptId, fencingToken: input?.fencingToken };
+      },
+    });
 
     // Subprocess Unit capabilities.
     this.registerCapability(
@@ -868,6 +999,20 @@ export class NodeRuntime {
   private registerLifecycleModules(): void {
     if (this.lifecycleRegistered) return;
     this.lifecycleRegistered = true;
+    this.lifecycle.register({
+      id: 'routine-and-events-core',
+      dependsOn: [],
+      start: async () => {
+        // 启动日程定时触发器（旧版从不启动导致日程永远不到点）与 EventBus 后台投递定时器
+        try { (this.routine as any).startTimer(5_000); } catch { /* ignore */ }
+        try { (this.events as any).startAutoFlush?.({ intervalMs: 3000 }); } catch { /* ignore */ }
+        try { void Promise.resolve((this.energy as any).getPowerSnapshot?.()).catch(() => {}); } catch { /* ignore */ }
+      },
+      stop: async () => {
+        try { (this.routine as any).stopTimer(); } catch { /* ignore */ }
+        try { (this.events as any).stopAutoFlush?.(); } catch { /* ignore */ }
+      },
+    });
     this.lifecycle.register({
       id: 'subprocess-units',
       dependsOn: [],
@@ -937,6 +1082,23 @@ export class NodeRuntime {
     if (httpPort !== undefined) {
       await this.startHttpServer(httpPort, '127.0.0.1');
     }
+    try {
+      // UDP 局域网节点自动发现（广播 endpoint/公钥指纹；只记录候选，不自动互信，配对仍需 SAS）
+      this.lanDiscovery = new LanDiscovery({
+        nodeId: this.nodeId,
+        endpointUrl: this.httpUrl || '',
+        pubKeyPem: this.remote.publicKeyPem,
+        intervalMs: 5000,
+        onPeer: (peer: any) => {
+          this.discoveredLanPeers.set(String(peer.nodeId), { ...peer, discoveredAt: new Date().toISOString() });
+        },
+      } as any);
+      await Promise.resolve(this.lanDiscovery.start());
+    } catch { this.lanDiscovery = undefined; }
+    this.calcProbeTimer = setInterval(() => {
+      try { void (this.calc as any).probeLocalResources?.()?.catch?.(() => {}); } catch { /* ignore */ }
+    }, 60_000);
+    this.calcProbeTimer.unref?.();
     return this;
   }
 
@@ -990,6 +1152,8 @@ export class NodeRuntime {
     this.stoppedFlag = true;
     this.started = false;
     try { this.routine.stopTimer(); } catch { /* ignore */ }
+    try { this.lanDiscovery?.stop(); } catch { /* ignore */ }
+    if (this.calcProbeTimer) { clearInterval(this.calcProbeTimer); this.calcProbeTimer = undefined; }
 
     if (this.l2RpcServer) {
       try { await this.l2RpcServer.stop(); } catch { /* ignore */ }
@@ -1017,6 +1181,7 @@ export class NodeRuntime {
     callOn(this.remote, 'close');
     callOn(this.chat, 'close');
     callOn(this.evolution, 'close');
+    callOn(this.events, 'stopAutoFlush');
     callOn(this.events, 'close');
     callOn(this.policy, 'close');
     // DataCore owns manifest.db and search index DB handles — must close before directory removal.

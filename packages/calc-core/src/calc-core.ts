@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { evaluateDataFlow, PigException, toPigException } from '@pig/contract';
 import { SqliteDb } from '@pig/storage';
 import type {
@@ -16,9 +18,62 @@ import type {
 
 interface EnergyLike {
   getEnergyConstraint?: (opts?: Record<string, unknown>) => any;
+  assertEnergyAllowed?: (opts?: Record<string, unknown>) => any;
+  reserveEnergy?: (input: { taskId: string; energyWh: number; ttlMs?: number }) => any;
+  settleReservation?: (id: string, actualWh: number, opts?: Record<string, unknown>) => any;
+  releaseReservation?: (id: string, actualWh?: number) => any;
+  recordExecutionEnergy?: (input: Record<string, unknown>) => any;
   getPowerSnapshot?: () => any;
   getMode?: () => any;
   estimateTaskEnergy?: (profile?: Record<string, unknown>) => any;
+}
+
+export interface LocalResourceSnapshot {
+  deliveryClass: 'official_core';
+  nodeId: string;
+  cpuModel: string;
+  cpuCores: number;
+  logicalCores: number;
+  cpuUtil: number | null;
+  loadAvg: number[];
+  totalMemBytes: number;
+  freeMemBytes: number;
+  memAvailableBytes: number;
+  totalMemoryMb: number;
+  freeMemoryMb: number;
+  availableMemoryMb: number;
+  gpuModels: string[];
+  gpus: string[];
+  collectedAt: string;
+}
+
+export interface CalcTaskRecord {
+  taskId: string;
+  attemptId: number;
+  fencingToken: number;
+  nodeId: string;
+  capabilityId: string;
+  status: string;
+  checkpointRef: string | null;
+  updatedAt: string;
+  // snake_case aliases matching calc_tasks columns
+  task_id: string;
+  attempt_id: number;
+  fencing_token: number;
+  node_id: string;
+  capability_id: string;
+  checkpoint_ref: string | null;
+  updated_at: string;
+}
+
+export interface MigrateTaskOptions {
+  checkpointRef?: string;
+  capabilityId?: string;
+  input?: unknown;
+  timeoutMs?: number;
+  stopTimeoutMs?: number;
+  stopCapabilityId?: string;
+  skipInvoke?: boolean;
 }
 
 interface PowerInfo {
@@ -76,6 +131,43 @@ const MIGRATIONS = [
         meta_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+    `,
+  },
+  {
+    version: 5501,
+    name: 'calc_core_tasks',
+    sql: `
+      CREATE TABLE IF NOT EXISTS calc_tasks (
+        task_id TEXT PRIMARY KEY,
+        attempt_id INTEGER NOT NULL DEFAULT 1,
+        fencing_token INTEGER NOT NULL DEFAULT 1,
+        node_id TEXT NOT NULL,
+        capability_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        checkpoint_ref TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS calc_task_attempts (
+        task_id TEXT NOT NULL,
+        attempt_id INTEGER NOT NULL,
+        node_id TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        checkpoint_ref TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (task_id, attempt_id)
+      );
+      CREATE TABLE IF NOT EXISTS calc_task_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        attempt_id INTEGER NOT NULL,
+        node_id TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL,
+        event TEXT NOT NULL,
+        detail_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_calc_tasks_node_status ON calc_tasks(node_id, status);
     `,
   },
 ];
@@ -835,15 +927,31 @@ export class CalcCore {
       }
     }
 
-    const resultCandidates: PlacementCandidateScore[] = orderedCandidates.map((c) => ({
-      nodeId: c.nodeId,
-      score: c.score,
-      cost: c.cost,
-      priorityTier: c.priorityTier,
-      reasons: usedLayer === 'L2' && c.nodeId === selected.nodeId
-        ? [`selected by L2 llmRanker: ${reason}`, ...c.reasons]
-        : c.reasons,
-    }));
+    const resultCandidates: PlacementCandidateScore[] = orderedCandidates.map((c) => {
+      const epRaw = c.meta.endpointUrl ?? c.descriptor.endpointUrl;
+      const endpointUrl = typeof epRaw === 'string' && epRaw ? epRaw : undefined;
+      const resourceSnapshot = (c.meta.resourceSnapshot ?? c.descriptor.resourceSnapshot ?? {
+        availableMemoryMb: c.meta.availableMemoryMb ?? null,
+        totalMemoryMb: c.meta.totalMemoryMb ?? null,
+        cpuModel: c.meta.cpuModel ?? null,
+        cpuCores: c.meta.cpuCores ?? null,
+        gpuModels: c.meta.gpuModels ?? c.meta.gpus ?? [],
+        powerSource: c.power.powerSource,
+        soc: c.power.soc,
+        thermalStatus: c.power.thermalStatus,
+      }) as Record<string, unknown> | null;
+      return {
+        nodeId: c.nodeId,
+        score: c.score,
+        cost: c.cost,
+        priorityTier: c.priorityTier,
+        reasons: usedLayer === 'L2' && c.nodeId === selected.nodeId
+          ? [`selected by L2 llmRanker: ${reason}`, ...c.reasons]
+          : c.reasons,
+        ...(endpointUrl !== undefined ? { endpointUrl } : {}),
+        resourceSnapshot,
+      };
+    });
 
     return {
       selectedNodeId: selected.nodeId,
@@ -860,13 +968,599 @@ export class CalcCore {
     req: PlacementRequest & { input?: unknown },
   ): Promise<{ placement: PlacementResult; result?: T; dispatchedNodeId: string | null }> {
     const placement = await this.scorePlacement(req);
-    if (!placement.ok || !placement.selectedNodeId || !this.gateway) {
+    if (!placement.ok || !placement.selectedNodeId) {
       return { placement, dispatchedNodeId: placement.selectedNodeId };
     }
-    const result = (await this.gateway.invoke(req.capabilityId, req.input, {
-      targetNodeId: placement.selectedNodeId,
-      taskId: req.taskId,
-    })) as T;
-    return { placement, result, dispatchedNodeId: placement.selectedNodeId };
+    if (!this.gateway) {
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'CalcCore dispatchTask requires a gateway', {
+        details: { capabilityId: req.capabilityId },
+      });
+    }
+
+    const targetNodeId = placement.selectedNodeId;
+    const isLocalTarget = targetNodeId === this.nodeId;
+    const computeClass = req.computeProfile?.computeClass ?? 'light';
+    const unitId = (req as { unitId?: string }).unitId ?? undefined;
+    const modelId = (req as { modelId?: string }).modelId ?? undefined;
+    const sizeBucket = (req as { sizeBucket?: string }).sizeBucket ?? undefined;
+
+    // Local target: run energy constraint check + reserve estimated energy before invoking.
+    let reservationId: string | null = null;
+    let estimatedWh = computeTaskWhEstimate(req);
+    if (isLocalTarget && this.energy) {
+      if (this.energy.estimateTaskEnergy) {
+        try {
+          const est = this.energy.estimateTaskEnergy({
+            computeClass,
+            ...(req.computeProfile?.expectedDurationSec !== undefined
+              ? { expectedDurationSec: req.computeProfile.expectedDurationSec }
+              : {}),
+          });
+          if (typeof est?.energyWh?.expected === 'number' && est.energyWh.expected >= 0) {
+            estimatedWh = est.energyWh.expected;
+          }
+        } catch {
+          // fall back to computeTaskWhEstimate
+        }
+      }
+      if (this.energy.assertEnergyAllowed) {
+        this.energy.assertEnergyAllowed({
+          energyWh: estimatedWh,
+          computeClass,
+          ...(req.computeProfile?.expectedDurationSec !== undefined
+            ? { durationS: req.computeProfile.expectedDurationSec }
+            : {}),
+        });
+      } else {
+        const ec = await this.checkLocalEnergyConstraint(estimatedWh);
+        if (!ec.allowed) {
+          throw new PigException('PIG_ENERGY_CONSTRAINT', `Local energy constraint rejected dispatch: ${ec.reason ?? 'energy_constraint'}`, {
+            retryable: true,
+          });
+        }
+      }
+      if (this.energy.reserveEnergy) {
+        const taskId = req.taskId ?? `dispatch_${randomUUID()}`;
+        const res = this.energy.reserveEnergy({ taskId, energyWh: estimatedWh });
+        reservationId = res?.reservationId ?? null;
+      }
+    }
+
+    const startedAt = Date.now();
+    try {
+      const result = (await this.gateway.invoke(req.capabilityId, req.input, {
+        targetNodeId,
+        taskId: req.taskId,
+      })) as T;
+      const elapsedMs = Date.now() - startedAt;
+      const rObj = isObj(result) ? (result as Record<string, any>) : {};
+      const execObj = isObj(rObj.execution) ? rObj.execution : isObj(rObj.energy) ? rObj.energy : {};
+
+      if (isLocalTarget && this.energy) {
+        const resDurMs =
+          typeof rObj.durationMs === 'number' && rObj.durationMs > 0
+            ? rObj.durationMs
+            : typeof execObj.durationMs === 'number' && execObj.durationMs > 0
+              ? execObj.durationMs
+              : typeof rObj.durationSec === 'number' && rObj.durationSec > 0
+                ? rObj.durationSec * 1000
+                : elapsedMs > 0
+                  ? elapsedMs
+                  : 1;
+        const avgWattsFromRes =
+          typeof rObj.avgWatts === 'number' && rObj.avgWatts >= 0
+            ? rObj.avgWatts
+            : typeof execObj.avgWatts === 'number' && execObj.avgWatts >= 0
+              ? execObj.avgWatts
+              : undefined;
+        const explicitWh =
+          typeof rObj.energyWh === 'number' && rObj.energyWh >= 0
+            ? rObj.energyWh
+            : typeof execObj.energyWh === 'number' && execObj.energyWh >= 0
+              ? execObj.energyWh
+              : undefined;
+        const actualWh =
+          explicitWh ?? (avgWattsFromRes !== undefined ? (avgWattsFromRes * resDurMs) / 3_600_000 : estimatedWh);
+        const resolvedAvgWatts = avgWattsFromRes ?? (resDurMs > 0 ? (actualWh * 3_600_000) / resDurMs : undefined);
+
+        if (reservationId) {
+          try {
+            if (this.energy.settleReservation) {
+              this.energy.settleReservation(reservationId, actualWh, {
+                durationMs: resDurMs,
+                ...(resolvedAvgWatts !== undefined ? { avgWatts: resolvedAvgWatts } : {}),
+                computeClass: (computeClass as any) || 'light',
+                ...(unitId ? { unitId } : {}),
+                ...(modelId ? { modelId } : {}),
+                ...(sizeBucket ? { sizeBucket } : {}),
+              });
+            } else if (this.energy.releaseReservation) {
+              this.energy.releaseReservation(reservationId, actualWh);
+              this.energy.recordExecutionEnergy?.({
+                ...(unitId ? { unitId } : {}),
+                ...(modelId ? { modelId } : {}),
+                ...(sizeBucket ? { sizeBucket } : {}),
+                computeClass,
+                durationMs: resDurMs,
+                ...(resolvedAvgWatts !== undefined ? { avgWatts: resolvedAvgWatts } : {}),
+                energyWh: actualWh,
+              });
+            }
+          } catch {
+            // Never let post-success settlement failure turn a completed task into an exception.
+          }
+        } else if (this.energy.recordExecutionEnergy && resolvedAvgWatts !== undefined) {
+          try {
+            this.energy.recordExecutionEnergy({
+              ...(unitId ? { unitId } : {}),
+              ...(modelId ? { modelId } : {}),
+              ...(sizeBucket ? { sizeBucket } : {}),
+              computeClass,
+              durationMs: resDurMs,
+              avgWatts: resolvedAvgWatts,
+              energyWh: actualWh,
+            });
+          } catch {
+            // best-effort telemetry
+          }
+        }
+      }
+      return { placement, result, dispatchedNodeId: targetNodeId };
+    } catch (err) {
+      if (reservationId && this.energy?.releaseReservation) {
+        try {
+          this.energy.releaseReservation(reservationId);
+        } catch {
+          // best-effort reservation cleanup
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * 探测本机真实资源（CPU 型号/核数/负载/内存，Windows 下 PowerShell CIM 尽力探测 GPU 型号），
+   * 并写入 node_meta（含 availableMemoryMb 与 resourceSnapshot）。GPU 探测 4s 超时失败返回 [] 不阻塞。
+   */
+  async probeLocalResources(): Promise<LocalResourceSnapshot> {
+    const cpus = os.cpus();
+    const cpuCores = cpus.length;
+    const cpuModel = cpus[0]?.model ?? 'unknown';
+    const loadAvg = os.loadavg();
+    let totalTicks = 0;
+    let idleTicks = 0;
+    for (const c of cpus) {
+      const t = c.times;
+      idleTicks += t.idle;
+      totalTicks += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    const cpuUtil = totalTicks > 0 ? Math.max(0, Math.min(1, (totalTicks - idleTicks) / totalTicks)) : null;
+    const totalMemBytes = os.totalmem();
+    const freeMemBytes = os.freemem();
+    const gpuModels = await this.probeGpuModels();
+    const collectedAt = new Date().toISOString();
+    const snapshot: LocalResourceSnapshot = {
+      deliveryClass: 'official_core',
+      nodeId: this.nodeId,
+      cpuModel,
+      cpuCores,
+      logicalCores: cpuCores,
+      cpuUtil,
+      loadAvg,
+      totalMemBytes,
+      freeMemBytes,
+      memAvailableBytes: freeMemBytes,
+      totalMemoryMb: Math.round(totalMemBytes / (1024 * 1024)),
+      freeMemoryMb: Math.round(freeMemBytes / (1024 * 1024)),
+      availableMemoryMb: Math.round(freeMemBytes / (1024 * 1024)),
+      gpuModels,
+      gpus: gpuModels,
+      collectedAt,
+    };
+    this.setNodeMeta(this.nodeId, {
+      cpuModel: snapshot.cpuModel,
+      cpuCores: snapshot.cpuCores,
+      loadAvg: snapshot.loadAvg,
+      cpuUtil: snapshot.cpuUtil ?? undefined,
+      totalMemoryBytes: totalMemBytes,
+      freeMemoryBytes: freeMemBytes,
+      totalMemoryMb: snapshot.totalMemoryMb,
+      freeMemoryMb: snapshot.freeMemoryMb,
+      availableMemoryMb: snapshot.availableMemoryMb,
+      gpuModels,
+      gpus: gpuModels,
+      resourceSnapshot: { ...snapshot } as unknown as Record<string, unknown>,
+    });
+    return snapshot;
+  }
+
+  private probeGpuModels(): Promise<string[]> {
+    if (process.platform !== 'win32') return Promise.resolve([]);
+    return new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            'Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name | ConvertTo-Json -Compress',
+          ],
+          { shell: false, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+        );
+      } catch {
+        resolve([]);
+        return;
+      }
+      let out = '';
+      let done = false;
+      const finish = (val: string[]) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        finish([]);
+      }, 4000);
+      timer.unref?.();
+      child.stdout?.on('data', (d: Buffer) => {
+        out += d.toString('utf8');
+      });
+      child.on('error', () => finish([]));
+      child.on('close', (code) => {
+        if (code !== 0) return finish([]);
+        try {
+          const trimmed = out.trim();
+          if (!trimmed) return finish([]);
+          const parsed = JSON.parse(trimmed) as unknown;
+          const arr = Array.isArray(parsed) ? parsed : [parsed];
+          finish(arr.filter((x): x is string => typeof x === 'string' && x.trim().length > 0));
+        } catch {
+          finish([]);
+        }
+      });
+    });
+  }
+
+  private mapTaskRow(r: Record<string, any>): CalcTaskRecord {
+    const taskId = String(r.task_id);
+    const attemptId = Number(r.attempt_id);
+    const fencingToken = Number(r.fencing_token);
+    const nodeId = String(r.node_id);
+    const capabilityId = String(r.capability_id);
+    const status = String(r.status);
+    const checkpointRef = r.checkpoint_ref === null || r.checkpoint_ref === undefined ? null : String(r.checkpoint_ref);
+    const updatedAt = String(r.updated_at);
+    return {
+      taskId,
+      attemptId,
+      fencingToken,
+      nodeId,
+      capabilityId,
+      status,
+      checkpointRef,
+      updatedAt,
+      task_id: taskId,
+      attempt_id: attemptId,
+      fencing_token: fencingToken,
+      node_id: nodeId,
+      capability_id: capabilityId,
+      checkpoint_ref: checkpointRef,
+      updated_at: updatedAt,
+    };
+  }
+
+  private mustTaskRow(taskId: string): Record<string, any> {
+    const row = this.db.raw.prepare('SELECT * FROM calc_tasks WHERE task_id = ?').get(taskId) as Record<string, any> | undefined;
+    if (!row) {
+      throw new PigException('PIG_NOT_FOUND', `calc task ${taskId} not found`, { retryable: false });
+    }
+    return row;
+  }
+
+  private insertTaskEvent(
+    taskId: string,
+    attemptId: number,
+    nodeId: string,
+    fencingToken: number,
+    event: string,
+    detail?: Record<string, unknown>,
+  ): void {
+    this.db.raw.prepare(
+        'INSERT INTO calc_task_events (task_id, attempt_id, node_id, fencing_token, event, detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(taskId, attemptId, nodeId, fencingToken, event, detail ? JSON.stringify(detail) : null, new Date().toISOString());
+  }
+
+  getTask(taskId: string): CalcTaskRecord | null {
+    const row = this.db.raw.prepare('SELECT * FROM calc_tasks WHERE task_id = ?').get(taskId) as Record<string, any> | undefined;
+    return row ? this.mapTaskRow(row) : null;
+  }
+
+  beginTask(
+    taskId: string,
+    nodeId: string,
+    opts?: {
+      capabilityId?: string;
+      attemptId?: number;
+      fencingToken?: number;
+      checkpointRef?: string;
+      status?: string;
+    },
+  ): CalcTaskRecord {
+    if (typeof taskId !== 'string' || !taskId || typeof nodeId !== 'string' || !nodeId) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'beginTask requires non-empty taskId and nodeId');
+    }
+    return this.db.tx(() => {
+      const existing = this.db.raw.prepare('SELECT * FROM calc_tasks WHERE task_id = ?').get(taskId) as Record<string, any> | undefined;
+      const nowIso = new Date().toISOString();
+      const attemptId = opts?.attemptId ?? (existing ? Number(existing.attempt_id) + 1 : 1);
+      const fencingToken = opts?.fencingToken ?? (existing ? Number(existing.fencing_token) + 1 : 1);
+      const capabilityId = opts?.capabilityId ?? existing?.capability_id ?? 'task.run';
+      const status = opts?.status ?? 'running';
+      const checkpointRef = opts?.checkpointRef ?? (existing?.checkpoint_ref ?? null);
+      if (existing) {
+        // Mark previous active attempt superseded so stale holders are fenced out.
+        this.db.raw.prepare("UPDATE calc_task_attempts SET status = 'superseded', updated_at = ? WHERE task_id = ? AND attempt_id = ?")
+          .run(nowIso, taskId, Number(existing.attempt_id));
+        this.db.raw.prepare(
+            'UPDATE calc_tasks SET attempt_id = ?, fencing_token = ?, node_id = ?, capability_id = ?, status = ?, checkpoint_ref = ?, updated_at = ? WHERE task_id = ?',
+          )
+          .run(attemptId, fencingToken, nodeId, capabilityId, status, checkpointRef, nowIso, taskId);
+      } else {
+        this.db.raw.prepare(
+            'INSERT INTO calc_tasks (task_id, attempt_id, fencing_token, node_id, capability_id, status, checkpoint_ref, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(taskId, attemptId, fencingToken, nodeId, capabilityId, status, checkpointRef, nowIso);
+      }
+      this.db.raw.prepare(
+          'INSERT INTO calc_task_attempts (task_id, attempt_id, node_id, fencing_token, status, checkpoint_ref, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+            'ON CONFLICT(task_id, attempt_id) DO UPDATE SET node_id = excluded.node_id, fencing_token = excluded.fencing_token, status = excluded.status, updated_at = excluded.updated_at',
+        )
+        .run(taskId, attemptId, nodeId, fencingToken, status, checkpointRef, nowIso);
+      this.insertTaskEvent(taskId, attemptId, nodeId, fencingToken, 'begin_task', { previousNodeId: existing?.node_id ?? null });
+      return this.mapTaskRow(this.mustTaskRow(taskId));
+    });
+  }
+
+  heartbeatTask(
+    taskId: string,
+    token?: number,
+    opts?: { checkpointRef?: string },
+  ): CalcTaskRecord {
+    return this.db.tx(() => {
+      const row = this.mustTaskRow(taskId);
+      if (typeof token === 'number' && Number(row.fencing_token) !== token) {
+        throw new PigException('PIG_LEASE_LOST', `Stale fencing token for task ${taskId}: expected ${row.fencing_token}, got ${token}`, {
+          retryable: false,
+        });
+      }
+      const nowIso = new Date().toISOString();
+      const checkpointRef = opts?.checkpointRef !== undefined ? opts.checkpointRef : row.checkpoint_ref;
+      this.db.raw.prepare('UPDATE calc_tasks SET updated_at = ?, checkpoint_ref = ? WHERE task_id = ?').run(nowIso, checkpointRef, taskId);
+      this.db.raw.prepare('UPDATE calc_task_attempts SET updated_at = ?, checkpoint_ref = ? WHERE task_id = ? AND attempt_id = ?')
+        .run(nowIso, checkpointRef, taskId, Number(row.attempt_id));
+      return this.mapTaskRow(this.mustTaskRow(taskId));
+    });
+  }
+
+  /** 校验写入者持有的 fencingToken；令牌过期抛 PIG_LEASE_LOST 防止旧主写入。 */
+  assertTaskFencing(taskId: string, token: number): CalcTaskRecord {
+    const row = this.mustTaskRow(taskId);
+    if (Number(row.fencing_token) !== Number(token)) {
+      throw new PigException('PIG_LEASE_LOST', `Fencing token mismatch for task ${taskId}: current=${row.fencing_token}, provided=${token}`, {
+        retryable: false,
+        details: { taskId, currentToken: Number(row.fencing_token), providedToken: Number(token) },
+      });
+    }
+    return this.mapTaskRow(row);
+  }
+
+  completeTask(taskId: string, token: number, status = 'completed'): CalcTaskRecord {
+    return this.db.tx(() => {
+      this.assertTaskFencing(taskId, token);
+      const nowIso = new Date().toISOString();
+      this.db.raw.prepare('UPDATE calc_tasks SET status = ?, updated_at = ? WHERE task_id = ?').run(status, nowIso, taskId);
+      const row = this.mustTaskRow(taskId);
+      this.db.raw.prepare('UPDATE calc_task_attempts SET status = ?, updated_at = ? WHERE task_id = ? AND attempt_id = ?')
+        .run(status, nowIso, taskId, Number(row.attempt_id));
+      return this.mapTaskRow(row);
+    });
+  }
+
+  /**
+   * 任务级 checkpoint 迁移（应用级 handoff）：通过递增 fencingToken/attempt_id、停止旧节点任务并在新节点重新拉起
+   * 带新 fencingToken 的执行来防止脑裂双跑。
+   * 注意：这是应用层任务级 checkpoint 迁移，不是操作系统/CPU 指令级进程内存热迁移（live process migration）。
+   */
+  async migrateTask(
+    taskId: string,
+    toNodeId: string,
+    opts: MigrateTaskOptions = {},
+  ): Promise<{
+    deliveryClass: 'official_core';
+    taskId: string;
+    nodeId: string;
+    attemptId: number;
+    fencingToken: number;
+    status: string;
+    checkpointRef: string | null;
+    previousNodeId: string;
+    previousAttemptId: number;
+    previousFencingToken: number;
+    result?: unknown;
+    task: CalcTaskRecord;
+  }> {
+    if (typeof toNodeId !== 'string' || !toNodeId) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'migrateTask requires non-empty toNodeId');
+    }
+    const row = this.mustTaskRow(taskId);
+    const fromNodeId = String(row.node_id);
+    const previousAttemptId = Number(row.attempt_id);
+    const previousFencingToken = Number(row.fencing_token);
+    const checkpointRef = opts.checkpointRef ?? (row.checkpoint_ref as string | null);
+
+    if (fromNodeId === toNodeId) {
+      const current = this.mapTaskRow(row);
+      return {
+        deliveryClass: 'official_core',
+        taskId: current.taskId,
+        nodeId: current.nodeId,
+        attemptId: current.attemptId,
+        fencingToken: current.fencingToken,
+        status: current.status,
+        checkpointRef: current.checkpointRef,
+        previousNodeId: fromNodeId,
+        previousAttemptId,
+        previousFencingToken,
+        task: current,
+      };
+    }
+
+    const stopCap = opts.stopCapabilityId ?? 'task.stop';
+    const invokeNew = !opts.skipInvoke;
+
+    // Step 1: Confirm old node task stopped BEFORE issuing new credentials (prevents dual-run split brain).
+    if (invokeNew) {
+      if (fromNodeId !== this.nodeId) {
+        if (!this.gateway) {
+          throw new PigException('PIG_PRECONDITION_FAILED', `Cannot verify task.stop on remote node ${fromNodeId} without gateway; migration aborted`, {
+            retryable: false,
+          });
+        }
+        try {
+          await this.gateway.invoke(
+            stopCap,
+            {
+              taskId,
+              attemptId: previousAttemptId,
+              fencingToken: previousFencingToken,
+              reason: 'migrate',
+              checkpointRef,
+            },
+            { targetNodeId: fromNodeId, timeoutMs: opts.stopTimeoutMs ?? 15_000, silent: true },
+          );
+        } catch (err) {
+          this.insertTaskEvent(taskId, previousAttemptId, fromNodeId, previousFencingToken, 'migrate_aborted_stop_failed', {
+            toNodeId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          // Row left untouched: old token & old owner remain authoritative, new node never started.
+          throw toPigException(err);
+        }
+      } else if (this.gateway) {
+        // Local old node: best-effort stop (local runtime coordinates own executors).
+        try {
+          await this.gateway.invoke(
+            stopCap,
+            { taskId, attemptId: previousAttemptId, fencingToken: previousFencingToken, reason: 'migrate', checkpointRef },
+            { targetNodeId: this.nodeId, timeoutMs: opts.stopTimeoutMs ?? 10_000, silent: true },
+          );
+        } catch {
+          // Non-remote old node: proceed after fencing token bump below invalidates local stale writers.
+        }
+      }
+    }
+
+    // Step 2: Atomically fence old attempt (migrating_old_stopped), bump fencing_token & attempt_id for new owner.
+    const { newAttemptId, newFencingToken } = this.db.tx(() => {
+      const cur = this.mustTaskRow(taskId);
+      if (Number(cur.fencing_token) !== previousFencingToken || String(cur.node_id) !== fromNodeId) {
+        throw new PigException('PIG_CONFLICT', `Task ${taskId} ownership changed concurrently during migration`, { retryable: false });
+      }
+      const nowIso = new Date().toISOString();
+      const nextAttempt = Number(cur.attempt_id) + 1;
+      const nextToken = Number(cur.fencing_token) + 1;
+      const capabilityId = opts.capabilityId ?? String(cur.capability_id);
+
+      this.db.raw.prepare("UPDATE calc_task_attempts SET status = 'migrating_old_stopped', updated_at = ? WHERE task_id = ? AND attempt_id = ?")
+        .run(nowIso, taskId, Number(cur.attempt_id));
+      this.db.raw.prepare(
+          'UPDATE calc_tasks SET attempt_id = ?, fencing_token = ?, node_id = ?, capability_id = ?, status = ?, checkpoint_ref = ?, updated_at = ? WHERE task_id = ?',
+        )
+        .run(nextAttempt, nextToken, toNodeId, capabilityId, 'migrating_old_stopped', checkpointRef, nowIso, taskId);
+      this.db.raw.prepare(
+          'INSERT INTO calc_task_attempts (task_id, attempt_id, node_id, fencing_token, status, checkpoint_ref, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(taskId, nextAttempt, toNodeId, nextToken, 'migrating_in', checkpointRef, nowIso);
+      this.insertTaskEvent(taskId, Number(cur.attempt_id), fromNodeId, previousFencingToken, 'migrating_old_stopped', {
+        toNodeId,
+        newAttemptId: nextAttempt,
+        newFencingToken: nextToken,
+      });
+      return { newAttemptId: nextAttempt, newFencingToken: nextToken };
+    });
+
+    let execResult: unknown;
+    let finalStatus = 'running';
+    if (invokeNew) {
+      if (!this.gateway) {
+        throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'CalcCore migrateTask requires gateway to start task on target node');
+      }
+      const capabilityId = opts.capabilityId ?? String(row.capability_id);
+      const payload: Record<string, unknown> = {
+        ...(isObj(opts.input) ? opts.input : {}),
+        taskId,
+        attemptId: newAttemptId,
+        fencingToken: newFencingToken,
+        ...(checkpointRef !== null ? { checkpointRef } : {}),
+        ...(!isObj(opts.input) && opts.input !== undefined ? { input: opts.input } : {}),
+      };
+      try {
+        execResult = await this.gateway.invoke(capabilityId, payload, {
+          targetNodeId: toNodeId,
+          taskId,
+          ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+        });
+        const st = isObj(execResult) ? execResult.status : undefined;
+        if (typeof st === 'string' && ['completed', 'succeeded', 'failed', 'queued', 'running'].includes(st)) {
+          finalStatus = st === 'succeeded' ? 'completed' : st;
+        }
+      } catch (err) {
+        this.db.tx(() => {
+          const nowIso = new Date().toISOString();
+          // Keep new fencingToken & toNodeId (fail-safe: old owner never regains write authority).
+          this.db.raw.prepare('UPDATE calc_tasks SET status = ?, updated_at = ? WHERE task_id = ?').run('failed', nowIso, taskId);
+          this.db.raw.prepare('UPDATE calc_task_attempts SET status = ?, updated_at = ? WHERE task_id = ? AND attempt_id = ?')
+            .run('failed', nowIso, taskId, newAttemptId);
+          this.insertTaskEvent(taskId, newAttemptId, toNodeId, newFencingToken, 'migrate_target_invoke_failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+        throw toPigException(err);
+      }
+    } else {
+      finalStatus = 'migrated';
+    }
+
+    const updated = this.db.tx(() => {
+      const nowIso = new Date().toISOString();
+      this.db.raw.prepare('UPDATE calc_tasks SET status = ?, updated_at = ? WHERE task_id = ?').run(finalStatus, nowIso, taskId);
+      this.db.raw.prepare('UPDATE calc_task_attempts SET status = ?, updated_at = ? WHERE task_id = ? AND attempt_id = ?')
+        .run(finalStatus, nowIso, taskId, newAttemptId);
+      return this.mapTaskRow(this.mustTaskRow(taskId));
+    });
+
+    return {
+      deliveryClass: 'official_core',
+      taskId: updated.taskId,
+      nodeId: updated.nodeId,
+      attemptId: updated.attemptId,
+      fencingToken: updated.fencingToken,
+      status: updated.status,
+      checkpointRef: updated.checkpointRef,
+      previousNodeId: fromNodeId,
+      previousAttemptId,
+      previousFencingToken,
+      ...(execResult !== undefined ? { result: execResult } : {}),
+      task: updated,
+    };
   }
 }

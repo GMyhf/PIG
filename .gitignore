@@ -41,3 +41,6 @@ id_ed25519*
 design/assets/pig-logo-front/3d/pig-sdf-base.obj
 design/assets/pig-logo-front/3d/*.blend1
 design/assets/pig-logo-front/3d/pig-3d-viewer.html
+
+__pycache__/
+*.pyc

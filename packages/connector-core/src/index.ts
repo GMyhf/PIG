@@ -11,6 +11,7 @@ export type {
   ConnectorContractSpec,
   ConnectorResult,
   ConnectorModule,
+  ConnectorCapabilityDescriptor,
   ConnectorExecuteContext,
   OperationSpec,
   RiskClass,
@@ -18,14 +19,14 @@ export type {
   CourseEvent,
 } from './types.js';
 
-export { canonicalJsonStringify, sha256Hex, computePermissionsDigest } from './utils.js';
+export { canonicalJsonStringify, sha256Hex, computePermissionsDigest, collectSpecPermissions, buildCapabilityDescriptors } from './utils.js';
 export { ConnectorManager } from './connector-manager.js';
-export type { ConnectorManagerOptions } from './connector-manager.js';
+export type { ConnectorManagerOptions, ConnectorOutcomeInfo } from './connector-manager.js';
 export { TierPConnectorHost } from './tier-p-host.js';
 export type { TierPConnectorHostOptions, TierWHost } from './tier-p-host.js';
 export { WasmSandbox, DEFAULT_ADD_WASM_BYTES } from './wasm-sandbox.js';
 export type { WasmSandboxOptions } from './wasm-sandbox.js';
-export { PackageVerifier } from './package-verifier.js';
+export { PackageVerifier, verifyPackageDir } from './package-verifier.js';
 export type {
   VerifyManifestInput,
   VerifyManifestResult,

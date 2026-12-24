@@ -80,16 +80,21 @@ describe('@pig/vault CredentialVault', () => {
     expect((notFound as { code?: string }).code).toBe('PIG_NOT_FOUND');
   });
 
-  it('dpapi mode degrades gracefully to file_key without koffi and roundtrips', () => {
+  it('dpapi mode uses real Windows DPAPI (or degrades gracefully with recorded reason) and roundtrips', () => {
     const dir = tempDir();
     const vault = new CredentialVault({ dir, protection: 'dpapi' });
     expect(['dpapi', 'file_key']).toContain(vault.effectiveProtection);
+    if (process.platform === 'win32') {
+      expect(vault.effectiveProtection).toBe('dpapi');
+      expect(fs.existsSync(path.join(dir, 'kek.dpapi'))).toBe(true);
+      expect(fs.existsSync(path.join(dir, 'kek.bin'))).toBe(false);
+    } else if (vault.effectiveProtection === 'file_key') {
+      expect(fs.existsSync(path.join(dir, 'kek.bin'))).toBe(true);
+      expect(typeof vault.getProtectionMeta().reason).toBe('string');
+    }
     const res = vault.putSecret({ token: 'dpapi-test-token-12345' });
     expect(res.credentialRef).toBeTruthy();
     expect(res.effectiveProtection).toBe(vault.effectiveProtection);
-    if (vault.effectiveProtection === 'file_key') {
-      expect(fs.existsSync(path.join(dir, 'kek.bin'))).toBe(true);
-    }
     expect(vault.getSecret(res.credentialRef)).toEqual({ token: 'dpapi-test-token-12345' });
   });
 

@@ -2,8 +2,10 @@
  * PackageManager — Unit 版本化目录安装、权限差集审批、依赖环检测、回滚与反向引用卸载保护。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { PigException } from '@pig/contract';
 
 const READONLY_PERMISSION_WHITELIST = new Set([
@@ -38,14 +40,46 @@ function normalizeDeps(deps: unknown): string[] {
 export class PackageManager {
   private unitsDir: string;
   private onLog?: (msg: string) => void;
+  private verifyPackageFn?: (dir: string) => { ok: boolean; reason?: string; reasons?: string[] } | boolean;
 
-  constructor(opts: { unitsDir: string; onLog?: (msg: string) => void }) {
+  constructor(opts: {
+    unitsDir: string;
+    onLog?: (msg: string) => void;
+    verifyPackage?: (dir: string) => { ok: boolean; reason?: string; reasons?: string[] } | boolean;
+    packageVerifier?: { verifyPackageDir: (dir: string) => { ok: boolean; reasons?: string[] } };
+  }) {
     this.unitsDir = path.resolve(opts.unitsDir);
     fs.mkdirSync(this.unitsDir, { recursive: true });
     this.onLog = opts.onLog;
+    if (typeof opts.verifyPackage === 'function') {
+      this.verifyPackageFn = opts.verifyPackage;
+    } else if (opts.packageVerifier && typeof opts.packageVerifier.verifyPackageDir === 'function') {
+      this.verifyPackageFn = (dir: string) => opts.packageVerifier!.verifyPackageDir(dir);
+    }
+  }
+
+  private assertPackageVerified(sourceDir: string): void {
+    if (!this.verifyPackageFn) return;
+    let res: { ok: boolean; reason?: string; reasons?: string[] } | boolean;
+    try {
+      res = this.verifyPackageFn(sourceDir);
+    } catch (err: any) {
+      throw new PigException('PIG_FORBIDDEN', `包验签器异常，已拒绝安装: ${err?.message ?? String(err)}`);
+    }
+    const ok = res === true || (typeof res === 'object' && res !== null && res.ok === true);
+    if (!ok) {
+      const detail =
+        typeof res === 'object' && res !== null
+          ? (res.reason ?? (Array.isArray(res.reasons) ? res.reasons.join('; ') : 'unknown'))
+          : 'unknown';
+      throw new PigException('PIG_FORBIDDEN', `包验签未通过，拒绝安装: ${detail}`, { details: { sourceDir } });
+    }
   }
 
   private unitRoot(unitId: string): string {
+    if (!unitId || unitId === '.' || unitId === '..' || /[\\/]/.test(unitId)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `非法 unitId: ${String(unitId)}`);
+    }
     return path.join(this.unitsDir, unitId);
   }
 
@@ -128,6 +162,7 @@ export class PackageManager {
     if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) {
       throw new PigException('PIG_INVALID_ARGUMENT', `source directory does not exist: ${sourceDir}`);
     }
+    this.assertPackageVerified(sourceDir);
     const manifestPath = path.join(sourceDir, 'unit.json');
     let manifest: Record<string, any> = {};
     if (fs.existsSync(manifestPath)) {
@@ -190,6 +225,144 @@ export class PackageManager {
     });
     this.onLog?.(`installed unit ${unitId}@${version}`);
     return { ok: true, version, permissions };
+  }
+
+  getActiveDir(unitId: string): string | undefined {
+    return this.getCurrentDir(unitId);
+  }
+
+  rollbackUnit(unitId: string): { ok: boolean; version: string } {
+    return this.rollback(unitId);
+  }
+
+  /**
+   * Windows 优先使用系统自带 bsdtar (System32\tar.exe)，避免 Git/MSYS GNU tar 将 D:\ 盘符冒号当作远程 host:file 语法。
+   */
+  private static resolveTarExecutable(): string {
+    if (process.platform === 'win32') {
+      const candidate = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return 'tar';
+  }
+
+  /**
+   * 解包 .pigpkg（bsdtar tar 格式），先检查归档成员无绝对路径与 .. 穿越，
+   * 解到临时目录后复用 installFromDir 做验签/权限差集门禁与原子版本切换。
+   */
+  installPigpkg(
+    archivePath: string,
+    opts?: {
+      unitId?: string;
+      version?: string;
+      permissions?: string[];
+      approvedPermissions?: string[];
+      allowAutoInstall?: boolean;
+      dependencies?: string[] | Record<string, string>;
+      verify?: boolean;
+    },
+  ): { ok: boolean; unitId: string; version: string; permissions: string[] } {
+    const archive = path.resolve(archivePath);
+    if (!fs.existsSync(archive) || !fs.statSync(archive).isFile()) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `.pigpkg 文件不存在: ${archive}`);
+    }
+
+    const tarExe = PackageManager.resolveTarExecutable();
+    const list = spawnSync(tarExe, ['-tf', archive], {
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: 30_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (list.error || list.status !== 0) {
+      throw new PigException(
+        'PIG_INVALID_ARGUMENT',
+        `无法读取 .pigpkg tar 归档: ${String(list.stderr || list.error?.message || 'tar failed').slice(0, 300)}`,
+      );
+    }
+    const entries = String(list.stdout || '')
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const entry of entries) {
+      const normalized = entry.replace(/\\/g, '/');
+      const segments = normalized.split('/');
+      if (
+        normalized.startsWith('/') ||
+        /^[a-zA-Z]:/.test(normalized) ||
+        segments.includes('..')
+      ) {
+        throw new PigException('PIG_FORBIDDEN', `归档包含路径穿越或绝对路径成员，拒绝解包: ${entry}`);
+      }
+    }
+
+    const tmpExtract = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-pigpkg-extract-'));
+    try {
+      const ex = spawnSync(tarExe, ['-xf', archive, '-C', tmpExtract], {
+        encoding: 'utf8',
+        shell: false,
+        windowsHide: true,
+        timeout: 60_000,
+      });
+      if (ex.error || ex.status !== 0) {
+        throw new PigException(
+          'PIG_INVALID_ARGUMENT',
+          `.pigpkg 解包失败: ${String(ex.stderr || ex.error?.message || 'tar failed').slice(0, 300)}`,
+        );
+      }
+
+      // Locate package root (either tmpExtract itself or a single wrapper directory).
+      let pkgRoot = tmpExtract;
+      const hasManifest = (d: string) => fs.existsSync(path.join(d, 'manifest.json')) || fs.existsSync(path.join(d, 'unit.json'));
+      if (!hasManifest(pkgRoot)) {
+        const subDirs = fs
+          .readdirSync(tmpExtract, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => path.join(tmpExtract, d.name))
+          .filter(hasManifest);
+        if (subDirs.length === 1) {
+          pkgRoot = subDirs[0];
+        } else {
+          throw new PigException('PIG_INVALID_ARGUMENT', '解包目录中找不到 manifest.json 或 unit.json');
+        }
+      }
+
+      const manifestPath = fs.existsSync(path.join(pkgRoot, 'manifest.json'))
+        ? path.join(pkgRoot, 'manifest.json')
+        : path.join(pkgRoot, 'unit.json');
+      let manifest: Record<string, any> = {};
+      try {
+        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      } catch {
+        manifest = {};
+      }
+      const unitId = String(opts?.unitId ?? manifest.unitId ?? manifest.id ?? manifest.connectorId ?? manifest.name ?? '').trim();
+      const version = String(opts?.version ?? manifest.version ?? '').trim();
+      if (!unitId || !version) {
+        throw new PigException('PIG_INVALID_ARGUMENT', 'manifest 缺少 unitId/connectorId 或 version，且未在 opts 指定');
+      }
+      if (!/^[0-9A-Za-z._-]+$/.test(version)) {
+        throw new PigException('PIG_INVALID_ARGUMENT', `非法版本号: ${version}`);
+      }
+      if (!/^[0-9A-Za-z._-]+$/.test(unitId) || unitId === '.' || unitId === '..') {
+        throw new PigException('PIG_INVALID_ARGUMENT', `非法 unitId: ${unitId}`);
+      }
+
+      const res = this.installFromDir(unitId, pkgRoot, version, {
+        ...(opts?.permissions ? { permissions: opts.permissions } : {}),
+        ...(opts?.approvedPermissions ? { approvedPermissions: opts.approvedPermissions } : {}),
+        ...(opts?.allowAutoInstall !== undefined ? { allowAutoInstall: opts.allowAutoInstall } : {}),
+        ...(opts?.dependencies !== undefined ? { dependencies: opts.dependencies } : {}),
+      });
+      return { ok: res.ok, unitId, version: res.version, permissions: res.permissions };
+    } finally {
+      try {
+        fs.rmSync(tmpExtract, { recursive: true, force: true });
+      } catch {
+        // temp dir cleanup best-effort
+      }
+    }
   }
 
   getCurrentVersion(unitId: string): string | undefined {

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { PigException } from '@pig/contract';
 import { CredentialEnvelopeSchema } from './schema.js';
 import type { CredentialEnvelope } from './schema.js';
@@ -100,81 +100,410 @@ interface DpapiBinding {
   unprotect: (blob: Buffer) => Buffer;
 }
 
-function loadDpapiSync(): DpapiBinding | null {
-  if (process.platform !== 'win32') return null;
-  try {
-    const req = createRequire(import.meta.url);
-    const mod = 'koffi';
-    // Optional native FFI: never a hard dependency; any failure falls back to file_key.
-    req.resolve(mod);
-    const koffi = req(mod) as {
-      load: (dll: string) => {
-        func: (signature: string) => (...args: unknown[]) => unknown;
-      };
-    };
-    const crypt32 = koffi.load('crypt32.dll');
-    const kernel32 = koffi.load('kernel32.dll');
-    const protectFn = crypt32.func('bool CryptProtectData(const void *pDataIn, uint32_t cbData, void *ppszDataDescr, void *pvOptionalEntropy, void *pvReserved, uint32_t dwFlags, void *pDataOut)');
-    const unprotectFn = crypt32.func('bool CryptUnprotectData(const void *pDataIn, uint32_t cbData, void *ppszDataDescr, void *pvOptionalEntropy, void *pvReserved, uint32_t dwFlags, void *pDataOut)');
-    const localFree = kernel32.func('void *LocalFree(void *hMem)');
-    void protectFn;
-    void unprotectFn;
-    void localFree;
-    // Raw struct packing across architectures via koffi is fragile; unless verified via roundtrip, use fallback.
-    const roundtripOk = false;
-    if (!roundtripOk) return null;
-    return null;
-  } catch {
-    return null;
+const DPAPI_TIMEOUT_MS = 10_000;
+const DPAPI_PS_BATCH_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  '$ProgressPreference = \'SilentlyContinue\'',
+  'Add-Type -AssemblyName System.Security',
+  '$req = [Console]::In.ReadToEnd() | ConvertFrom-Json',
+  '$scope = [System.Security.Cryptography.DataProtectionScope]::CurrentUser',
+  '$lines = New-Object System.Collections.Generic.List[string]',
+  'foreach ($item in @($req.ops)) {',
+  '  $bytes = [Convert]::FromBase64String([string]$item.b64)',
+  '  if ($item.op -eq "protect") {',
+  '    $p = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope)',
+  '    $u = [System.Security.Cryptography.ProtectedData]::Unprotect($p, $null, $scope)',
+  '    if ([Convert]::ToBase64String($u) -ne ([string]$item.b64)) { throw "DPAPI protect roundtrip mismatch" }',
+  '    $lines.Add([Convert]::ToBase64String($p))',
+  '  } elseif ($item.op -eq "unprotect") {',
+  '    $u = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, $scope)',
+  '    $lines.Add([Convert]::ToBase64String($u))',
+  '  } elseif ($item.op -eq "selftest") {',
+  '    $p = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, $scope)',
+  '    $u = [System.Security.Cryptography.ProtectedData]::Unprotect($p, $null, $scope)',
+  '    if ([Convert]::ToBase64String($u) -ne ([string]$item.b64)) { throw "DPAPI selftest roundtrip mismatch" }',
+  '    $lines.Add("OK:" + [Convert]::ToBase64String($p))',
+  '  } else { throw "Unsupported DPAPI batch op" }',
+  '}',
+  '[Console]::Out.Write(($lines -join "`n"))',
+].join('\n');
+
+type DpapiBatchOp = { op: 'protect' | 'unprotect' | 'selftest'; data: Buffer };
+
+/**
+ * 在单次 PowerShell 进程内执行一批 DPAPI 操作（自检/Protect/Unprotect），降低 PowerShell 冷启动开销。
+ * 所有密钥字节仅以 base64 经 stdin JSON 传入，绝不写命令行参数。
+ */
+function runDpapiBatch(ops: DpapiBatchOp[]): string[] {
+  const payload = JSON.stringify({
+    ops: ops.map((o) => ({ op: o.op, b64: o.data.toString('base64') })),
+  });
+  const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', DPAPI_PS_BATCH_SCRIPT], {
+    input: payload,
+    encoding: 'utf8',
+    timeout: DPAPI_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (res.error) throw res.error;
+  if (res.signal) throw new Error(`PowerShell DPAPI terminated by signal ${res.signal}`);
+  if (res.status !== 0) {
+    const errText = String(res.stderr || '').trim().slice(0, 400);
+    throw new Error(`PowerShell DPAPI exited with code ${res.status}: ${errText}`);
   }
+  const lines = String(res.stdout || '').trim().split(/\r?\n/);
+  if (lines.length !== ops.length) {
+    throw new Error(`DPAPI batch result count mismatch: expected ${ops.length}, got ${lines.length}`);
+  }
+  return lines;
+}
+
+function decodeB64Strict(text: string, label: string): Buffer {
+  const t = text.trim();
+  if (!t || !/^[A-Za-z0-9+/]+={0,2}$/.test(t) || t.length % 4 !== 0) {
+    throw new Error(`Invalid base64 returned by DPAPI ${label}`);
+  }
+  return Buffer.from(t, 'base64');
+}
+
+function makeDpapiBinding(): DpapiBinding {
+  return {
+    protect: (data: Buffer) => decodeB64Strict(runDpapiBatch([{ op: 'protect', data }])[0], 'protect'),
+    unprotect: (blob: Buffer) => decodeB64Strict(runDpapiBatch([{ op: 'unprotect', data: blob }])[0], 'unprotect'),
+  };
+}
+
+function loadDpapiSync(): { binding: DpapiBinding | null; reason?: string } {
+  if (process.platform !== 'win32') return { binding: null, reason: `non_windows_platform:${process.platform}` };
+  try {
+    const binding = makeDpapiBinding();
+    // Real roundtrip self-check in 1 PowerShell process (encrypt random test bytes, decrypt, compare).
+    const selfLine = runDpapiBatch([{ op: 'selftest', data: crypto.randomBytes(32) }])[0];
+    if (!selfLine.startsWith('OK:')) return { binding: null, reason: 'dpapi_selftest_missing_ok_marker' };
+    return { binding };
+  } catch (err) {
+    return { binding: null, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * 单次 PowerShell 批处理完成 roundtrip 自检 + 主密钥解保护或保护，返回已验证的明文 KEK 与 DPAPI 密文。
+ */
+function bootstrapDpapiMasterKey(existingBlob?: Buffer, rawKeyCandidate?: Buffer): { key: Buffer; blob: Buffer } {
+  const testBytes = crypto.randomBytes(32);
+  if (existingBlob) {
+    const lines = runDpapiBatch([
+      { op: 'selftest', data: testBytes },
+      { op: 'unprotect', data: existingBlob },
+    ]);
+    if (!lines[0].startsWith('OK:')) throw new Error('DPAPI selftest failed');
+    const key = decodeB64Strict(lines[1], 'unprotect-master');
+    if (key.length !== 32) throw new Error('Unprotected DPAPI master key must be 32 bytes');
+    return { key, blob: existingBlob };
+  }
+  const key = rawKeyCandidate ?? crypto.randomBytes(32);
+  if (key.length !== 32) throw new Error('Master key must be 32 bytes');
+  const lines = runDpapiBatch([
+    { op: 'selftest', data: testBytes },
+    { op: 'protect', data: key },
+  ]);
+  if (!lines[0].startsWith('OK:')) throw new Error('DPAPI selftest failed');
+  const blob = decodeB64Strict(lines[1], 'protect-master');
+  if (blob.length === 0) throw new Error('Protected DPAPI master key blob is empty');
+  return { key, blob };
+}
+
+interface VaultProtectionMeta {
+  deliveryClass?: 'official_core';
+  protection: ProtectionMode;
+  reason?: string;
+  upgradedFrom?: ProtectionMode;
+  updatedAt: string;
 }
 
 export class CredentialVault {
   readonly dir: string;
   readonly requestedProtection: ProtectionMode;
-  readonly effectiveProtection: ProtectionMode;
-  readonly effectiveProtectionLabel: ProtectionMode;
+  effectiveProtection: ProtectionMode;
+  effectiveProtectionLabel: ProtectionMode;
 
   private readonly secretsDir: string;
   private readonly kekFile: string;
+  private readonly kekDpapiFile: string;
+  private readonly protectionMetaFile: string;
   private readonly saltFile: string;
   private readonly verifierFile: string;
   private readonly kdfMemory: number;
   private passphrase: string | undefined;
   private cachedKek: Buffer | null = null;
   private cachedSalt: Buffer | null = null;
+  private dpapiBinding: DpapiBinding | null = null;
+  private cachedMasterKek: Buffer | null = null;
+  private protectionReason: string | undefined;
 
   constructor(opts: CredentialVaultOptions) {
     this.dir = path.resolve(opts.dir);
     this.secretsDir = path.join(this.dir, 'secrets');
     this.kekFile = path.join(this.dir, 'kek.bin');
+    this.kekDpapiFile = path.join(this.dir, 'kek.dpapi');
+    this.protectionMetaFile = path.join(this.dir, 'vault-protection.json');
     this.saltFile = path.join(this.dir, 'kdf-salt.bin');
     this.verifierFile = path.join(this.dir, 'passphrase.verifier');
     this.kdfMemory = opts.kdfMemory ?? DEFAULT_KDF.memory;
     fs.mkdirSync(this.secretsDir, { recursive: true });
 
-    this.requestedProtection = opts.protection ?? 'file_key';
+    const storedMeta = this.readProtectionMeta();
+    // 磁盘 KEK 若已是 DPAPI 密文（kek.dpapi 存在），重开时必须按 dpapi 加载；
+    // 调用方默认参数 protection:'file_key' 不得触发新建 file KEK（降级须显式调 upgradeProtection('file_key')）。
+    const hasExistingDpapiKek = storedMeta?.protection === 'dpapi' && fs.existsSync(this.kekDpapiFile);
+    const requested: ProtectionMode = hasExistingDpapiKek
+      ? 'dpapi'
+      : (opts.protection ?? storedMeta?.protection ?? 'file_key');
+    this.requestedProtection = requested;
     this.passphrase = opts.passphrase;
 
     if (this.requestedProtection === 'dpapi') {
-      const dp = loadDpapiSync();
-      // koffi absent or unverified: degrade transparently to local key file.
-      this.effectiveProtection = dp ? 'dpapi' : 'file_key';
+      try {
+        if (process.platform !== 'win32') throw new Error(`non_windows_platform:${process.platform}`);
+        const existingBlob = fs.existsSync(this.kekDpapiFile) ? fs.readFileSync(this.kekDpapiFile) : undefined;
+        let rawCandidate: Buffer | undefined;
+        if (!existingBlob && fs.existsSync(this.kekFile)) {
+          rawCandidate = fs.readFileSync(this.kekFile);
+        }
+        const { key, blob } = bootstrapDpapiMasterKey(existingBlob, rawCandidate);
+        if (!existingBlob) {
+          atomicWriteFile(this.kekDpapiFile, blob, 0o600);
+          if (!fs.readFileSync(this.kekDpapiFile).equals(blob)) {
+            throw new Error('DPAPI kek.dpapi disk write verification failed');
+          }
+          if (fs.existsSync(this.kekFile)) fs.rmSync(this.kekFile, { force: true });
+        }
+        this.cachedMasterKek = key;
+        this.dpapiBinding = makeDpapiBinding();
+        this.effectiveProtection = 'dpapi';
+        this.effectiveProtectionLabel = 'dpapi';
+        this.protectionReason = undefined;
+        this.writeProtectionMeta({ protection: 'dpapi', updatedAt: new Date().toISOString() });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (fs.existsSync(this.kekDpapiFile) && !fs.existsSync(this.kekFile)) {
+          throw new PigException('PIG_PRECONDITION_FAILED', `DPAPI unavailable for DPAPI-protected vault: ${reason}`, {
+            cause: err,
+            retryable: false,
+          });
+        }
+        // 真实 roundtrip 自检失败（或非 Windows）：回退 file_key 并在 meta 记录原因。
+        this.effectiveProtection = 'file_key';
+        this.effectiveProtectionLabel = 'file_key';
+        this.protectionReason = reason || 'dpapi_roundtrip_failed';
+        this.ensureFileKek();
+        this.writeProtectionMeta({
+          protection: 'file_key',
+          reason: this.protectionReason,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     } else {
       this.effectiveProtection = this.requestedProtection;
+      this.effectiveProtectionLabel = this.effectiveProtection;
+      if (this.effectiveProtection === 'file_key') {
+        this.ensureFileKek();
+        if (!storedMeta || storedMeta.protection !== 'file_key') {
+          this.writeProtectionMeta({ protection: 'file_key', updatedAt: new Date().toISOString() });
+        }
+      }
+      if (this.effectiveProtection === 'passphrase' && opts.passphrase) {
+        this.passphrase = undefined;
+        this.unlock(opts.passphrase);
+      }
     }
-    this.effectiveProtectionLabel = this.effectiveProtection;
+  }
 
-    if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi') {
-      this.ensureFileKek();
-    } else if (this.effectiveProtection === 'passphrase' && opts.passphrase) {
-      this.passphrase = undefined;
-      this.unlock(opts.passphrase);
+  private readProtectionMeta(): VaultProtectionMeta | null {
+    try {
+      if (!fs.existsSync(this.protectionMetaFile)) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.protectionMetaFile, 'utf8')) as VaultProtectionMeta;
+      if (parsed && (parsed.protection === 'dpapi' || parsed.protection === 'file_key' || parsed.protection === 'passphrase')) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
     }
+  }
+
+  private writeProtectionMeta(meta: VaultProtectionMeta): void {
+    atomicWriteFile(
+      this.protectionMetaFile,
+      JSON.stringify({ deliveryClass: 'official_core' as const, ...meta }, null, 2),
+      0o600,
+    );
+  }
+
+  getProtectionMeta(): { protection: ProtectionMode; effectiveProtection: ProtectionMode; reason?: string } {
+    const meta = this.readProtectionMeta();
+    return {
+      protection: meta?.protection ?? this.requestedProtection,
+      effectiveProtection: this.effectiveProtection,
+      ...(this.protectionReason ?? meta?.reason ? { reason: (this.protectionReason ?? meta?.reason)! } : {}),
+    };
+  }
+
+  private ensureDpapiKek(binding: DpapiBinding): Buffer {
+    if (this.cachedMasterKek && this.cachedMasterKek.length === 32) return this.cachedMasterKek;
+    void binding;
+    if (!this.dpapiBinding) this.dpapiBinding = makeDpapiBinding();
+    if (fs.existsSync(this.kekDpapiFile)) {
+      const { key } = bootstrapDpapiMasterKey(fs.readFileSync(this.kekDpapiFile));
+      this.cachedMasterKek = key;
+      return key;
+    }
+    let key: Buffer;
+    if (fs.existsSync(this.kekFile)) {
+      key = fs.readFileSync(this.kekFile);
+      if (key.length !== 32) throw new Error('Existing kek.bin must be 32 bytes');
+    } else {
+      key = crypto.randomBytes(32);
+    }
+    const { blob: protectedBlob } = bootstrapDpapiMasterKey(undefined, key);
+    atomicWriteFile(this.kekDpapiFile, protectedBlob, 0o600);
+    if (fs.existsSync(this.kekFile)) fs.rmSync(this.kekFile, { force: true });
+    this.cachedMasterKek = key;
+    return key;
   }
 
   getEffectiveProtection(): ProtectionMode {
     return this.effectiveProtection;
+  }
+
+  /**
+   * 升级/迁移主密钥保护方式（默认升级到 DPAPI）。
+   * 迁移前做真实 DPAPI 自检 + KEK 保护/解保护校验；失败时保留原保护方式、返回 ok:false 并在 meta 记录原因。
+   * file_key <-> dpapi 共享同一 32 字节主密钥（只改变主密钥在磁盘上的保护形态），已有信封无需重加密即可继续解密。
+   */
+  upgradeProtection(target: ProtectionMode = 'dpapi'): {
+    deliveryClass: 'official_core';
+    ok: boolean;
+    previousProtection: ProtectionMode;
+    effectiveProtection: ProtectionMode;
+    reason?: string;
+  } {
+    const prev = this.effectiveProtection;
+    if (target === prev) {
+      return { deliveryClass: 'official_core', ok: true, previousProtection: prev, effectiveProtection: prev };
+    }
+    if (target !== 'dpapi' && target !== 'file_key') {
+      throw new PigException('PIG_INVALID_ARGUMENT', `upgradeProtection target must be dpapi or file_key, got ${String(target)}`);
+    }
+    const prevMeta = this.readProtectionMeta();
+    if (target === 'dpapi') {
+      try {
+        if (process.platform !== 'win32') throw new Error(`non_windows_platform:${process.platform}`);
+        let kek: Buffer;
+        let oldPassphraseKek: Buffer | null = null;
+        if (prev === 'file_key' || prev === 'dpapi') {
+          kek = Buffer.from(this.getMasterKek());
+        } else {
+          // passphrase vault -> fresh random master key; re-wrap DEKs only after DPAPI key persisted.
+          oldPassphraseKek = this.derivePassphraseKek();
+          kek = crypto.randomBytes(32);
+        }
+        // Real roundtrip self-check + master key protect verification in a single PowerShell process.
+        const { blob } = bootstrapDpapiMasterKey(undefined, kek);
+        atomicWriteFile(this.kekDpapiFile, blob, 0o600);
+        if (!fs.readFileSync(this.kekDpapiFile).equals(blob)) {
+          throw new Error('DPAPI kek.dpapi disk write verification failed');
+        }
+        if (oldPassphraseKek) this.rewrapAllEnvelopes(oldPassphraseKek, kek);
+        if (fs.existsSync(this.kekFile)) fs.rmSync(this.kekFile, { force: true });
+        this.dpapiBinding = makeDpapiBinding();
+        this.cachedMasterKek = kek;
+        this.effectiveProtection = 'dpapi';
+        this.effectiveProtectionLabel = 'dpapi';
+        this.protectionReason = undefined;
+        this.writeProtectionMeta({ protection: 'dpapi', upgradedFrom: prev, updatedAt: new Date().toISOString() });
+        return { deliveryClass: 'official_core', ok: true, previousProtection: prev, effectiveProtection: 'dpapi' };
+      } catch (err) {
+        const failReason = err instanceof Error ? err.message : String(err);
+        atomicWriteFile(
+          this.protectionMetaFile,
+          JSON.stringify(
+            {
+              deliveryClass: 'official_core',
+              protection: prev,
+              ...(prevMeta?.reason ? { reason: prevMeta.reason } : {}),
+              lastUpgradeAttempt: { target: 'dpapi', ok: false, reason: failReason, at: new Date().toISOString() },
+              updatedAt: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          0o600,
+        );
+        this.protectionReason = failReason;
+        return { deliveryClass: 'official_core', ok: false, previousProtection: prev, effectiveProtection: prev, reason: failReason };
+      }
+    }
+
+    // target === 'file_key' (explicit downgrade / migration helper)
+    if (prev === 'passphrase') {
+      const oldKek = this.derivePassphraseKek();
+      const kek = crypto.randomBytes(32);
+      atomicWriteFile(this.kekFile, kek, 0o600);
+      if (!fs.readFileSync(this.kekFile).equals(kek)) {
+        throw new PigException('PIG_INTERNAL', 'kek.bin verification failed during protection change');
+      }
+      this.rewrapAllEnvelopes(oldKek, kek);
+      this.cachedMasterKek = kek;
+    } else {
+      const kek = Buffer.from(this.getMasterKek());
+      atomicWriteFile(this.kekFile, kek, 0o600);
+      if (!fs.readFileSync(this.kekFile).equals(kek)) {
+        throw new PigException('PIG_INTERNAL', 'kek.bin verification failed during protection change');
+      }
+      if (fs.existsSync(this.kekDpapiFile)) fs.rmSync(this.kekDpapiFile, { force: true });
+      this.cachedMasterKek = kek;
+    }
+    this.dpapiBinding = null;
+    this.effectiveProtection = 'file_key';
+    this.effectiveProtectionLabel = 'file_key';
+    this.protectionReason = undefined;
+    this.writeProtectionMeta({ protection: 'file_key', upgradedFrom: prev, updatedAt: new Date().toISOString() });
+    return { deliveryClass: 'official_core', ok: true, previousProtection: prev, effectiveProtection: 'file_key' };
+  }
+
+  private rewrapAllEnvelopes(oldKek: Buffer, newKek: Buffer): void {
+    if (!fs.existsSync(this.secretsDir)) return;
+    const files = fs.readdirSync(this.secretsDir).filter((f) => f.endsWith('.json'));
+    for (const f of files) {
+      const p = path.join(this.secretsDir, f);
+      const env = CredentialEnvelopeSchema.parse(JSON.parse(fs.readFileSync(p, 'utf8')));
+      const dek = aesDecrypt(oldKek, env.dekWrap.iv!, env.wrappedDek, env.dekWrap.authTag!);
+      const wrapped = aesEncrypt(newKek, dek);
+      dek.fill(0);
+      const next: CredentialEnvelope = CredentialEnvelopeSchema.parse({
+        ...env,
+        wrappedDek: wrapped.ciphertext,
+        dekWrap: { alg: 'AES-256-GCM', iv: wrapped.iv, authTag: wrapped.authTag },
+        updatedAt: new Date().toISOString(),
+      });
+      atomicWriteFile(p, JSON.stringify(next, null, 2), 0o600);
+    }
+  }
+
+  private getMasterKek(): Buffer {
+    if (this.effectiveProtection === 'dpapi') {
+      if (!this.dpapiBinding) {
+        const { binding, reason } = loadDpapiSync();
+        if (!binding) {
+          throw new PigException('PIG_PRECONDITION_FAILED', `DPAPI unavailable: ${reason ?? 'unknown'}`, { retryable: false });
+        }
+        this.dpapiBinding = binding;
+      }
+      return this.ensureDpapiKek(this.dpapiBinding);
+    }
+    return this.ensureFileKek();
   }
 
   private ensureFileKek(): Buffer {
@@ -200,7 +529,7 @@ export class CredentialVault {
   private getKekForNewSecret(): { kek: Buffer; dekWrapMeta: Omit<CredentialEnvelope['dekWrap'], 'iv' | 'authTag'> } {
     if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi') {
       return {
-        kek: this.ensureFileKek(),
+        kek: this.getMasterKek(),
         dekWrapMeta: { alg: 'AES-256-GCM' },
       };
     }
@@ -252,7 +581,7 @@ export class CredentialVault {
 
   private getKekForEnvelope(env: CredentialEnvelope): Buffer {
     if (this.effectiveProtection === 'file_key' || this.effectiveProtection === 'dpapi') {
-      return this.ensureFileKek();
+      return this.getMasterKek();
     }
     const salt = env.dekWrap.salt ? Buffer.from(env.dekWrap.salt, 'base64') : this.getOrCreateSalt();
     if (!this.passphrase) {

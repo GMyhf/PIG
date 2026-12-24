@@ -55,8 +55,22 @@ def alpha_bbox(im):
 
 
 def build(d: Path, sheet=True):
-    meta = json.loads((d / 'meta.json').read_text(encoding='utf-8'))
-    anims = meta['anims']
+    global RES, AZ
+    meta_p = d / 'meta.json'
+    meta = json.loads(meta_p.read_text(encoding='utf-8')) if meta_p.exists() else {'anims': {}}
+    anims = dict(meta.get('anims') or {})
+    frags = sorted(d.glob('meta_fragment_*.json'))
+    for fp in frags:
+        f = json.loads(fp.read_text(encoding='utf-8'))
+        anims.update(f.get('anims') or {})
+        for k in ('res', 'skin', 'ear'):
+            if k in f:
+                meta[k] = f[k]
+        if 'az' in f and abs(f['az'] - AZ) < 0.01:
+            pass
+    meta['anims'] = anims
+    meta_p.write_text(json.dumps(meta, indent=1), encoding='utf-8')
+    RES = int(meta.get('res', RES))
     union = None
     per = {}
     for name, info in anims.items():

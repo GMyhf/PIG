@@ -41,6 +41,8 @@ import { pigError } from './errors.js';
 import { mergeText3 } from './diff3.js';
 import { mergeJson3 } from './json-merge.js';
 import { SearchIndexManager } from './search.js';
+import { runDataSync } from './sync.js';
+import type { SyncWithPeerOptions, SyncWithPeerResult, SyncApplyResult } from './sync.js';
 
 const SECRET_KEY_RE = /(password|passwd|secret|token|private[_-]?key|credential|api[_-]?key|access[_-]?key)/i;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -106,6 +108,7 @@ export function computeManifestRootHash(fields: {
 }
 
 export class DataCore {
+  readonly deliveryClass = 'official_core' as const;
   readonly dir: string;
   readonly nodeId: string;
   readonly defaultPrincipal: string;
@@ -1129,6 +1132,28 @@ export class DataCore {
     return this.getBlobByVersion(versionId, opts);
   }
 
+  /**
+   * Import externally supplied blob bytes into local CAS after verifying SHA-256 against expectedHash.
+   * Mismatched bytes are rejected with PIG_CONFLICT and never persisted.
+   */
+  importBlob(
+    data: Buffer | Uint8Array | string,
+    opts?: { expectedHash?: string; expectedSha256?: string; mimeType?: string; namespace?: string; role?: string },
+  ): { versionId: string; sha256Hex: string; sizeBytes: number; blobPath: string; path: string; cid: string } {
+    const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(data);
+    const hex = pureSha256(buf);
+    const expectedRaw = opts?.expectedSha256 ?? opts?.expectedHash;
+    const expectedHex = expectedRaw ? String(expectedRaw).replace(/^sha256:/i, '').toLowerCase() : null;
+    if (expectedHex && hex !== expectedHex) {
+      throw pigError('PIG_CONFLICT', `Blob SHA-256 verification failed on import: expected ${expectedHex}, got ${hex}`, {
+        reason: 'blob_hash_mismatch',
+        expected: expectedHex,
+        actual: hex,
+      });
+    }
+    return this.putBlob(buf, opts);
+  }
+
   // ---------------------------------------------------------------------------
   // Object & version API
   // ---------------------------------------------------------------------------
@@ -1200,6 +1225,28 @@ export class DataCore {
     const result = this.runTx(() => {
       this.ensureNamespace(input.namespace, { ownerPrincipalId: principalId });
       if (input.namespaceAcl) this.setNamespaceAcl(input.namespace, input.namespaceAcl);
+      if (this.opts.enforceNamespaceAuthority) {
+        const nsRow = this.getNsRow(input.namespace);
+        const authorityId = String(nsRow?.authoritative_node_id ?? this.nodeId);
+        if (authorityId !== this.nodeId) {
+          if ((this.opts.nonAuthorityWriteMode ?? 'reject') === 'unreplicated_branch') {
+            input = { ...input, attrs: { ...(input.attrs ?? {}), replicationState: 'unreplicated_branch' } };
+            this.emitEvent('UnreplicatedBranchWrite', { namespace: input.namespace, authoritativeNodeId: authorityId });
+          } else {
+            throw pigError(
+              'PIG_PRECONDITION_FAILED',
+              `Namespace ${input.namespace} authoritative node is ${authorityId}, not local node ${this.nodeId}; non-authority createObject rejected`,
+              {
+                reason: 'not_namespace_authority',
+                authoritativeNodeId: authorityId,
+                namespace: input.namespace,
+                localNodeId: this.nodeId,
+                unreplicatedBranch: true,
+              },
+            );
+          }
+        }
+      }
 
       const up = this.uniqueLogicalPath(input.namespace, logicalPath);
       if (up.renamedFrom) {
@@ -1565,9 +1612,15 @@ export class DataCore {
       namespace?: string;
       allowOffline?: boolean;
       metaOnly?: boolean;
+      requireCaller?: boolean;
       recordResolver?: (p: RecordPayloadRef) => unknown;
     },
   ): ReadObjectResult {
+    if ((opts?.requireCaller === true || this.opts.requireCallerForReads === true) && opts?.caller === undefined) {
+      throw pigError('PIG_FORBIDDEN', 'Explicit caller principal is required for object read on this node', {
+        reason: 'caller_required',
+      });
+    }
     const refStr = typeof ref === 'string' ? ref : undefined;
     const meta = this.resolveMetaArg(ref, opts?.namespace);
     if (!meta) {
@@ -2875,6 +2928,154 @@ export class DataCore {
   }
 
   // ---------------------------------------------------------------------------
+  // Cross-node synchronization landing (HTTP sync protocol in ./sync.ts)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Land a synced object package locally while preserving version DAG and idempotency:
+   * - verifies and imports inline blobs (sha256 checked via importBlob)
+   * - stores missing versions without clobbering existing version records
+   * - fast-forwards when remote head strictly descends from local head
+   * - runs three-way mergeObject (preserving conflict alternatives) on divergent heads
+   */
+  applySyncedObject(input: {
+    namespace: string;
+    meta: PigObjectMeta;
+    versions: ObjectVersion[];
+    blobsBase64?: Record<string, string>;
+    authoritativeNodeId?: string;
+  }): SyncApplyResult {
+    const ns = input.meta?.namespace || input.namespace;
+    if (!ns || !input.meta?.objectId) {
+      throw pigError('PIG_INVALID_ARGUMENT', 'applySyncedObject requires namespace and meta.objectId');
+    }
+    const objectId = input.meta.objectId;
+    const versions = Array.isArray(input.versions) ? input.versions : [];
+
+    if (input.blobsBase64 && typeof input.blobsBase64 === 'object') {
+      for (const [rawHex, b64] of Object.entries(input.blobsBase64)) {
+        const hex = String(rawHex).replace(/^sha256:/i, '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(hex) || typeof b64 !== 'string') continue;
+        const buf = Buffer.from(b64, 'base64');
+        this.importBlob(buf, { expectedHash: hex, namespace: ns, mimeType: input.meta.mimeType });
+      }
+    }
+
+    const status: SyncApplyResult['status'] = this.runTx((): SyncApplyResult['status'] => {
+      this.ensureNamespace(ns, { authoritativeNodeId: input.authoritativeNodeId ?? this.nodeId });
+      let insertedVersions = 0;
+      for (const v of versions) {
+        if (!v || !v.versionId) continue;
+        const versionRow: ObjectVersion = { ...v, objectId, parents: Array.isArray(v.parents) ? v.parents : [] };
+        if (!this.getVersion(ns, objectId, versionRow.versionId)) {
+          this.saveVersionTx(versionRow, ns);
+          insertedVersions++;
+        }
+        const hex = this.blobHexForVersion(versionRow);
+        if (hex && fs.existsSync(path.join(this.blobsDir, hex.slice(0, 2), hex))) {
+          const curPl = this.db.raw
+            .prepare('SELECT role FROM placement WHERE namespace = ? AND version_id = ? AND node_id = ?')
+            .get(ns, versionRow.versionId, this.nodeId) as { role?: string } | undefined;
+          this.upsertLocalPlacement(ns, versionRow.versionId, curPl?.role ?? 'replica', 'complete');
+        }
+      }
+
+      const localMeta = this.getMeta(ns, objectId);
+      if (!localMeta) {
+        const desiredPath = input.meta.logicalPath || `/${objectId}`;
+        const owner = this.resolvePath(ns, desiredPath);
+        const logicalPath = owner && owner !== objectId ? this.uniqueLogicalPath(ns, desiredPath).logicalPath : desiredPath;
+        const cleanMeta: PigObjectMeta = { ...input.meta, namespace: ns, logicalPath };
+        if (cleanMeta.aclOverrideRef) {
+          const g = this.db.raw.prepare('SELECT 1 AS x FROM object_grants WHERE object_key = ?').get(cleanMeta.aclOverrideRef);
+          if (!g) delete cleanMeta.aclOverrideRef;
+        }
+        this.saveMetaTx(cleanMeta);
+        this.saveObjectAclAux(ns, objectId, null, { removedTags: [], deletedAtMs: cleanMeta.lifecycle === 'deleted_tombstone' ? Date.now() : null, mergeConflicts: [] });
+        this.commitManifestTx(ns);
+        return 'inserted';
+      }
+
+      const localHead = localMeta.headVersionId;
+      const remoteHead = input.meta.headVersionId || cleanHeadFallback(versions);
+      if (!remoteHead || localHead === remoteHead) {
+        if (insertedVersions > 0) this.commitManifestTx(ns);
+        return 'noop';
+      }
+
+      const byId = new Map<string, ObjectVersion>();
+      for (const v of this.listVersions(ns, objectId)) byId.set(v.versionId, v);
+      const isAncestor = (anc: string, desc: string): boolean => {
+        if (anc === desc) return true;
+        const seen = new Set<string>();
+        const queue = [desc];
+        while (queue.length > 0) {
+          const cur = queue.shift()!;
+          if (seen.has(cur)) continue;
+          seen.add(cur);
+          const parents = byId.get(cur)?.parents ?? [];
+          for (const p of parents) {
+            if (p === anc) return true;
+            if (!seen.has(p)) queue.push(p);
+          }
+        }
+        return false;
+      };
+
+      if (isAncestor(remoteHead, localHead)) {
+        return 'local_ahead';
+      }
+
+      if (isAncestor(localHead, remoteHead) && byId.has(remoteHead)) {
+        const nextMeta: PigObjectMeta = {
+          ...localMeta,
+          headVersionId: remoteHead,
+          sizeBytes: input.meta.sizeBytes ?? localMeta.sizeBytes,
+          mimeType: input.meta.mimeType ?? localMeta.mimeType,
+          lifecycle: input.meta.lifecycle ?? localMeta.lifecycle,
+          conflictStatus: input.meta.conflictStatus ?? 'clean',
+          ...(input.meta.conflictAlternatives ? { conflictAlternatives: input.meta.conflictAlternatives } : {}),
+          tags: input.meta.tags ?? localMeta.tags,
+          updatedAtHlc: this.nowHlc(),
+        };
+        if (!nextMeta.conflictAlternatives) nextMeta.conflictAlternatives = undefined;
+        this.saveMetaTx(nextMeta);
+        this.commitManifestTx(ns);
+        return 'fast_forwarded';
+      }
+
+      if (!byId.has(remoteHead)) {
+        return 'noop';
+      }
+      const merged = this.mergeObject(objectId, localHead, remoteHead, {
+        namespace: ns,
+        message: 'data-core sync three-way merge',
+      });
+      return merged.conflictStatus === 'conflicted' ? 'conflicted' : 'merged';
+    });
+
+    try {
+      const m = this.getMeta(ns, objectId);
+      if (m && m.lifecycle === 'active') this.searchIndex.indexObject(objectId, ns);
+    } catch {
+      // derived index only
+    }
+    const finalMeta = this.getMeta(ns, objectId);
+    return {
+      namespace: ns,
+      objectId,
+      status,
+      conflicted: status === 'conflicted' || finalMeta?.conflictStatus === 'conflicted',
+      headVersionId: finalMeta?.headVersionId ?? input.meta.headVersionId,
+    };
+  }
+
+  /** Pull/push namespace objects, versions and CAS blobs with a peer over real HTTP. */
+  async syncWithPeer(peerBaseUrl: string, opts: SyncWithPeerOptions): Promise<SyncWithPeerResult> {
+    return runDataSync(this, peerBaseUrl, opts);
+  }
+
+  // ---------------------------------------------------------------------------
   // Search Index & real-time ACL verified search
   // ---------------------------------------------------------------------------
 
@@ -2960,6 +3161,10 @@ export class DataCore {
     }
     return { text: metaText, pendingFetch: false };
   }
+}
+
+function cleanHeadFallback(versions: ObjectVersion[]): string {
+  return versions.length > 0 ? versions[versions.length - 1].versionId : '';
 }
 
 function toRefPinned(ref: string): boolean {

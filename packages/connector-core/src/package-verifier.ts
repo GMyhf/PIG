@@ -134,6 +134,13 @@ export class PackageVerifier {
     return canAutoInstallImpl(inputOrManifest, maybeOpts);
   }
 
+  verifyPackageDir(
+    dir: string,
+    opts?: { publicKeyPem?: string; expectedKeyId?: string },
+  ): VerifyManifestResult {
+    return verifyPackageDir(dir, { ...opts, verifier: this });
+  }
+
   static verifyPackageManifest(input: VerifyManifestInput): VerifyManifestResult {
     return verifyManifestImpl(input, new PackageVerifier());
   }
@@ -144,6 +151,102 @@ export class PackageVerifier {
   ): CanAutoInstallResult {
     return canAutoInstallImpl(inputOrManifest, maybeOpts);
   }
+
+  static verifyPackageDir(
+    dir: string,
+    opts?: { publicKeyPem?: string; expectedKeyId?: string; verifier?: PackageVerifier },
+  ): VerifyManifestResult {
+    return verifyPackageDir(dir, opts);
+  }
+}
+
+/**
+ * Convenience verifier for an unpacked .pigpkg directory containing manifest.json,
+ * checksums.json (or manifest.checksums), Ed25519 signature (field or signature.sig file),
+ * and a public key (opts.publicKeyPem, manifest.publicKeyPem, or publicKey.pem).
+ */
+export function verifyPackageDir(
+  dir: string,
+  opts?: { publicKeyPem?: string; expectedKeyId?: string; verifier?: PackageVerifier },
+): VerifyManifestResult {
+  const baseDir = path.resolve(dir);
+  if (!fs.existsSync(baseDir) || !fs.statSync(baseDir).isDirectory()) {
+    return { ok: false, valid: false, reasons: [`包目录不存在: ${baseDir}`], verifiedFiles: 0 };
+  }
+  const manifestPath = path.join(baseDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    return { ok: false, valid: false, reasons: ['manifest.json 不存在'], verifiedFiles: 0 };
+  }
+  let manifest: Record<string, unknown>;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  } catch (err: any) {
+    return { ok: false, valid: false, reasons: [`manifest.json 解析失败: ${err?.message ?? String(err)}`], verifiedFiles: 0 };
+  }
+
+  let checksums: VerifyManifestInput['checksums'];
+  const checksumsPath = path.join(baseDir, 'checksums.json');
+  if (fs.existsSync(checksumsPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(checksumsPath, 'utf8'));
+      checksums = parsed?.files && typeof parsed.files === 'object' ? parsed.files : parsed;
+    } catch {
+      return { ok: false, valid: false, reasons: ['checksums.json 解析失败'], verifiedFiles: 0 };
+    }
+  }
+
+  let signature: VerifyManifestInput['signature'] = (manifest.signature as string | undefined) ?? undefined;
+  const signatureHex = typeof manifest.signatureHex === 'string' ? manifest.signatureHex : undefined;
+  if (!signature && !signatureHex) {
+    for (const name of ['signature.sig', 'signature.txt', 'manifest.sig']) {
+      const p = path.join(baseDir, name);
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        signature = fs.readFileSync(p, 'utf8').trim();
+        break;
+      }
+    }
+  }
+
+  let publicKeyPem = opts?.publicKeyPem ?? (typeof manifest.publicKeyPem === 'string' ? manifest.publicKeyPem : undefined);
+  if (!publicKeyPem) {
+    for (const name of ['publicKey.pem', 'public-key.pem', 'key.pem']) {
+      const p = path.join(baseDir, name);
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        publicKeyPem = fs.readFileSync(p, 'utf8');
+        break;
+      }
+    }
+  }
+
+  // Prefer checksums embedded inside the signed manifest so Ed25519 signature binds file hashes;
+  // if external checksums.json is also present, require exact consistency.
+  const manifestChecksums = (manifest.checksums ?? manifest.files) as VerifyManifestInput['checksums'] | undefined;
+  if (manifestChecksums !== undefined && checksums !== undefined) {
+    const norm = (c: any): Record<string, string> => {
+      if (c instanceof Map) return Object.fromEntries(c.entries());
+      if (Array.isArray(c)) return Object.fromEntries(c.map((x: any) => [x.path, x.sha256]));
+      return c && typeof c === 'object' ? c : {};
+    };
+    try {
+      if (canonicalJsonStringify(norm(manifestChecksums)) !== canonicalJsonStringify(norm(checksums))) {
+        return { ok: false, valid: false, reasons: ['checksums.json 与 manifest 内嵌 checksums 不一致'], verifiedFiles: 0 };
+      }
+    } catch {
+      // fall through to verifyPackageManifest format validation
+    }
+  }
+  const effectiveChecksums = manifestChecksums ?? checksums;
+
+  const verifier = opts?.verifier ?? new PackageVerifier();
+  return verifier.verifyPackageManifest({
+    manifest,
+    ...(effectiveChecksums !== undefined ? { checksums: effectiveChecksums } : {}),
+    ...(signatureHex ? { signatureHex } : {}),
+    ...(signature ? { signature } : {}),
+    ...(publicKeyPem ? { publicKeyPem } : {}),
+    ...(opts?.expectedKeyId ? { expectedKeyId: opts.expectedKeyId } : {}),
+    baseDir,
+  });
 }
 
 function verifyManifestImpl(input: VerifyManifestInput, self: PackageVerifier): VerifyManifestResult {

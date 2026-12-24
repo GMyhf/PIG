@@ -4,7 +4,8 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PigException, toPigException } from '@pig/contract';
-import { makeFloatingRef } from '@pig/data-core';
+import { makeFloatingRef, createSyncHttpHandler } from '@pig/data-core';
+import { verifySignedHeaders } from './node-transport-auth.js';
 import type { NodeRuntime } from './node-runtime.js';
 import { McpServerBridge } from '@pig/adapter-mcp';
 import { A2AJsonRpcAdapter } from '@pig/adapter-a2a';
@@ -38,7 +39,7 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(JSON.stringify(payload));
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+async function readRawBody(req: http.IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -49,7 +50,11 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, a
     }
     chunks.push(buf);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+  const raw = (await readRawBody(req)).trim();
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
@@ -76,7 +81,7 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
   const server = http.createServer(async (req, res) => {
     res.setHeader('access-control-allow-origin', '*');
     res.setHeader('access-control-allow-methods', 'GET,POST,OPTIONS');
-    res.setHeader('access-control-allow-headers', 'content-type,authorization,last-event-id');
+    res.setHeader('access-control-allow-headers', 'content-type,authorization,last-event-id,x-pig-node,x-pig-ts,x-pig-nonce,x-pig-sig');
 
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
@@ -89,6 +94,27 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
+      const remoteAddr = String(req.socket?.remoteAddress || '');
+      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1' || remoteAddr === '';
+      const requirePeerSig = !isLoopback || Boolean((runtime.config as any).requireSignedRemote);
+
+      // DataCore cross-device HTTP sync routes (Merkle manifest / version DAG / CAS blob / proposal push)
+      if (pathname.startsWith('/v1/data/sync/')) {
+        const rawSync = method === 'GET' ? '' : await readRawBody(req);
+        const v = verifySignedHeaders((runtime as any).remote, req.headers, method, pathname, rawSync, { required: requirePeerSig });
+        if (!v.ok) {
+          throw new PigException('PIG_FORBIDDEN', `同步请求验签失败：${v.reason}`, { details: { reason: v.reason } });
+        }
+        let parsedBody: any = undefined;
+        if (rawSync.trim()) {
+          try { parsedBody = JSON.parse(rawSync); } catch { throw new PigException('PIG_INVALID_ARGUMENT', '同步请求 body 不是合法 JSON'); }
+        }
+        const syncHandler = createSyncHttpHandler(runtime.data);
+        const out = await syncHandler({ method, url: req.url || pathname, body: parsedBody });
+        sendJson(res, out.status, out.body);
+        return;
+      }
+
       // UI pages, embedded assets and UI bridge API (console, settings, floating pet)
       if (await handleUiHttpRequest(runtime, req, res, method, pathname, url, sseClients)) return;
 
@@ -110,13 +136,22 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
       if (method === 'POST' && pathname === '/v1/capabilities/invoke') {
-        const body = await readJsonBody(req);
+        const rawInvoke = await readRawBody(req);
+        const vSig = verifySignedHeaders((runtime as any).remote, req.headers, method, pathname, rawInvoke, { required: requirePeerSig });
+        if (!vSig.ok) {
+          throw new PigException('PIG_FORBIDDEN', `远程调用验签失败：${vSig.reason}`, { details: { reason: vSig.reason } });
+        }
+        const body = rawInvoke.trim() ? JSON.parse(rawInvoke) : {};
         if (!body.capabilityId || typeof body.capabilityId !== 'string') {
           throw new PigException('PIG_INVALID_ARGUMENT', 'capabilityId is required');
         }
+        // 若请求经过可信节点私钥验签，强制使用认证出的节点身份作为 caller，防止远端伪造 caller 主体提权
+        const authedCaller = vSig.nodeId
+          ? { type: 'node', id: vSig.nodeId, principalType: 'node', principalId: vSig.nodeId, authenticatedNode: vSig.nodeId }
+          : body.caller;
         const result = await runtime.gateway.invoke(body.capabilityId, body.input ?? {}, {
           targetNodeId: body.targetNodeId,
-          caller: body.caller,
+          caller: authedCaller,
           timeoutMs: body.timeoutMs,
           permitTicket: body.permitTicket,
           signal: undefined,

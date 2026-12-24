@@ -110,12 +110,22 @@ function sampleLinuxPower(nodeId: string): Record<string, unknown> {
       const chargeNow = readNumberSafe(path.join(b, 'charge_now'));
       const chargeFull = readNumberSafe(path.join(b, 'charge_full'));
       const voltage = readNumberSafe(path.join(b, 'voltage_now'));
-      if (energyNowWh === null && chargeNow !== null && voltage !== null) energyNowWh = chargeNow * voltage;
-      if (energyFullWh === null && chargeFull !== null && voltage !== null) energyFullWh = chargeFull * voltage;
+      // charge_now is in uAh and voltage_now in uV -> uAh * uV = 1e-12 Wh (not 1e-6).
+      if (energyNowWh === null && chargeNow !== null && voltage !== null) energyNowWh = (chargeNow * voltage) / 1e6;
+      if (energyFullWh === null && chargeFull !== null && voltage !== null) energyFullWh = (chargeFull * voltage) / 1e6;
     }
     const toWh = (uwh: number | null): number | null => (uwh !== null ? uwh / 1e6 : null);
     const availableWh = toWh(energyNowWh);
     const fullWh = toWh(energyFullWh);
+    const energyFullDesignRaw = readNumberSafe(path.join(b, 'energy_full_design'));
+    let fullDesignWh = toWh(energyFullDesignRaw);
+    if (fullDesignWh === null) {
+      const chargeFullDesign = readNumberSafe(path.join(b, 'charge_full_design'));
+      const voltage = readNumberSafe(path.join(b, 'voltage_now'));
+      if (chargeFullDesign !== null && voltage !== null) fullDesignWh = (chargeFullDesign * voltage) / 1e6 / 1e6;
+    }
+    const fullChargeDesignRatio =
+      fullWh !== null && fullDesignWh !== null && fullDesignWh > 0 ? fullWh / fullDesignWh : null;
     const powerNowUw = readNumberSafe(path.join(b, 'power_now'));
     const dischargeWatts = powerNowUw !== null && powerNowUw >= 0 ? powerNowUw / 1e6 : null;
 
@@ -175,7 +185,7 @@ function sampleLinuxPower(nodeId: string): Record<string, unknown> {
         tempC !== null
           ? { status: tempC >= 95 ? 'critical' : tempC >= 85 ? 'serious' : 'nominal', tempC, quality: 'measured' }
           : { status: 'unknown', tempC: null, quality: 'unknown' },
-      health: { cycleCount: null, fullChargeDesignRatio: fullWh !== null ? 1 : null },
+      health: { cycleCount: null, fullChargeDesignRatio },
       systemLoad: { cpuUtil: null, gpuUtil: null, memAvailableBytes: os.freemem(), quality: 'measured' },
     };
   } catch (err) {

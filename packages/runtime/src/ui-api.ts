@@ -193,8 +193,8 @@ async function resolveApproval(rt: RuntimeLike, body: Record<string, any>): Prom
 /** 本地免模型意图识别：返回 null 表示需要交给通用 LLM。 */
 async function tryLocalIntent(rt: RuntimeLike, text: string): Promise<Record<string, any> | null> {
   const msg = text.trim();
-  if (/^(记住|帮我记一下|记一下)[:：]?\s*/.test(msg)) {
-    const body = msg.replace(/^(记住|帮我记一下|记一下)[:：]?\s*/, '').trim();
+  if (/^(记住|帮我记一下|记一下)\s*[:：]\s*/.test(msg)) {
+    const body = msg.replace(/^(记住|帮我记一下|记一下)\s*[:：]\s*/, '').trim();
     if (!body) return null;
     const r = await rt.memory.propose({ body, kind: 'fact', sourceKind: 'user_stated' });
     return {
@@ -206,15 +206,19 @@ async function tryLocalIntent(rt: RuntimeLike, text: string): Promise<Record<str
     };
   }
   if (/(电量|电源|在充电吗|续航)/.test(msg) && msg.length < 40) {
-    const snap = await Promise.resolve(rt.energy.getPowerSnapshot());
-    const pct = snap?.batteryPercent?.value ?? snap?.socPercent;
-    return {
-      handled: 'energy_query',
-      text: pct !== null && pct !== undefined
-        ? `本机当前电量 ${pct}%，电源状态：${snap?.powerSource || '未知'}（${snap?.chargingState || ''}）。`
-        : `当前电源来源：${snap?.powerSource || 'ac'}（未检测到电池读数，可能正在使用外接电源）。`,
-      detail: snap,
-    };
+    const snap: any = await Promise.resolve(rt.energy.getPowerSnapshot());
+    const pct = snap?.batteryPercent?.value;
+    const quality = snap?.batteryPercent?.meta?.quality || 'unknown';
+    const source = snap?.powerSource || 'unknown';
+    let textOut: string;
+    if (pct !== null && pct !== undefined) {
+      textOut = `本机当前电量 ${pct}%（数据来源：${quality === 'measured' ? '系统实测' : quality}，电源：${source === 'ac' ? '外接电源' : source === 'battery' ? '电池供电' : source}）。`;
+    } else {
+      textOut = source === 'ac'
+        ? `当前正使用外接电源供电${snap?.metadata?.noBattery || snap?.batteryPresent === false ? '（本机未检测到电池/台式机供电）' : ''}，电池电量读数不可用（不伪造 100%）。`
+        : `电源状态暂为未知（quality=${quality}），未获取到可信电量数值。`;
+    }
+    return { handled: 'energy_query', text: textOut, detail: snap };
   }
   if (/(有几条.*(审批|权限|待批)|有什么要我批)/.test(msg)) {
     const list = getApprovalItems(rt);
@@ -229,13 +233,29 @@ async function tryLocalIntent(rt: RuntimeLike, text: string): Promise<Record<str
   if (/^(查一下|搜一下|找找).*[:：]?/.test(msg) || /^查/.test(msg)) {
     const q = msg.replace(/^(查一下|搜一下|找找)[:：]?\s*/, '').trim();
     if (q) {
+      // 走 SearchCore 跨源联邦检索（知识库 + 记忆 + Connector），不可用时回退本地记忆
+      const s = (rt as any).search;
+      if (s && typeof s.search === 'function') {
+        try {
+          const fr: any = await s.search({ query: q, limit: 6 });
+          const items = fr?.results || [];
+          if (items.length) {
+            return {
+              handled: 'federated_search',
+              text: `跨源检索「${q}」找到 ${items.length} 条结果（源：${(fr.sourcesQueried || []).join('/')}）：\n` +
+                items.slice(0, 5).map((it: any, i: number) => `${i + 1}. ${String(it.title || it.snippet || it.body || '').slice(0, 70)}${it.metadata?.provisional ? ' [未确认假设]' : ''}`).join('\n'),
+              detail: fr,
+            };
+          }
+        } catch { /* fallback to memory query below */ }
+      }
       const hits = await rt.memory.query({ text: q, limit: 3 });
       const arr = Array.isArray(hits) ? hits : [];
       return {
         handled: 'memory_query',
         text: arr.length
           ? `我在记忆里找到 ${arr.length} 条相关内容：\n` + arr.map((m: any, i: number) => `${i + 1}. ${m.maturity === 'provisional' ? '[未确认假设] ' : ''}${m.body}`).join('\n')
-          : `记忆库里暂时没找到和「${q}」有关的内容。你可以对我说“记住：……”让我记下来。`,
+          : `记忆库和本地知识库暂时没找到和「${q}」有关的内容。你可以对我说“记住：……”让我记下来。`,
         detail: arr,
       };
     }
@@ -367,6 +387,10 @@ export async function handleUiHttpRequest(
   // Only UI-prefixed JSON API or explicitly mapped UI endpoints below
   if (pathname.startsWith('/v1/ui/') || pathname.startsWith('/v1/display/') || pathname.startsWith('/v1/pet/') ||
       pathname.startsWith('/v1/approvals') || pathname.startsWith('/v1/models') || pathname.startsWith('/v1/routines') ||
+      pathname.startsWith('/v1/chat') || pathname.startsWith('/v1/search') || pathname.startsWith('/v1/analysis') ||
+      pathname.startsWith('/v1/agent') || pathname.startsWith('/v1/memory/extract') || pathname.startsWith('/v1/remote') ||
+      pathname.startsWith('/v1/evolution') || pathname.startsWith('/v1/calc') || pathname.startsWith('/v1/energy/') ||
+      pathname.startsWith('/v1/setup') || pathname.startsWith('/v1/camera') || pathname.startsWith('/v1/cores') ||
       pathname === '/v1/settings' || pathname === '/v1/ui/demo-approval-task') {
     ensureUiCapabilities(runtime);
     try {
@@ -429,6 +453,19 @@ export async function handleUiHttpRequest(
 
       if (method === 'GET' && pathname === '/v1/display/inbox') {
         sendJson(res, 200, { ok: true, inbox: runtime.display?.getInbox?.({ unreadOnly: url.searchParams.get('unread') === '1' }) ?? [] });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/display/mark-read') {
+        const body = await readBody(req);
+        if (body.all) {
+          for (const m of (runtime.display?.getInbox?.({ unreadOnly: true }) ?? [])) {
+            try { (runtime.display as any)?.markRead?.(m.notificationId || m.id); } catch { /* ignore */ }
+          }
+          sendJson(res, 200, { ok: true, markedAll: true });
+        } else {
+          const ok = Boolean((runtime.display as any)?.markRead?.(String(body.notificationId || body.id || '')));
+          sendJson(res, 200, { ok });
+        }
         return true;
       }
       if (method === 'POST' && pathname === '/v1/display/notify') {
@@ -551,17 +588,82 @@ export async function handleUiHttpRequest(
         return true;
       }
 
+      // Pet Core 活动 / 编排事件增量拉取（桌面猪轮询驱动 Core 专属动作与气泡）
+      if (method === 'GET' && pathname === '/v1/pet/activity') {
+        const activity = (runtime.gateway as any)?.getActivity?.() ?? { busy: false, active: [] };
+        sendJson(res, 200, { ok: true, activity });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/pet/orchestrator-events') {
+        const sinceSeq = Number(url.searchParams.get('sinceSeq') || 0);
+        const limit = Number(url.searchParams.get('limit') || 50);
+        const out = (runtime.pet as any)?.drainEvents?.(sinceSeq, limit) ?? { events: [], lastSeq: sinceSeq };
+        sendJson(res, 200, { ok: true, ...out });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/pet/launch-app') {
+        const body = await readBody(req);
+        const out = await (runtime.pet as any).launchApp(String(body.appId || body.target || ''));
+        sendJson(res, out.ok === false ? 400 : 200, { ok: out.ok !== false, result: out });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/pet/floating-input') {
+        const body = await readBody(req);
+        const out = await (runtime.pet as any).floatingInput(String(body.text || ''));
+        sendJson(res, 200, { ok: true, result: out });
+        return true;
+      }
+      // 真语音通话：ASR（wavPath/录音 base64）-> ChatCore（多轮人格记忆）-> 返回回复文本（桌面端 SAPI 朗读）
+      if (method === 'POST' && pathname === '/v1/pet/voice') {
+        const body = await readBody(req);
+        let transcript = String(body.text || '').trim();
+        try {
+          if (!transcript) {
+            transcript = await (runtime as any).transcribeWav({ wavPath: body.wavPath, audioBase64: body.audioBase64 });
+          }
+        } catch (e) {
+          const pe = toPigException(e);
+          sendJson(res, 200, { ok: false, error: pe.code, transcript: '', reply: '', message: `语音识别未就绪：${pe.message.slice(0, 80)}` });
+          return true;
+        }
+        if (!transcript) {
+          sendJson(res, 200, { ok: true, transcript: '', reply: '', message: 'empty_transcript' });
+          return true;
+        }
+        try {
+          await syncBohrKey(runtime);
+          const callChat = () => (runtime as any).chat.chat({
+            threadId: body.threadId || undefined, text: transcript, personaId: body.personaId || 'companion', maxTokens: 512,
+            provider: { supportsVision: false, complete: (req: any) => runtime.provider.complete(req) },
+          });
+          let out: any;
+          try { out = await callChat(); }
+          catch (e1) { if (!isAuthOrQuotaError(e1)) throw e1; await syncBohrKey(runtime, true); out = await callChat(); }
+          runtime.display?.emitUiEvent?.('pet.bubble', { text: String(out.reply || '').slice(0, 120), durationMs: 7000 });
+          void (runtime as any).memoryExtractor?.maybeAutoExtract?.({
+            threadId: out.threadId, messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
+          })?.catch?.(() => {});
+          sendJson(res, 200, { ok: true, transcript, reply: out.reply, threadId: out.threadId, emotionTone: out.emotionTone });
+        } catch (e) {
+          const pe = toPigException(e);
+          sendJson(res, 200, { ok: false, error: pe.code, transcript, reply: '', message: pe.message });
+        }
+        return true;
+      }
+
       if (method === 'POST' && (pathname === '/v1/pet/chat' || pathname === '/v1/ui/chat')) {
         const body = await readBody(req);
-        const message = String(body.message || body.text || '').trim();
-        if (!message) throw new PigException('PIG_INVALID_ARGUMENT', 'message 不能为空');
+        const images: string[] = Array.isArray(body.images) ? body.images.map(String).filter((s: string) => s.length > 0) : [];
+        const files: Array<{ name?: string; text?: string }> = Array.isArray(body.files) ? body.files : [];
+        const message = String(body.message || body.text || '').trim() || (images.length ? '请描述并解读我发给你的图片内容。' : '');
+        if (!message) throw new PigException('PIG_INVALID_ARGUMENT', 'message 或 images 至少提供一个');
 
-        const useAgent = body.mode === 'agent';
-        if (useAgent) {
+        // 模式 1：有界 ReAct Agent（支持角色 roleId 与多 Agent 委派）
+        if (body.mode === 'agent') {
           try {
-            const r = await runtime.agent.runTask({ goal: message, maxTurns: Number(body.maxTurns || 6) });
+            const r = await runtime.agent.runTask({ goal: message, roleId: body.roleId, maxTurns: Number(body.maxTurns || 6) } as any);
             runtime.display?.emitUiEvent?.('pet.bubble', { text: String(r.answer || r.status).slice(0, 200), durationMs: 6000 });
-            sendJson(res, 200, { ok: true, mode: 'agent', ...r, offline: false });
+            sendJson(res, 200, { ok: true, mode: 'agent', ...r, answer: r.answer || r.status, offline: false });
           } catch (e) {
             const pe = toPigException(e);
             if (pe.code === 'PIG_CAPABILITY_UNAVAILABLE') {
@@ -571,60 +673,93 @@ export async function handleUiHttpRequest(
           return true;
         }
 
-        // Fast chat: local intents first (never need LLM), then recalled memory + external LLM
-        const local = await tryLocalIntent(runtime, message);
-        if (local) {
-          runtime.display?.emitUiEvent?.('pet.bubble', { text: local.text.slice(0, 140), durationMs: 6000 });
-          sendJson(res, 200, { ok: true, mode: 'local_intent', offline: false, answer: local.text, handled: local.handled, detail: local.detail });
+        // 模式 2：AnalysisCore 真任务拆解（可选直接交 Workflow 执行）
+        if (body.mode === 'plan' || body.mode === 'decompose') {
+          const availCaps = runtime.capabilities.list().map((c: any) => c.capabilityId);
+          const dec = await (runtime.analysis as any).decomposeTask({ text: message, availableCapabilities: availCaps });
+          if (body.run === true && Array.isArray(dec.steps) && dec.steps.length) {
+            const dag = dec.steps.map((st: any) => ({
+              stepId: st.id, title: st.title, dependsOn: st.dependsOn || [],
+              kind: st.kind === 'approval' ? 'approval' : (st.kind === 'llm' ? 'llm' : 'capability'),
+              ...(st.capabilityId ? { capabilityId: st.capabilityId, input: { text: st.title, goal: message } } : { prompt: st.title }),
+            }));
+            const taskId = runtime.workflow.createTask({ goal: message, dag } as any);
+            const runR = await runtime.workflow.executeTask(taskId, {});
+            sendJson(res, 200, { ok: true, mode: 'plan_run', decomposition: dec, taskId, status: (runR as any)?.status || 'submitted', answer: `已拆解为 ${dec.steps.length} 步并提交执行，任务状态：${(runR as any)?.status || 'running'}` });
+            return true;
+          }
+          sendJson(res, 200, { ok: true, mode: 'plan', decomposition: dec, answer: dec.steps.map((s: any, i: number) => `${i + 1}. ${s.title}`).join('\n') });
           return true;
         }
 
-        const recalledRaw = await runtime.memory.query({ text: message, limit: 3 });
-        const recalled = Array.isArray(recalledRaw) ? recalledRaw : [];
-        const memoryContext = recalled.length
-          ? '\n相关记忆：\n' + recalled.map((m: any) => `- ${m.maturity === 'provisional' ? '[未确认假设]' : ''}${m.body}`).join('\n')
+        // 本地快速意图（记住：/ 电量 / 跨源查一下 / 审批）——图片存在时跳过纯文本意图直走多模态
+        if (!images.length) {
+          const local = await tryLocalIntent(runtime, message);
+          if (local) {
+            // 本地意图回复也记入 ChatCore 会话（保持多轮上下文连续）
+            let threadId: string | undefined = body.threadId;
+            try {
+              const tidStr = (runtime as any).chat.createThread({ threadId: threadId || undefined, title: message.slice(0, 24) });
+              threadId = String(tidStr || threadId || '');
+              if (threadId) {
+                (runtime as any).chat.appendMessage({ threadId, role: 'user', content: message });
+                (runtime as any).chat.appendMessage({ threadId, role: 'assistant', content: local.text });
+              }
+            } catch { threadId = threadId || undefined; }
+            runtime.display?.emitUiEvent?.('pet.bubble', { text: local.text.slice(0, 140), durationMs: 6000 });
+            sendJson(res, 200, { ok: true, mode: 'local_intent', threadId, offline: false, answer: local.text, handled: local.handled, detail: local.detail });
+            return true;
+          }
+        }
+
+        // 主链路：ChatCore.chat —— 人格 + 多轮历史 + 记忆召回 + DataCore 权威消息 + 多模态附件
+        const filesContext = files.length
+          ? '\n\n用户随消息附带的文件内容：\n' + files.map((f, i) => `附件${i + 1}《${f.name || '文件'}》：\n${String(f.text || '').slice(0, 3500)}`).join('\n')
           : '';
-        const providers = runtime.provider.listProviders().filter((p: any) => p.enabled !== false);
-        if (!providers.length) {
-          const ans = recalled.length
-            ? `我在本地记忆里找到了 ${recalled.length} 条相关内容：「${recalled[0].body.slice(0, 60)}」。不过现在还没配置外部大模型，自由对话问答需要模型端点；你可以去「设置 → 外部模型」添加，或对我说“记住：……”让我继续记录。`
-            : '主人，现在还没有配置外部大模型服务，我不能凭空编回答哦～ 不过我本地还能帮你记事情（对我说“记住：……”）、查记忆、看电量和处理任务审批；去「设置 → 外部模型」添加一个模型端点后就能自由聊天啦！';
-          runtime.display?.emitUiEvent?.('pet.bubble', { text: ans.slice(0, 120), durationMs: 7000 });
-          sendJson(res, 200, { ok: true, mode: 'chat', offline: true, answer: ans, recalledMemories: recalled.map((m: any) => m.body) });
-          return true;
-        }
-
+        const llmText = message + filesContext;
         try {
           await syncBohrKey(runtime);
-          const callOnce = () => runtime.provider.complete({
-            messages: [
-              { role: 'system', content: '你是 PIG 的常驻桌宠「猪伙伴」（一只可爱的圆胖小猪）。回答简洁温暖、清晰实用，控制在 150 字以内；涉及已确认记忆时自然结合，标为[未确认假设]的内容不要当成确定事实。' + memoryContext },
-              { role: 'user', content: message },
-            ],
-            maxTokens: 1024,
-            temperature: 0.7,
-            timeoutMs: 45_000,
+          const completeWithRetry = async (req: any) => {
+            try {
+              return await runtime.provider.complete(req);
+            } catch (e1) {
+              if (!isAuthOrQuotaError(e1)) throw e1;
+              await syncBohrKey(runtime, true);
+              return runtime.provider.complete(req);
+            }
+          };
+          // 包装 provider 支持视觉探测直通（OpenAI 兼容模型 image_url 透传），同时保留 Bohr Key 401/额度刷新重试
+          const providerBridge = {
+            supportsVision: true,
+            complete: completeWithRetry,
+          };
+          const out = await (runtime as any).chat.chat({
+            threadId: body.threadId || undefined,
+            text: llmText,
+            images: images.length ? images : undefined,
+            personaId: body.personaId || 'companion',
+            model: body.model,
+            maxTokens: Number(body.maxTokens || 1024),
+            provider: providerBridge,
           });
-          let resLlm: any;
-          try {
-            resLlm = await callOnce();
-          } catch (e1) {
-            if (!isAuthOrQuotaError(e1)) throw e1;
-            await syncBohrKey(runtime, true);
-            resLlm = await callOnce();
-          }
-          const textOut = String(resLlm.content || resLlm.text || '').trim();
-          runtime.display?.emitUiEvent?.('pet.bubble', { text: textOut.slice(0, 120), durationMs: 7000 });
-          sendJson(res, 200, { ok: true, mode: 'llm', offline: false, answer: textOut, modelId: resLlm.modelId, providerId: resLlm.providerId });
+          runtime.display?.emitUiEvent?.('pet.bubble', { text: String(out.reply).slice(0, 120), durationMs: 7000 });
+          // 后台节流自动抽取长期记忆（五护栏 propose，推断记忆为 provisional）
+          void (runtime as any).memoryExtractor?.maybeAutoExtract?.({
+            threadId: out.threadId, messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
+          })?.catch?.(() => {});
+          sendJson(res, 200, {
+            ok: true, mode: images.length ? 'chat_vision' : 'chat', offline: false,
+            answer: out.reply, reply: out.reply, threadId: out.threadId, emotionTone: out.emotionTone,
+            historyUsed: out.historyUsed, imagesFallback: out.imagesFallback,
+          });
         } catch (e) {
           const pe = toPigException(e);
           if (pe.code === 'PIG_CAPABILITY_UNAVAILABLE') {
-            const ans = '外部模型端点暂时连不上（可能断网或对方服务离线了）。我本地功能照常能用，等网络恢复再叫我聊天吧！';
-            runtime.display?.emitUiEvent?.('pet.bubble', { text: ans, durationMs: 7000 });
+            const ans = '外部模型端点暂时不可用（可能未配置或网络离线）。本地记忆、搜索、日程和审批功能照常可用；你也可以先对我说“记住：……”。';
             sendJson(res, 200, { ok: true, mode: 'chat', offline: true, answer: ans, error: pe.message });
             return true;
           }
-          throw e;
+          sendJson(res, 200, { ok: false, mode: 'chat', error: pe.code, message: pe.message, answer: `这次对话出错了（${pe.code}）：${pe.message.slice(0, 80)}` });
         }
         return true;
       }
@@ -716,6 +851,225 @@ export async function handleUiHttpRequest(
         return true;
       }
 
+      // ---------------- Official Core management & capability endpoints ----------------
+      if (method === 'GET' && pathname === '/v1/cores/status') {
+        const caps = runtime.capabilities.list() as any[];
+        const cItem = (name: string, entry: string, pkg: string, instance: any, note: string) => ({
+          name, deliveryClass: 'official_core', entry, package: pkg, instantiated: Boolean(instance), status: instance ? 'active' : 'unavailable', note,
+        });
+        const cores = [
+          cItem('Setup Core', 'setup', '@pig/runtime', runtime.setup, '初始化/环境自检/Termux/ADB 引导/自启动'),
+          cItem('Remote Core', 'remote', '@pig/runtime', runtime.remote, 'SAS 公钥指纹配对/防重放签名/Tailscale/UDP 局域网发现'),
+          cItem('Provider Core（含内置 Router）', 'provider', '@pig/provider-core', runtime.provider, '协议/SSE/熔断/Vault 注钥/候选回退；额度费用账本为明确边界'),
+          cItem('Calc Core', 'calc', '@pig/calc-core', runtime.calc, '硬约束+L1/L2 选址/本机资源探测/能量预留与 checkpoint 任务迁移'),
+          cItem('Energy Core', 'energy', '@pig/energy-core', runtime.energy, 'power-pc 真采样/原子预留防超卖/能耗 EWMA/能源硬红线抛错'),
+          cItem('Agent Core', 'agent', '@pig/agent-core', runtime.agent, '角色实体/生命周期/受控多 Agent 委派/权限挂起恢复'),
+          cItem('Analysis Core', 'analysis', '@pig/runtime', runtime.analysis, '需求算力画像 + LLM/Zod 校验与确定性任务步骤拆解'),
+          cItem('Chat Core', 'chat', '@pig/runtime', runtime.chat, '人格/多轮历史/多模态图片/DataCore 消息版本权威'),
+          cItem('Memory Core（含 Skill 子模块）', 'memory', '@pig/memory-core', runtime.memory, '冲突/五护栏/RRF/图遍历 + 对话 LLM 自动提取器 MemoryExtractor'),
+          cItem('Evolution Core', 'evolution', '@pig/evolution-core', runtime.evolution, 'LLM 生成 Connector + 子进程沙箱夹具测试 + 热替换与真实回滚'),
+          cItem('Data Core', 'data', '@pig/data-core', runtime.data, 'CAS/Object 版本 DAG/Merkle/三路合并/跨机 HTTP 同步协议'),
+          cItem('Search Core', 'search', '@pig/runtime', runtime.search, '知识+记忆+Connector 跨源联邦、URL 规范化去重与 RRF'),
+          cItem('Workflow Core', 'workflow', '@pig/workflow-core', runtime.workflow, 'DAG/租约 fencing/审批挂起恢复（官方能力执行）'),
+          cItem('Routine Core', 'routine', '@pig/routine-core', runtime.routine, '定时器已在 Runtime 启动/纯提醒真投递/cron/日程冲突'),
+          cItem('Life Core（Routine 子模块）', 'routine.evaluateProactive', '@pig/routine-core', runtime.routine, '免打扰/冷却/每小时频率抑制'),
+          cItem('Display Core', 'display', '@pig/display-core', runtime.display, '通知收件箱/免打扰分流/UI 事件 SSE（Web 界面承载投送与可视化）'),
+          cItem('Pet Core', 'pet', '@pig/runtime', runtime.pet, '编排气泡增量事件/软件语音链/应用启动权限门控；硬件适配为可选边界'),
+          cItem('Camera Core', 'camera', '@pig/runtime', runtime.camera, '帧缓冲/隐私指示/空闲自动休眠/ffmpeg 或 OpenCV 后端诚实探测'),
+        ];
+        const testFixtureCaps = caps.filter((c) => c.deliveryClass === 'test_fixture').map((c) => ({ capabilityId: c.capabilityId, deliveryClass: 'test_fixture', description: '仅用于测试/演示链路的显式桩（非产品真实能力）' }));
+        const officialPlugins = caps.filter((c) => c.deliveryClass === 'official_plugin' || c.deliveryClass === 'unit').map((c) => ({ capabilityId: c.capabilityId, deliveryClass: c.deliveryClass, riskClass: c.riskClass }));
+        sendJson(res, 200, {
+          ok: true,
+          classificationNote: 'official_core/official_plugin/unit 为官方产品实现；test_fixture 仅为测试/演示桩；mock_fixture 为未配真实地址的外部连接器回放数据；LLM/ASR/向量模型权重属外部可替换执行资源，不计作 Core 实现。',
+          cores, testFixtures: testFixtureCaps, officialPlugins,
+          lifecycleModules: (runtime.lifecycle as any)?.list?.() ?? undefined,
+        });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/chat/threads') {
+        sendJson(res, 200, { ok: true, threads: (runtime as any).chat.listThreads(Number(url.searchParams.get('limit') || 50)) });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/chat/messages') {
+        const tid = String(url.searchParams.get('threadId') || '');
+        if (!tid) throw new PigException('PIG_INVALID_ARGUMENT', 'threadId required');
+        sendJson(res, 200, { ok: true, messages: (runtime as any).chat.getThreadMessages(tid, Number(url.searchParams.get('limit') || 100)) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/chat/clear') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, ...((runtime as any).chat.clearThread(String(body.threadId || ''))) });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/chat/personas') {
+        sendJson(res, 200, { ok: true, personas: (runtime as any).chat.getPersonaPresets() });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/analysis/decompose') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: await (runtime.analysis as any).decomposeTask(body) });
+        return true;
+      }
+      if ((method === 'POST' && pathname === '/v1/search') || (method === 'GET' && pathname === '/v1/search')) {
+        const q = method === 'GET' ? url.searchParams.get('q') || '' : String((await readBody(req)).query || '');
+        if (!q) throw new PigException('PIG_INVALID_ARGUMENT', 'query/q required');
+        const sources = method === 'GET' ? undefined : undefined;
+        const out = await (runtime.search as any).search({ query: q, ...(sources ? { sources } : {}), limit: 10 });
+        sendJson(res, 200, { ok: true, ...out });
+        return true;
+      }
+      if (pathname === '/v1/agent/roles') {
+        if (method === 'GET') { sendJson(res, 200, { ok: true, roles: (runtime.agent as any).listRoles() }); return true; }
+        if (method === 'POST') { const body = await readBody(req); sendJson(res, 200, { ok: true, role: (runtime.agent as any).upsertRole(body) }); return true; }
+      }
+      if (method === 'POST' && pathname === '/v1/agent/delegate') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: await (runtime.agent as any).delegate(body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/memory/extract') {
+        const body = await readBody(req);
+        const me = (runtime as any).memoryExtractor;
+        const out = Array.isArray(body.messages)
+          ? await me.extractFromMessages(body.messages, { sourceRef: body.sourceRef, episodeId: body.episodeId })
+          : await me.extractFromThread((runtime as any).chat, String(body.threadId || ''));
+        sendJson(res, 200, { ok: true, result: out });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/memory/extract/rollback') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: (runtime as any).memoryExtractor.rollbackBatch(String(body.batchId || '')) });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/remote/tailscale') {
+        sendJson(res, 200, { ok: true, result: (runtime.remote as any).detectTailscale() });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/remote/peers') {
+        sendJson(res, 200, { ok: true, peers: (runtime.remote as any).getPeers(), discoveredLan: Array.from((runtime as any).discoveredLanPeers?.values?.() || []) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/remote/pair/hello') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, hello: (runtime.remote as any).createPairingHello(body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/remote/pair/accept') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, ack: (runtime.remote as any).acceptPairingHello(body.hello || body, body.opts) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/remote/pair/complete') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: (runtime.remote as any).completePairing(body.ack || body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/remote/sync') {
+        const body = await readBody(req);
+        const peerUrl = String(body.peerUrl || body.endpointUrl || '').trim();
+        if (!peerUrl) throw new PigException('PIG_INVALID_ARGUMENT', 'peerUrl required');
+        const out = await (runtime.data as any).syncWithPeer(peerUrl, { namespace: body.namespace || 'default', mode: body.mode || 'both' });
+        sendJson(res, 200, { ok: true, result: out });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/evolution/generate') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: await (runtime.evolution as any).generateConnectorPackage(body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/evolution/propose') {
+        const body = await readBody(req);
+        const out = await Promise.resolve((runtime.evolution as any).proposeConnectorDraft(body));
+        sendJson(res, 200, { ok: true, result: out });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/evolution/approve') {
+        const body = await readBody(req);
+        const out = await Promise.resolve((runtime.evolution as any).approveAndStage(String(body.proposalId || ''), {
+          approvedBy: body.approvedBy || 'user_ui', autoInstall: Boolean(body.autoInstall), install: body.install,
+        }));
+        sendJson(res, 200, { ok: out?.ok !== false, result: out });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/evolution/rollback') {
+        const body = await readBody(req);
+        const out = await Promise.resolve((runtime.evolution as any).rollback(body.connectorId || body.proposalId, body.toVersion));
+        sendJson(res, 200, { ok: out?.ok !== false, result: out });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/evolution/status') {
+        sendJson(res, 200, { ok: true, connectors: (runtime.connector as any).listConnectors(), deliveryClass: 'official_core' });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/calc/placement') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, placement: await (runtime.calc as any).scorePlacement(body) });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/calc/resources') {
+        sendJson(res, 200, { ok: true, resources: await (runtime.calc as any).probeLocalResources() });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/calc/migrate') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: await (runtime.calc as any).migrateTask(String(body.taskId || ''), String(body.toNodeId || ''), body.opts || {}) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/mode') {
+        const body = await readBody(req);
+        await Promise.resolve((runtime.energy as any).setMode(body.mode));
+        sendJson(res, 200, { ok: true, budget: await Promise.resolve((runtime.energy as any).getBudgetState()) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/energy/constraints') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, constraint: await Promise.resolve((runtime.energy as any).getEnergyConstraint(body)) });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/setup/check') {
+        sendJson(res, 200, { ok: true, report: (runtime.setup as any).checkEnvironment() });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/setup/mobile-guidance') {
+        sendJson(res, 200, { ok: true, guidance: (runtime.setup as any).mobileBootstrapGuidance() });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/camera/support') {
+        sendJson(res, 200, { ok: true, support: (runtime.camera as any).getBackendSupport?.() ?? null, indicator: (runtime.camera as any).getIndicatorState?.() });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/camera/capture-once') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: await (runtime.camera as any).captureOnce(body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/camera/stop') {
+        const body = await readBody(req);
+        (runtime.camera as any).stopCapture(String(body.sessionId || ''));
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/camera/snapshot') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, result: await (runtime.camera as any).saveSnapshot(String(body.sessionId || ''), body.namespace || body.dir || 'captures', { authorized: Boolean(body.authorized), fileName: body.fileName, namespace: body.namespace }) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/routines/conflicts') {
+        const body = await readBody(req);
+        sendJson(res, 200, { ok: true, conflicts: (runtime.routine as any).findConflicts(body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/routines/tick') {
+        sendJson(res, 200, { ok: true, result: await (runtime.routine as any).tick() });
+        return true;
+      }
+      if (method === 'GET' && pathname === '/v1/routines/at') {
+        const ts = url.searchParams.get('ts') || String(Date.now());
+        sendJson(res, 200, { ok: true, schedule: (runtime.routine as any).scheduleAt(Number.isFinite(Number(ts)) ? Number(ts) : ts) });
+        return true;
+      }
+
       if (method === 'GET' && pathname === '/v1/settings') {
         const cfgFile = path.join(runtime.dataDir, 'pig.config.json');
         let cfg: Record<string, any> = {};
@@ -743,6 +1097,19 @@ export async function handleUiHttpRequest(
         const clean = stripPlaintextSecrets(cfg);
         fs.writeFileSync(cfgFile + '.tmp', JSON.stringify(clean, null, 2), { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(cfgFile + '.tmp', cfgFile);
+        // 让设置项真正作用于运行中的 Core（旧版只写 JSON 文件导致改能源模式/免打扰无效）
+        if (body.energyMode !== undefined) {
+          try { await Promise.resolve((runtime.energy as any).setMode(body.energyMode)); } catch { /* ignore */ }
+        }
+        if (body.quietHours && typeof body.quietHours === 'object' && body.quietHours.start && body.quietHours.end) {
+          try { (runtime.routine as any).quietHours = { start: String(body.quietHours.start), end: String(body.quietHours.end) }; } catch { /* ignore */ }
+        }
+        if (typeof body.proactiveEnabled === 'boolean') {
+          try {
+            if (body.proactiveEnabled) (runtime.routine as any).startTimer(5_000);
+            else (runtime.routine as any).stopTimer();
+          } catch { /* ignore */ }
+        }
         if (body.ui && typeof body.ui === 'object') {
           const cur = readUiSettings(runtime);
           writeUiSettings(runtime, { ...cur, ...body.ui });

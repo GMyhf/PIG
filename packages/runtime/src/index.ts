@@ -23,3 +23,12 @@ export { ChatCore } from './chat-core.js';
 export { AnalysisCore } from './analysis-core.js';
 export { PetOrchestrator, CameraManager } from './pet-camera-core.js';
 export * from './scenarios.js';
+
+// Official Core / extension exports (2026-12-25 Core gap completion pass)
+export * from './chat-core.js';
+export * from './analysis-core.js';
+export * from './memory-extractor.js';
+export * from './lan-discovery.js';
+export * from './node-transport-auth.js';
+export { deriveSasCode, detectTailscale } from './remote-core.js';
+export { loadOrCreateVaultIdentity } from './setup-core.js';

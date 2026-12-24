@@ -259,4 +259,10 @@ export interface DataCoreOptions {
   emit?: (type: string, payload: unknown) => void;
   embed?: (texts: string[], modelId?: string) => Promise<number[][]> | number[][];
   defaultRetentionDays?: number;
+  /** Require explicit caller on readObject unless opts.caller supplied (default false for backward compat). */
+  requireCallerForReads?: boolean;
+  /** Reject or isolate createObject on nodes that are not the namespace authoritative node (default false). */
+  enforceNamespaceAuthority?: boolean;
+  /** Behavior for non-authority createObject when enforceNamespaceAuthority is enabled (default 'reject'). */
+  nonAuthorityWriteMode?: 'reject' | 'unreplicated_branch';
 }

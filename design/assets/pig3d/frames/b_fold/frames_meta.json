@@ -1,0 +1,115 @@
+{
+ "res": 512,
+ "scale": 3.5,
+ "az": 10.0,
+ "el": 14.0,
+ "target": [
+  0.0,
+  -0.05,
+  1.12
+ ],
+ "union_bbox": [
+  63,
+  64,
+  440,
+  476
+ ],
+ "idle_bbox": [
+  82,
+  113,
+  409,
+  437
+ ],
+ "anchor_px": [
+  257.78,
+  267.75
+ ],
+ "ground_px": [
+  257.27,
+  413.23
+ ],
+ "anims": {
+  "idle": {
+   "frames": 32,
+   "fps": 20
+  },
+  "listen": {
+   "frames": 20,
+   "fps": 20
+  },
+  "think": {
+   "frames": 20,
+   "fps": 20
+  },
+  "happy": {
+   "frames": 28,
+   "fps": 24
+  },
+  "roll": {
+   "frames": 32,
+   "fps": 24
+  },
+  "lie": {
+   "frames": 16,
+   "fps": 20
+  },
+  "sleep": {
+   "frames": 28,
+   "fps": 20
+  },
+  "wake": {
+   "frames": 24,
+   "fps": 24
+  },
+  "error": {
+   "frames": 20,
+   "fps": 20
+  },
+  "walk": {
+   "frames": 16,
+   "fps": 20
+  },
+  "pace": {
+   "frames": 28,
+   "fps": 20
+  },
+  "work": {
+   "frames": 24,
+   "fps": 24
+  },
+  "mem": {
+   "frames": 24,
+   "fps": 20
+  },
+  "search": {
+   "frames": 20,
+   "fps": 20
+  },
+  "policy": {
+   "frames": 20,
+   "fps": 20
+  },
+  "charge": {
+   "frames": 24,
+   "fps": 20
+  },
+  "run": {
+   "frames": 16,
+   "fps": 24
+  }
+ },
+ "points_px": {
+  "shoulder_plate": [
+   372.36,
+   326.8
+  ],
+  "chest_core": [
+   228.21,
+   379.29
+  ],
+  "power_spot": [
+   292.69,
+   361.0
+  ]
+ }
+}

@@ -63,6 +63,8 @@ export interface PlacementCandidateScore {
   cost: number;
   priorityTier: number;
   reasons: string[];
+  endpointUrl?: string;
+  resourceSnapshot?: Record<string, unknown> | null;
 }
 
 export interface PlacementRejected {

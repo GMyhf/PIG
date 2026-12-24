@@ -1,17 +1,17 @@
-"""3D 装甲猪序列帧播放器（桌面 Pet 用）
+"""3D 装甲猪序列帧播放器（桌面 Pet 用）—— 垂耳/多机位奔跑增强版
 
 - 帧来源（design/assets/pig3d/frames/）：
-  - `<skin>_<ear>/`            正面机位 az=10
-  - `<skin>_<ear>_az35/`       四分之三侧身机位 az=35（pig 面向画面左侧）
-  - `<skin>_<ear>_turn/`       转向过渡帧：方位角 0..35 每 3° 一帧（idle / walk 两个姿态），负角度用镜像
-- 朝向：front(az=10) / left(az=35) / right(az=-35，left 的镜像)
-- 换朝向时播放转向过渡帧（真实绕圈旋转），不是硬切也不是简单叠化
-- 所有朝向共用同一个缩放比例与同一个身体中心锚点高度，换朝向时小猪大小和位置不跳
-- 内存里只存「已缩放的 PNG 字节」，绘制时解码；按帧懒加载，后台线程预热
-- 动作切换 / 转向开始与结束都做 0.25s 图层空间淡入淡出
+  - `<skin>_<ear>/`            正面机位 az=10（全套动作 + run）
+  - `<skin>_<ear>_az50` / `_az90` / `_az135` / `_az175`  奔跑专用机位（斜前/正侧/斜后/正背面）
+  - `<skin>_<ear>_az35`        可选侧身 idle/walk 机位（有则用，无则回退正面）
+  - `<skin>_<ear>_turn`        可选转向过渡帧
+- 桌面是前后左右空间：拖动时用 `set_heading(dx, dy)` 指定屏幕位移向量，奔跑时猪鼻朝向移动方向
+  （向上拖 = 背对镜头向前跑 az~175；向下拖 = 迎面跑来 az~10；向左/右拖 = 侧向奔跑 + 镜像），停下后回到正面朝向用户。
+- 所有机位共用同一个缩放比例与同一个身体中心锚点高度，切机位/动作做 0.25s 淡入淡出。
 """
 import io
 import json
+import math
 import threading
 import time
 from collections import OrderedDict
@@ -24,35 +24,63 @@ class Pig3DPlayer:
     SIDE_SUFFIX = '_az35'
     TURN_SUFFIX = '_turn'
     AZ = {'front': 10.0, 'left': 35.0, 'right': -35.0}
-    TURN_SPEED = 150.0   # 转向角速度（度/秒）
+    TURN_SPEED = 150.0
+    RUN_AZ_CANDIDATES = (10.0, 50.0, 90.0, 135.0, 175.0)
 
     def __init__(self, frames_dir: Path, layer_w: int, layer_h: int, pad: int = 6):
         self.dir = Path(frames_dir)
         self.pad = pad
         self.layer_w, self.layer_h = layer_w, layer_h
         self.sets = {}
-        for key, sub in (('front', ''), ('left', self.SIDE_SUFFIX)):
-            d = Path(str(self.dir) + sub)
-            meta_p = d / 'frames_meta.json'
-            if not meta_p.exists():
-                if key == 'front':
-                    raise FileNotFoundError(str(meta_p))
-                continue
-            meta = json.loads(meta_p.read_text(encoding='utf-8'))
-            x0, y0, x1, y1 = meta['union_bbox']
-            self.sets[key] = dict(dir=d, meta=meta, crop=(x0, y0, x1, y1), bw=x1 - x0, bh=y1 - y0)
+        # 命名内部集合（含奔跑机位集合，键唯一，缓存互不串帧）
+        self.named_sets = {}
+        self.run_sets = {}   # az(float) -> (skey, v)
 
-        # 转向过渡帧（可选；没有就退化成淡入淡出）
+        def _make_set(d: Path, meta: dict):
+            x0, y0, x1, y1 = meta['union_bbox']
+            return dict(dir=d, meta=meta, crop=(x0, y0, x1, y1), bw=x1 - x0, bh=y1 - y0)
+
+        meta_p = self.dir / 'frames_meta.json'
+        if not meta_p.exists():
+            raise FileNotFoundError(str(meta_p))
+        self.sets['front'] = _make_set(self.dir, json.loads(meta_p.read_text(encoding='utf-8')))
+        self.named_sets['front'] = self.sets['front']
+
+        # 可选侧身 az35
+        d35 = Path(str(self.dir) + self.SIDE_SUFFIX)
+        if (d35 / 'frames_meta.json').exists():
+            m35 = json.loads((d35 / 'frames_meta.json').read_text(encoding='utf-8'))
+            self.sets['left'] = _make_set(d35, m35)
+            self.named_sets['left'] = self.sets['left']
+
+        # 奔跑专用多机位
+        for az in self.RUN_AZ_CANDIDATES:
+            suffix = '' if az == 10.0 else f'_az{int(round(az))}'
+            d = Path(str(self.dir) + suffix) if suffix else self.dir
+            mp = d / 'frames_meta.json'
+            if not mp.exists():
+                continue
+            m = json.loads(mp.read_text(encoding='utf-8'))
+            if 'run' not in (m.get('anims') or {}):
+                continue
+            if az == 10.0:
+                self.run_sets[10.0] = ('front', self.sets['front'])
+            else:
+                skey = f'run_az{int(round(az))}'
+                v = _make_set(d, m)
+                self.named_sets[skey] = v
+                self.run_sets[float(az)] = (skey, v)
+
+        # 转向过渡帧（可选）
         self.turn = None
         tdir = Path(str(self.dir) + self.TURN_SUFFIX)
         if (tdir / 'frames_meta.json').exists() and (tdir / 'meta.json').exists():
             tmeta = json.loads((tdir / 'frames_meta.json').read_text(encoding='utf-8'))
             traw = json.loads((tdir / 'meta.json').read_text(encoding='utf-8'))
-            x0, y0, x1, y1 = tmeta['union_bbox']
-            self.turn = dict(dir=tdir, meta=tmeta, crop=(x0, y0, x1, y1), bw=x1 - x0, bh=y1 - y0,
-                             az=[float(a) for a in (traw.get('az') or [])])
+            self.turn = _make_set(tdir, tmeta)
+            self.turn['az'] = [float(a) for a in (traw.get('az') or [])]
 
-        all_sets = dict(self.sets)
+        all_sets = dict(self.named_sets)
         if self.turn:
             all_sets['turn'] = self.turn
         inner_w, inner_h = layer_w - 2 * pad, layer_h - 2 * pad
@@ -71,7 +99,7 @@ class Pig3DPlayer:
             pts = v['meta'].get('points_px') or {}
             pp = pts.get('power_spot') or pts.get('shoulder_plate')
             v['plate_d'] = ((pp[0] - v['crop'][0]) * s, (pp[1] - v['crop'][1]) * s) if pp else None
-            # 帧不完整就直接报错，让桌面端回退到 2D Rig（避免运行中缺帧崩溃）
+            # 帧完整性校验（确保动作帧都已渲染完）
             for anim, info in v['meta']['anims'].items():
                 for i in range(info['frames']):
                     if not (v['dir'] / anim / f'{i:03d}.png').exists():
@@ -80,20 +108,20 @@ class Pig3DPlayer:
         self.anims = self.sets['front']['meta']['anims']
         self.anchor_y_layer = pad + self.sets['front']['anchor_d'][1]
 
-        self._store = {}               # (setkey, anim) -> [png bytes | None]
-        self._decoded = OrderedDict()  # (setkey, anim, i, mirror) -> PIL.Image
+        self._store = {}
+        self._decoded = OrderedDict()
         self._lock = threading.Lock()
         self._facing = 'front'
-        self._az = self.AZ['front']    # 当前方位角（度，负数 = 镜像）
-        self._turning = None           # dict(frm, to, t0, dur)
+        self._az = self.AZ['front']
+        self._turning = None
         self._anim = 'idle'
         self._loop = True
-        self._plays = 0                # 0 = 无限循环；>0 = 播完指定次数后落到 fallback
+        self._plays = 0
         self._fallback = 'idle'
         self._speed = 1.0
         self._t0 = time.time()
         self._finished = False
-        self.fade = 0.25               # 淡入淡出时长（秒）
+        self.fade = 0.25
         self._gen = 0
         self._drawn_key = None
         self._last_img = None
@@ -101,6 +129,13 @@ class Pig3DPlayer:
         self._prev_img = None
         self._prev_pos = (0, 0)
         self._fade_t0 = 0.0
+
+        # 奔跑方向插值状态
+        self._heading_az = 10.0
+        self._heading_target = 10.0
+        self._run_mirror = False
+        self._run_mirror_target = False
+        self._last_draw_t = time.time()
         threading.Thread(target=self._preload, daemon=True).start()
 
     # ---------- 帧加载 ----------
@@ -115,25 +150,32 @@ class Pig3DPlayer:
         return buf.getvalue()
 
     def _preload(self):
-        order = [a for a in ('idle', 'listen', 'think', 'sleep', 'lie', 'happy', 'roll', 'wake', 'error', 'walk') if a in self.anims]
-        order += [a for a in self.anims if a not in order]
-        jobs = [(k, v, a) for k, v in self.sets.items() for a in order]
-        if self.turn:
-            jobs += [('turn', self.turn, a) for a in self.turn['meta']['anims']]
-        for skey, v, anim in jobs:
-            for i in range(v['meta']['anims'][anim]['frames']):
-                with self._lock:
-                    fr = self._store.get((skey, anim))
-                    if fr is not None and fr[i] is not None:
+        priority = ['idle', 'pace', 'work', 'sleep', 'lie', 'listen', 'run', 'think',
+                    'mem', 'search', 'policy', 'charge', 'happy', 'wake', 'error', 'roll', 'walk']
+        for skey, v in list(self.named_sets.items()):
+            anims = list(v['meta']['anims'].keys())
+            order = [a for a in priority if a in anims] + [a for a in anims if a not in priority]
+            for a in order:
+                for i in range(v['meta']['anims'][a]['frames']):
+                    with self._lock:
+                        fr = self._store.get((skey, a))
+                        if fr is not None and fr[i] is not None:
+                            continue
+                    try:
+                        self._png(skey, v, a, i)
+                    except Exception:
                         continue
-                try:
-                    self._png(skey, v, anim, i)
-                except Exception:
-                    continue
-                time.sleep(0.003)   # 让出 GIL，避免预热期间窗口消息循环被饿住
+                    time.sleep(0.003)
+        if self.turn:
+            for a in self.turn['meta']['anims']:
+                for i in range(self.turn['meta']['anims'][a]['frames']):
+                    try:
+                        self._png('turn', self.turn, a, i)
+                    except Exception:
+                        pass
+                    time.sleep(0.003)
 
     def _png(self, skey, v, anim, i):
-        """取某帧缩放后的 PNG 字节；缺失时只编码这一帧（不要整段动作同步编码，否则切换动作会卡几秒）。"""
         k = (skey, anim)
         n = v['meta']['anims'][anim]['frames']
         with self._lock:
@@ -160,14 +202,19 @@ class Pig3DPlayer:
             im = ImageOps.mirror(im)
         with self._lock:
             self._decoded[key] = im
-            while len(self._decoded) > 24:
+            while len(self._decoded) > 32:
                 self._decoded.popitem(last=False)
         return im
 
     # ---------- 播放控制 ----------
     def set_anim(self, anim, loop=True, plays=0, fallback='idle', restart=False, speed=1.0):
         if anim not in self.anims:
-            anim = 'idle'
+            # run 可能只在主目录有（正常都有），其余新动作若缺失则退到相近动作
+            alias = {'pace': 'think', 'work': 'think', 'mem': 'happy', 'search': 'think',
+                     'policy': 'listen', 'charge': 'sleep', 'run': 'walk'}
+            anim = alias.get(anim, 'idle')
+            if anim not in self.anims:
+                anim = 'idle'
         if (anim != self._anim or restart or loop != self._loop or plays != self._plays
                 or abs(speed - self._speed) > 1e-6):
             self._anim = anim
@@ -177,10 +224,21 @@ class Pig3DPlayer:
             self._speed = float(speed)
             self._t0 = time.time()
             self._finished = False
-            self._gen += 1          # 代数变化 = 需要淡入淡出的不连续点（同一动作被重启也会平滑过渡）
+            self._gen += 1
+
+    def set_heading(self, dx, dy):
+        """拖动位移向量：dx 屏幕向右为正，dy 屏幕向下为正。
+        dy<0（向上/往屏幕深处跑）→ az 接近 180（背面朝用户）；dy>0（向下/朝用户跑）→ az 接近 10（正面朝用户）。
+        dx<0 面朝画面左，dx>0 用镜像面朝画面右。"""
+        if dx is None or (abs(dx) < 0.5 and abs(dy) < 0.5):
+            self._heading_target = 10.0
+            self._run_mirror_target = False
+            return
+        az_mag = math.degrees(math.atan2(abs(float(dx)), float(dy)))
+        self._heading_target = max(10.0, min(175.0, az_mag))
+        self._run_mirror_target = bool(dx > 0)
 
     def _current_az(self, now=None):
-        """当前方位角（把正在进行的转向算进去）—— 不画帧时 _az 不会更新，判断朝向时必须用这个。"""
         now = time.time() if now is None else now
         tr = self._turning
         if tr is None:
@@ -192,16 +250,14 @@ class Pig3DPlayer:
         return tr['frm'] + (tr['to'] - tr['frm']) * e
 
     def set_facing(self, facing):
-        if facing == 'right':
-            # right = left 套帧的镜像；sets 里只有 front / left 两个键，不能用 `in self.sets` 判断
-            if 'left' not in self.sets:
-                facing = 'front'
-        elif facing not in self.sets:
+        if facing == 'right' and 'left' not in self.sets:
+            facing = 'front'
+        elif facing not in self.sets and facing != 'right':
             facing = 'front'
         self._facing = facing
-        target = self.AZ[facing]
+        target = self.AZ.get(facing, 10.0)
         if self.turn is None:
-            self._az = target          # 没有转向帧时直接切（靠淡入淡出过渡）
+            self._az = target
             return
         if self._turning is not None and abs(self._turning['to'] - target) < 0.5:
             return
@@ -224,14 +280,14 @@ class Pig3DPlayer:
         return self._az
 
     def _frame_index(self, now):
-        info = self.anims[self._anim]
+        info = self.anims.get(self._anim) or self.anims['idle']
         n = info['frames']
         i = int(max(0.0, now - self._t0) * info['fps'] * self._speed)
         if self._loop:
             return i % n
         if self._plays > 0 and i >= n * self._plays:
             self._finished = True
-            self._anim = self._fallback
+            self._anim = self._fallback if self._fallback in self.anims else 'idle'
             self._loop = True
             self._plays = 0
             self._speed = 1.0
@@ -242,13 +298,24 @@ class Pig3DPlayer:
     def _resolve(self):
         f = self._facing
         skey = 'left' if f == 'right' else f
+        if skey not in self.sets:
+            skey, f = 'front', 'front'
         return f, skey, self.sets[skey], (f == 'right')
 
     # ---------- 绘制 ----------
     def draw(self, layer, cx):
-        """把当前帧贴进 layer（身体中心水平对齐 cx、垂直对齐固定锚点高度）。返回几何信息。"""
         now = time.time()
-        turning = self._turning is not None
+        dt = max(0.0, min(0.2, now - getattr(self, '_last_draw_t', now)))
+        self._last_draw_t = now
+
+        # 奔跑时平滑插值水平朝向角
+        if abs(self._heading_az - self._heading_target) > 0.05:
+            step = max(-650.0 * dt, min(650.0 * dt, self._heading_target - self._heading_az))
+            self._heading_az += step
+        else:
+            self._heading_az = self._heading_target
+
+        turning = (self._turning is not None) and self._anim != 'run'
         if turning:
             tr = self._turning
             u = (now - tr['t0']) / tr['dur']
@@ -259,13 +326,22 @@ class Pig3DPlayer:
             else:
                 e = u * u * (3.0 - 2.0 * u)
                 self._az = tr['frm'] + (tr['to'] - tr['frm']) * e
-        if turning:
+
+        if self._anim == 'run' and self.run_sets:
+            anim_frame = self._frame_index(now)
+            az_keys = sorted(self.run_sets.keys())
+            best_az = min(az_keys, key=lambda k: abs(k - self._heading_az))
+            skey, v = self.run_sets[best_az]
+            mirror = self._run_mirror_target
+            im = self._image(skey, v, 'run', min(anim_frame, v['meta']['anims']['run']['frames'] - 1), mirror)
+            draw_anim, draw_idx = 'run', anim_frame
+        elif turning:
             v = self.turn
             az_list = v['az']
             step = (az_list[1] - az_list[0]) if len(az_list) > 1 else 1.0
             idx = int(round((abs(self._az) - az_list[0]) / step)) if az_list else 0
             idx = max(0, min(len(az_list) - 1, idx))
-            pose = 'walk' if self._anim == 'walk' else 'idle'
+            pose = 'walk' if self._anim in ('walk', 'run') else 'idle'
             skey, mirror = 'turn', (self._az < 0)
             im = self._image('turn', v, pose, idx, mirror)
             anim_frame = self._frame_index(now)
@@ -281,10 +357,10 @@ class Pig3DPlayer:
             adx = v['fw'] - adx
         x = int(round(cx - adx))
         y = int(round(self.anchor_y_layer - ady))
-        x = max(0, min(self.layer_w - v['fw'], x))      # 缩放比例已保证整帧放得进图层，这里只防越界
+        x = max(0, min(self.layer_w - v['fw'], x))
         y = max(0, min(self.layer_h - v['fh'], y))
 
-        key = (skey, draw_anim, self._gen, turning)
+        key = (skey, draw_anim, self._gen, turning, bool(mirror) if self._anim == 'run' else False)
         if key != self._drawn_key:
             if self._last_img is not None:
                 self._prev_img = self._last_img
@@ -311,9 +387,8 @@ class Pig3DPlayer:
 
     def _info(self, v, anim, i, mirror, x, y, adx, ady, turning, cx):
         anchor = (x + adx, y + ady)
-        # 电源钮落点始终按「目标朝向」那套帧自己的摆法换算，转向过程中不跟着跳
-        tv = self.sets['left' if self._facing == 'right' else self._facing]
-        tm = (self._facing == 'right')
+        tv = self.sets.get('left' if self._facing == 'right' else self._facing) or self.sets['front']
+        tm = (self._facing == 'right' and 'left' in self.sets)
         tadx, tady = tv['anchor_d']
         if tm:
             tadx = tv['fw'] - tadx
@@ -322,7 +397,7 @@ class Pig3DPlayer:
         pdx, pdy = tv['plate_d'] if tv['plate_d'] else (tadx, tady)
         if tm:
             pdx = tv['fw'] - pdx
-        left, right = (v['right'], v['left']) if mirror else (v['left'], v['right'])
+        left, right = (v['fw'] - v['right'], v['fw'] - v['left']) if mirror else (v['left'], v['right'])
         return dict(
             anim=self._anim, frame=i, facing=self._facing, turning=turning, azimuth=round(self._az, 1),
             anchor=anchor,

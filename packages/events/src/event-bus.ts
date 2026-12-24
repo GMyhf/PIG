@@ -104,6 +104,12 @@ export interface FlushOutboxResult {
   dlq: number;
 }
 
+export interface AutoFlushOptions {
+  intervalMs?: number;
+  targetUrl?: string;
+  consumerId?: string;
+}
+
 /**
  * 基于 SQLite Outbox/Inbox 的事件总线。
  * 铁律：所有 SQLite 读写都在同步 db.tx 内完成；网络 fetch 与业务回调一律在事务外执行。
@@ -117,6 +123,9 @@ export class EventBus {
   private readonly subscriptions = new Map<string, Subscription>();
   private subSeq = 0;
   private closed = false;
+  private autoFlushTimer: NodeJS.Timeout | null = null;
+  private autoFlushInFlight = false;
+  private autoFlushConsumerId: string | undefined;
 
   constructor(opts: EventBusOptions) {
     this.db = opts.db;
@@ -468,8 +477,48 @@ export class EventBus {
       | undefined;
   }
 
+  /**
+   * 启动后台自动 Outbox 投递（默认 3000ms，unref 定时器不阻止进程退出，单飞防重入）。
+   * 未指定 targetUrl 时投递 event_outbox 行内自带的 target_url；指定 targetUrl 则作为覆盖目标。
+   */
+  startAutoFlush(opts: AutoFlushOptions = {}): () => void {
+    this.stopAutoFlush();
+    this.closed = false;
+    const intervalMs = Math.max(10, Math.floor(opts.intervalMs ?? 3000));
+    const targetUrl = opts.targetUrl ? this.stripTrailingSlash(opts.targetUrl) : undefined;
+    this.autoFlushConsumerId = opts.consumerId;
+
+    const tick = (): void => {
+      if (this.closed || this.autoFlushInFlight) return;
+      this.autoFlushInFlight = true;
+      Promise.resolve()
+        .then(() => this.flushOutbox(targetUrl ? { targetUrl } : {}))
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          // 投递异常只记日志，绝不抛出定时器导致进程崩溃
+          console.warn(`[pig-events] autoFlush error: ${msg}`);
+        })
+        .finally(() => {
+          this.autoFlushInFlight = false;
+        });
+    };
+
+    tick();
+    this.autoFlushTimer = setInterval(tick, intervalMs);
+    this.autoFlushTimer.unref?.();
+    return () => this.stopAutoFlush();
+  }
+
+  stopAutoFlush(): void {
+    if (this.autoFlushTimer) {
+      clearInterval(this.autoFlushTimer);
+      this.autoFlushTimer = null;
+    }
+  }
+
   close(): void {
     this.closed = true;
+    this.stopAutoFlush();
     this.subscriptions.clear();
   }
 

@@ -189,7 +189,7 @@ export class EmbeddingBgeUnit implements ComputeUnitSpec<EmbeddingBgeInput, Embe
       });
 
     if (!modelDir || !dirHasOnnxFile(modelDir)) {
-      throw unavailable('bge-m3 model directory missing or no .onnx model files found');
+      throw unavailable('bge-m3 embedding unavailable: model directory missing or no .onnx model files found');
     }
 
     if (!this.pipelinePromise || this.pipelineKey !== modelDir) {

@@ -12,4 +12,5 @@ export type {
   PublishOptions,
   FlushOutboxOptions,
   FlushOutboxResult,
+  AutoFlushOptions,
 } from './event-bus.js';

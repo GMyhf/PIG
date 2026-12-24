@@ -151,6 +151,17 @@ export interface ConnectorExecuteContext {
   [key: string]: unknown;
 }
 
+export interface ConnectorCapabilityDescriptor {
+  capabilityId: string;
+  connectorId: string;
+  opId: string;
+  riskClass: RiskClass;
+  sideEffectClass: string;
+  requiredPermissions: string[];
+  description?: string;
+  deliveryClass?: string;
+}
+
 export interface ConnectorModule {
   spec: ConnectorContractSpec;
   execute(
@@ -159,6 +170,7 @@ export interface ConnectorModule {
     input: any,
   ): Promise<ConnectorResult>;
   subscribe?: (...args: any[]) => unknown;
+  listCapabilityDescriptors?: () => ConnectorCapabilityDescriptor[];
 }
 
 export interface CourseEvent {

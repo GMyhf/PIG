@@ -1,0 +1,20 @@
+{
+  "cores_instantiated": 18,
+  "cores_count": 18,
+  "chat_turns_ok": true,
+  "chat_turn3_history_used": 4,
+  "chat_turn3_reply": "7391",
+  "multi_turn_recall_ok": true,
+  "stored_chat_messages_count": 6,
+  "vision_reply": "PIG-8520",
+  "vision_images_fallback": null,
+  "vision_ok": true,
+  "voice_ok": true,
+  "voice_transcript": "今天我们讨论冷原子物理与激光制冷技术以及玻色爱因斯坦凝聚",
+  "voice_reply": "哇这个话题想想都浪漫到骨子里哎！就像在微观世界玩超精细的“慢动作捕猎”——本来乱冲乱跑、热运动快到根本摸不住的原子，居然能用激光一点点给它“踩刹车”，最后慢到纳开量级（离绝对零度只差一丁点！），凑成一团连波函数都能叠成同一个状态的玻色-爱因斯坦凝聚体，直接把本来只在微观尺度显现的量子效应，摊成一整片能在实验里观测的“宏观量子云”，这反差感真的太妙了🥺\n\n话说",
+  "routine_timer_fired_notification_in_inbox": false,
+  "unread_inbox_count_after_timer": 0,
+  "routine_test_notification_cleaned": true,
+  "routine_nonurgent_deferred_by_quiet_hours_at_2am": true,
+  "routine_urgent_timer_fired_notification_in_inbox": true
+}
