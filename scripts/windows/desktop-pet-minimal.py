@@ -598,18 +598,19 @@ class MinimalDesktopPet:
                      'policy': 'policy', 'energy': 'charge'}.get(str(self.active_core or '').lower())
 
         if self._is_dragging:
+            # 整个拖拽手势内固定保持奔跑动作（不因鼠标微停切回正立 idle 造成动作族跳变）；
+            # 手慢时只平滑调慢奔跑步频，方向向量做低通平滑且微噪不转向。
             mv = getattr(self, '_drag_move_vec', (0.0, 0.0))
             now_s = time.time()
-            if now_s - getattr(self, '_last_move_event_t', 0.0) > 0.45:
+            if now_s - getattr(self, '_last_move_event_t', 0.0) > 0.25:
                 mv = (0.0, 0.0)
-            if abs(mv[0]) + abs(mv[1]) < 0.8:
-                req = ('idle', True, 0, 'idle')
-                if self.player is not None:
-                    self.player.set_heading(None, None)
-            else:
-                req = ('run', True, 0, 'idle')
-                if self.player is not None:
-                    self.player.set_heading(mv[0], mv[1])
+            spd_norm = math.hypot(mv[0], mv[1])
+            want_spd = max(0.25, min(1.45, 0.28 + spd_norm * 0.09))
+            prev_spd = float(getattr(self, '_run_spd_sm', want_spd))
+            self._run_spd_sm = prev_spd + (want_spd - prev_spd) * 0.18
+            req = ('run', True, 0, 'idle')
+            if self.player is not None and spd_norm > 1.4:
+                self.player.set_heading(mv[0], mv[1])
         else:
             if self.player is not None:
                 self.player.set_heading(None, None)
@@ -637,11 +638,16 @@ class MinimalDesktopPet:
             else:
                 req = ('idle', True, 0, 'idle')
         key = req + (self._anim_epoch,)
-        if key != self._anim_req:
-            self._anim_req = key
-            spd = 1.15 if req[0] == 'run' else 1.0
+        # 奔跑循环内每帧都同步一次平滑步频（set_anim 内部保持相位绝不跳第 0 帧），其余动作仅状态变化时切换
+        if self._is_dragging and req[0] == 'run':
             if self.player is not None:
-                self.player.set_anim(req[0], loop=req[1], plays=req[2], fallback=req[3], restart=True, speed=spd)
+                self.player.set_anim('run', loop=True, plays=0, fallback='idle', restart=False, speed=float(getattr(self, '_run_spd_sm', 1.0)))
+            self._anim_req = req
+        elif key != self._anim_req:
+            self._anim_req = key
+            spd = 1.0
+            if self.player is not None:
+                self.player.set_anim(req[0], loop=req[1], plays=req[2], fallback=req[3], restart=False, speed=spd)
 
     def _unread_total(self):
         return int(self.unread_count) + int(self.pending_approval_count)
@@ -1739,6 +1745,7 @@ class MinimalDesktopPet:
             self._win_w, self._win_h = w, h
             gdi32.SelectObject(mdc, old); gdi32.DeleteObject(hbmp)
         gdi32.DeleteDC(mdc); user32.ReleaseDC(None, sdc)
+        self._last_render_done_t = time.time()
         self._alpha_map = np.array(img.getchannel('A'))
         if self.attachment == 'input' and self._input_geom and self.input_focus and user32.GetFocus() == self.hwnd:
             self._position_ime()
@@ -2948,8 +2955,8 @@ class MinimalDesktopPet:
                         vx_i = sx_now - self._last_drag_mouse[0]
                         vy_i = sy_now - self._last_drag_mouse[1]
                         ovx, ovy = self._drag_move_vec
-                        # 平滑速度向量，跟随最近一段移动方向（向上拖背身跑、向下拖迎面跑）
-                        self._drag_move_vec = (0.45 * ovx + 0.55 * vx_i, 0.45 * ovy + 0.55 * vy_i)
+                        # 更强低通平滑速度向量，过滤鼠标高频抖动，方向不突变
+                        self._drag_move_vec = (0.75 * ovx + 0.25 * vx_i, 0.75 * ovy + 0.25 * vy_i)
                     self._last_drag_mouse = (float(sx_now), float(sy_now))
                     self._last_move_event_t = time.time()
                     step = dx - self._drag_prev_dx
@@ -2958,9 +2965,11 @@ class MinimalDesktopPet:
                     self._drag_prev_dx = dx
                     self.cur_x = self._drag_root_screen[0] + dx
                     self.cur_y = self._drag_root_screen[1] + dy
-                    new_wx, new_wy = int(self.cur_x) - self._off_x, int(self.cur_y) - self._off_y
-                    user32.SetWindowPos(hwnd, HWND_TOPMOST if self.topmost else HWND_NOTOPMOST, new_wx, new_wy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)
-                    self._win_origin_x, self._win_origin_y = new_wx, new_wy
+                    # 不在鼠标消息里提前 SetWindowPos（否则窗口先跳位置、图像后追）。统一由 render() 的
+                    # UpdateLayeredWindow 把位置和新画面在同一帧原子提交；此处仅按时间节流触发一次原子 render。
+                    now_mv = time.time()
+                    if now_mv - getattr(self, '_last_render_done_t', 0.0) >= 0.026:
+                        self.render()
                     if self._lasso_mode_active and (not self._trace_path or math.hypot(sx_now - self._trace_path[-1][0], sy_now - self._trace_path[-1][1]) >= 10):
                         self._trace_path.append((sx_now, sy_now))
                         self._trace_dirty = True
@@ -3166,6 +3175,9 @@ class MinimalDesktopPet:
 
             # 拖动中：节流画圈选轨迹线（合并多次移动为一帧，绝不阻塞消息处理），并按 ~15fps 更新走路动作
             if self._is_dragging:
+                # 鼠标事件间隔超过 30ms 时由定时器补齐到稳定 ~33fps，避免与鼠标驱动的 render 挤在一起连发
+                if now - getattr(self, '_last_render_done_t', 0.0) < 0.026:
+                    return 0
                 if self._lasso_mode_active and getattr(self, '_trace_dirty', False) and now - getattr(self, '_last_trace_draw', 0) >= 0.05:
                     self._last_trace_draw = now
                     self._trace_dirty = False
