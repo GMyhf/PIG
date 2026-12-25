@@ -1,0 +1,19 @@
+{
+  "sdkDir": "D:/Code/Android/Sdk",
+  "buildTools": "35.0.0",
+  "compileSdk": 35,
+  "javaHome": "D:/Code/Android Studio/jbr",
+  "gradleVersion": "9.4.1",
+  "agpVersion": "9.2.0",
+  "kotlinPlugin": "2.2.10",
+  "command": "gradle assembleDebug --no-daemon --console=plain (with ANDROID_HOME=D:/Code/Android/Sdk, GRADLE_USER_HOME=D:/Code/GradleHome)",
+  "apkPath": "D:\\Work\\PIG\\platforms\\android\\app\\build\\outputs\\apk\\debug\\app-debug.apk",
+  "sizeBytes": 1441321,
+  "sha256": "37a1be7c0e7ecacbc4f1dff0015999b852aa7c4b6eba0fa97bdb182367802a01",
+  "signedDebug": true,
+  "hasClassesDex": true,
+  "packageName": "ai.pig.mobile",
+  "deviceConnectedAdb": false,
+  "buildResult": "BUILD SUCCESSFUL",
+  "hdcOrAdbNote": "adb devices 返回空列表（无已连接 Android 真机/模拟器，未做真机安装截图）"
+}

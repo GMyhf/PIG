@@ -1,6 +1,7 @@
 # PIG Android 原生保活壳与本地能力桥（ADR-0010 / ADR-0041 / ADR-0042）
 
 本目录提供 PIG 移动端非视觉 Android 原生壳的完整源码工程（Kotlin + Gradle KTS）。
+> 更新（2026-12-25）：已使用本机 `D:/Code/Android/Sdk`（Android SDK，`android-35` 平台 + build-tools `35.0.0`）与 Android Studio JBR（JDK 21）、Gradle 9.4.1 编译真实生成 Debug APK：`app/build/outputs/apk/debug/app-debug.apk`（包名 `ai.pig.mobile`、compileSdk 35、minSdk 26、debug 签名）。当前 `adb devices` 无已连接设备，未做真机安装运行截图。验证哈希见 `docs/impl/android-apk-build-verification.json`。
 
 ## 职责与设计边界
 1. **双层分工（ADR-0010）**：Android 原生壳负责系统级保活（前台服务 + 部分唤醒锁 + 开机自启广播 + 电源遥测采集），执行环境运行在 **Termux** 中的 PIG Node Runtime。原生壳通过 **Termux 官方公开的 `com.termux.app.RUN_COMMAND` Intent**（参数为数组形式传递，非拼接 shell 字符串）在后台安全启动 Termux 内的 `pig` 进程；Termux 需在 `~/.termux/termux.properties` 开启 `allow-external-apps = true`。
@@ -27,7 +28,21 @@ platforms/android/
 
 ## 构建与部署说明（诚实状态）
 
-- **当前状态**：已完成全部非视觉 Kotlin 源码与工程配置，并配有 Node 侧静态契约测试（验证权限声明、能力 ID 一致性、回环绑定、鉴权头与非拼接命令参数）。**本开发机未安装 Android SDK**，因此本仓库未执行 APK 编译打包。
+- **当前状态**：Kotlin 源码、工程配置与 APK 打包均已在本机真实构建通过。本机 Android 环境位于自定义目录（未设 `ANDROID_HOME` 系统环境变量，故默认路径探测容易漏判）：
+  - Android SDK：`D:\Code\Android\Sdk`（`platforms/android-35`、`build-tools/35.0.0`、`platform-tools/adb.exe`）
+  - Android Studio：`D:\Code\Android Studio`（JBR JDK 21：`jbr/bin/java.exe`）
+  - Gradle 发行版：`D:\Code\GradleDist\gradle-9.4.1`（及 `C:\Users\user\.gradle` 下 8.14.4），缓存 `D:\Code\GradleHome`
+  - `JAVA_HOME` 系统变量为 `D:\Code\JavaJDK`（Temurin 17）
+
+  构建脚本在 `build.gradle.kts` 中通过 `buildscript classpath` 固定使用 AGP `9.2.0` 与 Kotlin 插件 `2.2.10`，并在 `gradle.properties` 配置 `android.builtInKotlin=false`、`android.newDsl=false` 兼容独立 Kotlin 插件。本机重编命令（PowerShell）：
+  ```powershell
+  $env:ANDROID_HOME = 'D:\Code\Android\Sdk'
+  $env:ANDROID_SDK_ROOT = 'D:\Code\Android\Sdk'
+  $env:JAVA_HOME = 'D:\Code\Android Studio\jbr'
+  $env:GRADLE_USER_HOME = 'D:\Code\GradleHome'
+  & 'D:\Code\GradleDist\gradle-9.4.1\bin\gradle.bat' -p 'D:\Work\PIG\platforms\android' assembleDebug --no-daemon
+  ```
+  若首次补齐缺失传递依赖需联网（后续离线加 `--offline` 即可）；工程根 `local.properties` 写 `sdk.dir=D:/Code/Android/Sdk`（已加入 `.gitignore` 不入库）。
 - 构建 APK：在本机安装 Android Studio（或 Android command-line tools + SDK Platform 34 / Build-Tools），在 `platforms/android` 目录执行 `gradle :assembleRelease`（或 `./gradlew` 由 Android Studio 自动生成 wrapper）。
 - 原生 ASR `.so`：放置官方 `sherpa-onnx` Android AAR 中的 `libsherpa-onnx-jni.so` 与 `libsherpa-onnx-c-api.so`（`arm64-v8a` 与 `armeabi-v7a`）到 `src/main/jniLibs/<abi>/`，并在模型导入后通过参数传入模型路径（`model.int8.onnx` + `tokens.txt`，模型不在 APK 内捆绑）。
 - Termux 端配置：在 Termux 中编辑 `~/.termux/termux.properties` 加入 `allow-external-apps = true` 后执行 `termux-reload-settings`。PIG 端使用 `scripts/termux/setup-termux.sh` 安装 Node 环境。

@@ -141,6 +141,7 @@ for name, argtypes, restype in [
     ('GetKeyState', [ctypes.c_int], ctypes.c_short),
     ('GetAsyncKeyState', [ctypes.c_int], ctypes.c_short),
     ('SetFocus', [wt.HWND], wt.HWND),
+    ('SetActiveWindow', [wt.HWND], wt.HWND),
     ('SetForegroundWindow', [wt.HWND], wt.BOOL),
     ('DestroyWindow', [wt.HWND], wt.BOOL),
     ('ShowWindow', [wt.HWND, ctypes.c_int], wt.BOOL),
@@ -202,6 +203,20 @@ kernel32.GlobalLock.argtypes = [wt.HANDLE]; kernel32.GlobalLock.restype = ctypes
 kernel32.GlobalUnlock.argtypes = [wt.HANDLE]
 
 WNDPROC_TYPE = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, WPARAM, LPARAM)
+
+
+def chamfer_points(x0, y0, x1, y1, ch):
+    ch = max(0.0, min(float(ch), (x1 - x0) / 2.0 - 1, (y1 - y0) / 2.0 - 1))
+    if ch <= 0.5:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return [(x0 + ch, y0), (x1 - ch, y0), (x1, y0 + ch), (x1, y1 - ch), (x1 - ch, y1), (x0 + ch, y1), (x0, y1 - ch), (x0, y0 + ch)]
+
+
+def draw_chamfer(draw, box, ch, fill, outline=None, width=1):
+    pts = chamfer_points(*box, ch)
+    draw.polygon(pts, fill=fill)
+    if outline is not None and width > 0:
+        draw.line(pts + [pts[0]], fill=outline, width=width, joint='curve')
 
 
 def rot_v(ox, oy, deg_ccw):
@@ -362,6 +377,10 @@ class TwoBoneRig:
                 z_img = Image.new('RGBA', (int(22*self.us), int(22*self.us)), (0, 0, 0, 0))
                 ImageDraw.Draw(z_img).text((int(4*self.us), int(1*self.us)), 'z', font=zf, fill=(176, 152, 255, alpha))
                 layer.alpha_composite(z_img, (int(zx), int(zy)))
+
+
+comdlg32.GetOpenFileNameW.argtypes = [ctypes.c_void_p]
+comdlg32.GetOpenFileNameW.restype = wt.BOOL
 
 
 class OPENFILENAMEW(ctypes.Structure):
@@ -628,44 +647,152 @@ class MinimalDesktopPet:
         return lines
 
     def _draw_armor_runes(self, layer, ax, ay, info, pr_y=None):
-        """盔甲彩色能量纹：画在下巴以下胸甲与肩甲护板上（避开脸部五官），裁剪在猪 alpha 内。"""
+        """额头固定渐变光影核心板 + 额头两侧对称细节刻线（不再画胸甲零散短线）。
+        平时：固定位置的紫→青稳定渐变核心窗；
+        有消息/审批或刚收到回复时：核心窗内渐变持续滚动流动。
+        全部严格裁剪在猪的 alpha 轮廓内，绝不溢出到背景。
+        """
         try:
             base_a = layer.getchannel('A')
-            w, h = layer.size
-            glow = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-            gd = ImageDraw.Draw(glow)
-            t = time.time() * 2.0
-            palette = [(64, 230, 255), (255, 106, 214), (255, 198, 74), (140, 120, 255)]
-            base_y = float(pr_y if pr_y is not None else ay + int(46 * self.us))
-            span_x = float(54 * self.us)
-            # 以胸甲电源钮高度为基准：左右护甲板电路纹 + 下方腰带纹，完全避开猪鼻与五官
-            bands = [
-                (ax - span_x * 1.05, base_y - 4 * self.us, ax - span_x * 0.25, base_y + 6 * self.us),
-                (ax + span_x * 0.25, base_y + 6 * self.us, ax + span_x * 0.95, base_y - 5 * self.us),
-                (ax - span_x * 0.85, base_y + int(16 * self.us), ax + span_x * 0.78, base_y + int(16 * self.us)),
-            ]
-            for bi, (x0, y0, x1, y1) in enumerate(bands):
-                steps = 16
-                pts = []
-                for k in range(steps + 1):
-                    u = k / steps
-                    pts.append((x0 + (x1 - x0) * u, y0 + (y1 - y0) * u + math.sin(u * 6.0 + t + bi) * 1.6 * self.us))
-                for k in range(0, steps, 2):
-                    col = palette[(bi + k // 4 + int(t * 0.7)) % len(palette)]
-                    pulse = 0.6 + 0.4 * math.sin(t * 2.8 - k * 0.5 + bi * 2.0)
-                    gd.line([pts[k], pts[min(steps, k + 2)]], fill=(col[0], col[1], col[2], int(248 * pulse)), width=max(2, int(2.7 * self.us)))
-                    if k % 4 == 0:
-                        cx, cy = pts[k]
-                        r = max(1.8, 2.5 * self.us)
-                        gd.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 255, 255, int(240 * pulse)))
-            blur = glow.filter(ImageFilter.GaussianBlur(radius=max(2.0, 3.0 * self.us)))
-            out = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-            out.alpha_composite(blur)
-            out.alpha_composite(glow)
-            out.putalpha(ImageChops.multiply(out.getchannel('A'), base_a))
-            layer.alpha_composite(out)
+            arr_a = np.array(base_a)
+            top_y = float(info.get('top', ay - 80 * self.us))
+            bot_y = float(info.get('bottom', ay + 40 * self.us))
+            span_h = max(20.0, bot_y - top_y)
+            # 额头的垂直位置：头顶向下约 22.2%（两眼上方宽阔的白色额头装甲正中）
+            cy_f = int(round(top_y + span_h * 0.222))
+            if cy_f < 0 or cy_f >= arr_a.shape[0]:
+                return
+            row_xs = np.nonzero(arr_a[cy_f, :] > 40)[0]
+            if len(row_xs) < 10:
+                return
+            span_x_alpha = float(row_xs.max() - row_xs.min())
+            cx_f = (float(row_xs.max()) + float(row_xs.min())) / 2.0
+            # 核心光板尺寸：固定在额头中央，宽度不超过额头截面一半
+            pw_f = min(span_h * 0.27, span_x_alpha * 0.50, 64 * self.us)
+            ph_f = max(9.0, min(span_h * 0.105, 24 * self.us))
+            pw_f = max(18.0, pw_f)
+            ph_f = max(10.0, ph_f)
+
+            has_msg = (int(self.unread_count) + int(self.pending_approval_count)) > 0
+            last_flash = float(getattr(self, '_msg_flash_until', 0.0))
+            active = has_msg or (time.time() < last_flash)
+
+            # ---- 在 3x 超采样局部画布上画抗锯齿斜切镶边光板与渐变 ----
+            SS = 3
+            pad_f = int(math.ceil(10 * self.us)) + 6
+            cw_p = int((pw_f + pad_f * 2) * SS)
+            ch_p = int((ph_f + pad_f * 2) * SS)
+            x0_loc = pad_f * SS
+            y0_loc = pad_f * SS
+            x1_loc = x0_loc + pw_f * SS
+            y1_loc = y0_loc + ph_f * SS
+
+            patch_rgba = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
+            # 渐变层（numpy 生成平滑多色渐变，active 时相位滚动）
+            gw, gh = int(pw_f * SS), int(ph_f * SS)
+            grad_im = self._forehead_gradient_image(gw, gh, active, time.time())
+            inner_mask = Image.new('L', (cw_p, ch_p), 0)
+            imd = ImageDraw.Draw(inner_mask)
+            inset = max(2.0, 2.4 * self.us)
+            imd.polygon(chamfer_points(x0_loc + inset * SS, y0_loc + inset * SS, x1_loc - inset * SS, y1_loc - inset * SS, ph_f * 0.36 * SS), fill=255)
+
+            if active:
+                glow = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
+                gd = ImageDraw.Draw(glow)
+                gd.polygon(chamfer_points(x0_loc - 2, y0_loc - 2, x1_loc + 2, y1_loc + 2, ph_f * 0.38 * SS), fill=(110, 90, 255, 150))
+                blur_g = glow.filter(ImageFilter.GaussianBlur(radius=max(2.0, 2.5 * self.us * SS)))
+                patch_rgba.alpha_composite(blur_g)
+
+            if active:
+                glow = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
+                gd = ImageDraw.Draw(glow)
+                gd.polygon(chamfer_points(x0_loc - 2, y0_loc - 2, x1_loc + 2, y1_loc + 2, ph_f * 0.38 * SS), fill=(110, 90, 255, 150))
+                patch_rgba.alpha_composite(glow.filter(ImageFilter.GaussianBlur(radius=max(2.0, 2.5 * self.us * SS))))
+
+            out_patch = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
+            out_patch.alpha_composite(patch_rgba)
+            bd2 = ImageDraw.Draw(out_patch)
+            draw_chamfer(bd2, (x0_loc, y0_loc, x1_loc, y1_loc), ph_f * 0.40 * SS,
+                         fill=(52, 28, 118, 255), outline=(150, 110, 255, 255), width=max(2, int(SS * self.us * 0.8)))
+            grad_only = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
+            grad_only.paste(grad_im, (int(round(x0_loc + inset * SS)), int(round(y0_loc + inset * SS))))
+            out_patch.paste(grad_only, (0, 0), inner_mask)
+            hl = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
+            hld = ImageDraw.Draw(hl)
+            hld.polygon([(x0_loc + ph_f * 0.5 * SS, y0_loc + inset * SS + 1 * SS),
+                         (x1_loc - ph_f * 0.7 * SS, y0_loc + inset * SS + 1 * SS),
+                         (x1_loc - ph_f * 1.2 * SS, y0_loc + inset * SS + 3.2 * SS),
+                         (x0_loc + ph_f * 0.4 * SS, y0_loc + inset * SS + 3.2 * SS)],
+                        fill=(255, 255, 255, 78 if not active else 120))
+            hl.putalpha(ImageChops.multiply(hl.getchannel('A'), inner_mask))
+            out_patch.alpha_composite(hl)
+
+            patch_small = out_patch.resize((int(cw_p / SS), int(ch_p / SS)), Image.Resampling.LANCZOS)
+
+            layer_out = Image.new('RGBA', layer.size, (0, 0, 0, 0))
+            place_x = int(round(cx_f - patch_small.width / 2))
+            place_y = int(round(cy_f - patch_small.height / 2))
+            layer_out.alpha_composite(patch_small, (place_x, place_y))
+
+            # ---- 额头两侧对称甲缝细节刻线（左右各两条短斜切细光刻线，补足额头两侧空白细节） ----
+            ld = ImageDraw.Draw(layer_out)
+            lx_off = pw_f * 0.5 + max(9.0, span_x_alpha * 0.08)
+            max_side = span_x_alpha * 0.44 - lx_off
+            if max_side > 4 * self.us:
+                for side in (-1, 1):
+                    for k, (dy_off, ln) in enumerate([(-ph_f * 0.10, max_side * 0.75), (ph_f * 0.30, max_side * 0.52)]):
+                        x_s0 = cx_f + side * (lx_off + (k * 3.0 * self.us))
+                        x_s1 = x_s0 + side * ln
+                        yy = cy_f + dy_off
+                        # 钳制在额头 alpha 内缩 4px 处
+                        yy_i = int(round(yy))
+                        if 0 <= yy_i < arr_a.shape[0]:
+                            xs_row = np.nonzero(arr_a[yy_i] > 60)[0]
+                            if len(xs_row):
+                                x_s0 = max(x_s0, xs_row.min() + 6 * self.us) if side < 0 else min(x_s0, xs_row.max() - 6 * self.us)
+                                x_s1 = max(x_s1, xs_row.min() + 4 * self.us) if side < 0 else min(x_s1, xs_row.max() - 4 * self.us)
+                        w_line = max(2, int(round(1.8 * self.us)))
+                        ld.line([(x_s0, yy + w_line), (x_s1, yy - w_line)], fill=(0, 168, 195, 225), width=w_line)
+                        ld.line([(x_s0, yy + w_line - 1), (x_s1, yy - w_line - 1)], fill=(220, 252, 255, 210), width=max(1, w_line // 2))
+
+            # 严格按猪轮廓 alpha 裁剪，绝不溢出到白色/透明背景
+            layer_out.putalpha(ImageChops.multiply(layer_out.getchannel('A'), base_a))
+            layer.alpha_composite(layer_out)
         except Exception:
             pass
+
+    @staticmethod
+    def _forehead_gradient_image(w, h, active, now_s):
+        """生成光板内部平滑渐变图：平时稳定紫->青渐变；有消息时紫/青/洋红多色带循环滚动。"""
+        import numpy as _np
+        stops_idle = [(1, 0, (120, 58, 255)), (2, 0, (76, 128, 255)), (3, 0, (0, 208, 224))]
+        if not active:
+            anchors = [(0.0, (118, 52, 255)), (0.52, (68, 126, 255)), (1.0, (0, 206, 222))]
+            xs = _np.linspace(0.0, 1.0, max(1, w))
+            rgb = _np.zeros((w, 3), dtype=_np.float32)
+            for i in range(len(anchors) - 1):
+                p0, c0 = anchors[i]; p1, c1 = anchors[i + 1]
+                m = (xs >= p0) & (xs <= p1 + (1e-6 if i == len(anchors) - 2 else 0))
+                t = _np.clip((xs[m] - p0) / max(p1 - p0, 1e-6), 0, 1)[:, None]
+                c_arr = _np.array(c0)[None, :] * (1 - t) + _np.array(c1)[None, :] * t
+                rgb[m] = c_arr
+            arr = _np.zeros((max(1, h), max(1, w), 4), dtype=_np.uint8)
+            arr[:, :, :3] = rgb[None, :, :].astype(_np.uint8)
+            arr[:, :, 3] = 255
+            return Image.fromarray(arr, 'RGBA')
+        # active: 4 色循环色带 + 时间相位横向滚动
+        cycle = [(118, 52, 255), (0, 212, 228), (255, 96, 214), (118, 52, 255)]
+        phase = (now_s * 0.85) % 1.0
+        u = ((_np.arange(max(1, w), dtype=_np.float32) / max(w - 1, 1)) + phase) % 1.0
+        pos = u * 3.0  # 3 段循环回到同色
+        idx = _np.clip(_np.floor(pos).astype(int), 0, 2)
+        frac = (pos - idx)[:, None]
+        c0 = _np.array(cycle, dtype=_np.float32)
+        col = c0[idx] * (1 - frac) + c0[idx + 1] * frac
+        arr = _np.zeros((max(1, h), max(1, w), 4), dtype=_np.uint8)
+        arr[:, :, :3] = col[None, :, :].astype(_np.uint8)
+        arr[:, :, 3] = 255
+        return Image.fromarray(arr, 'RGBA')
 
     def _draw_notify_ball(self, layer, ax, ay, info):
         """猪右肩外悬浮通知小圆球；有未读/待审批时才在右上角亮数字红点。"""
@@ -1020,8 +1147,8 @@ class MinimalDesktopPet:
             ear_top_in_layer = (ax, int(info['top']))
             foot_bot_in_layer = (ax, int(info['bottom']))
             rect = tuple(int(v) for v in info['rect'])
-            # 有未读消息或未决请求时：在猪盔甲上绘制彩色流光纹路（裁剪在猪轮廓内，不溢出背景）
-            if (int(self.unread_count) + int(self.pending_approval_count)) > 0:
+            # 额头核心光影板：平时常驻稳定渐变，有消息/刚回复时滚动流光（跑步/翻滚背身动画时收起）
+            if info['anim'] not in ('run', 'roll'):
                 self._draw_armor_runes(layer, ax, ay, info, pr_y)
             self._draw_notify_ball(layer, ax, ay, info)
             return layer, (ax, ay), (ear_top_in_layer, foot_bot_in_layer), (pr_x, pr_y, pr_r), rect
@@ -1082,25 +1209,41 @@ class MinimalDesktopPet:
             iw, ih = int(470 * self.us), int(64 * self.us)
             ix = -iw // 2 + horiz_shift
             iy = (stack_edge_y - ih - self.S(14)) if dir_y == -1 else (stack_edge_y + self.S(14))
-            box = Image.new('RGBA', (iw + 96, ih + 28), (0, 0, 0, 0))
-            bd = ImageDraw.Draw(box)
-            bl, bt = 12, 10
-            bd.rounded_rectangle([bl, bt, bl + iw, bt + ih], radius=ih // 2, fill=(28, 20, 62, 248),
-                                 outline=(178, 152, 255, 245), width=max(2, int(self.us * 1.5)))
+            # 2x 超采样绘制切角斜面输入面板（浅色奶白底 + 高饱和鲜亮紫/青 + 切角多边形，绝不使用圆角胶囊）
+            S2 = 2
+            pad_x, pad_y = self.S(8) * S2, self.S(8) * S2
+            W2, H2 = (iw * S2) + pad_x * 2 + self.S(30) * S2, (ih * S2) + pad_y * 2
+            box2 = Image.new('RGBA', (W2, H2), (0, 0, 0, 0))
+            bd = ImageDraw.Draw(box2)
+            bl, bt = pad_x, pad_y
+            BW, BH = iw * S2, ih * S2
+            # 浅色外发光细底托（淡紫青半透明斜切底框，衬托面板边缘）
+            draw_chamfer(bd, (bl - 3 * S2, bt - 3 * S2, bl + BW + 3 * S2, bt + BH + 3 * S2), 12 * self.us * S2,
+                         fill=(110, 48, 255, 42))
+            # 主面板：奶白浅色底 + 鲜亮紫粗描边
+            draw_chamfer(bd, (bl, bt, bl + BW, bt + BH), 10 * self.us * S2,
+                         fill=(253, 252, 255, 253), outline=(110, 48, 255, 255), width=max(3, int(2.6 * self.us * S2)))
+            # 顶部内侧一条鲜明青色细饰线（呼应切角科技风）
+            ch_in = 10 * self.us * S2
+            bd.line([(bl + ch_in + 2 * S2, bt + 3.5 * self.us * S2), (bl + BW - ch_in - 2 * S2, bt + 3.5 * self.us * S2)],
+                    fill=(0, 198, 214, 225), width=max(2, int(1.4 * self.us * S2)))
+
             f_in = self.font(15, False)
-            tx_in = int(50 * self.us)          # 左侧留给 + 附件按钮
-            text_w = int(iw - tx_in - 74 * self.us)
-            text_h = int(44 * self.us)
-            ty_in = (ih - text_h) // 2
-            timg = Image.new('RGBA', (max(4, text_w), max(4, text_h)), (0, 0, 0, 0))
+            # f_in 在大图（2x）里绘制需要 2x 字号字体，文字层单独用正常字体 2x 尺寸绘制后缩放保持度量一致
+            f_in2 = self.font(30, False)
+            tx_in = int(52 * self.us)
+            text_w = int(iw - tx_in - 76 * self.us)
+            text_h = int(42 * self.us)
+            ty_in = (int(BH // S2) - text_h) // 2
+            timg = Image.new('RGBA', (max(4, text_w * S2), max(4, text_h * S2)), (0, 0, 0, 0))
             td = ImageDraw.Draw(timg)
             text = self.input_text
             comp = self.composing
             cp = max(0, min(len(text), self.cursor_pos))
             sel_a, sel_b = sorted((cp, self.sel_start))
             caret_str = text[:cp] + comp
-            cx_probe = td.textlength(caret_str, font=f_in)
-            pad_scroll = int(18 * self.us)
+            cx_probe = td.textlength(caret_str, font=f_in2) / S2
+            pad_scroll = int(16 * self.us)
             scroll = float(self._text_scroll)
             if cx_probe - scroll > text_w - pad_scroll:
                 scroll = cx_probe - (text_w - pad_scroll)
@@ -1110,72 +1253,84 @@ class MinimalDesktopPet:
             self._text_scroll = scroll
 
             if sel_a != sel_b:
-                x0s = td.textlength(text[:sel_a], font=f_in) - scroll
-                x1s = td.textlength(text[:sel_b], font=f_in) - scroll
-                td.rectangle([x0s, int(text_h * 0.10), x1s, int(text_h * 0.92)], fill=(116, 92, 235, 165))
+                x0s = td.textlength(text[:sel_a], font=f_in2) - scroll * S2
+                x1s = td.textlength(text[:sel_b], font=f_in2) - scroll * S2
+                td.rectangle([x0s, int(text_h * S2 * 0.10), x1s, int(text_h * S2 * 0.92)], fill=(0, 200, 224, 110))
 
-            ty_draw = int(text_h * 0.12)
+            ty_draw = int(text_h * S2 * 0.12)
             if not text and not comp:
-                td.text((int(-scroll), ty_draw), '说点什么…（支持贴图）', font=f_in, fill=(166, 156, 208, 255))
+                td.text((int(-scroll * S2), ty_draw), '说点什么…（支持贴图）', font=f_in2, fill=(124, 108, 178, 255))
             else:
                 before_s, after_s = text[:cp], text[cp:]
-                td.text((int(-scroll), ty_draw), before_s, font=f_in, fill=(248, 244, 255, 255))
-                bx_end = td.textlength(before_s, font=f_in) - scroll
+                td.text((int(-scroll * S2), ty_draw), before_s, font=f_in2, fill=(26, 20, 58, 255))
+                bx_end = td.textlength(before_s, font=f_in2) - scroll * S2
                 if comp:
-                    td.text((int(bx_end), ty_draw), comp, font=f_in, fill=(150, 224, 255, 255))
-                    cw_comp = td.textlength(comp, font=f_in)
-                    uy = min(text_h - 2, ty_draw + int(text_h * 0.80))
-                    td.line([(bx_end, uy), (bx_end + cw_comp, uy)], fill=(110, 210, 255, 255), width=3)
+                    td.text((int(bx_end), ty_draw), comp, font=f_in2, fill=(110, 48, 255, 255))
+                    cw_comp = td.textlength(comp, font=f_in2)
+                    uy = min(text_h * S2 - 3, ty_draw + int(text_h * S2 * 0.80))
+                    td.line([(bx_end, uy), (bx_end + cw_comp, uy)], fill=(0, 190, 214, 255), width=3 * S2)
                     bx_end += cw_comp
-                td.text((int(bx_end), ty_draw), after_s, font=f_in, fill=(248, 244, 255, 255))
+                td.text((int(bx_end), ty_draw), after_s, font=f_in2, fill=(26, 20, 58, 255))
             if self.input_focus and int(time.time() * 2.2) % 4 != 3:
-                cx_draw = int(td.textlength(caret_str, font=f_in) - scroll)
-                if -2 <= cx_draw <= text_w + 2:
-                    td.line([(cx_draw, int(text_h * 0.14)), (cx_draw, int(text_h * 0.88))],
-                            fill=(214, 198, 255, 255), width=max(2, int(1.3 * self.us)))
-            box.alpha_composite(timg, (bl + tx_in, bt + ty_in))
+                cx_draw = int(td.textlength(caret_str, font=f_in2) - scroll * S2)
+                if -2 <= cx_draw <= text_w * S2 + 2:
+                    td.line([(cx_draw, int(text_h * S2 * 0.16)), (cx_draw, int(text_h * S2 * 0.86))],
+                            fill=(110, 48, 255, 255), width=max(2, int(1.3 * self.us * S2)))
+            timg_small = timg.resize((text_w, text_h), Image.Resampling.LANCZOS)
+            box2.alpha_composite(timg_small.resize((text_w * S2, text_h * S2), Image.Resampling.NEAREST) if False else timg, (int(bl + tx_in * S2), int(bt + ty_in * S2)))
 
-            # 左侧 + 添加图片/文件按钮
-            pcx, pcy = bl + int(23 * self.us), bt + ih // 2
-            pr_add = int(15 * self.us)
-            bd.ellipse([pcx - pr_add, pcy - pr_add, pcx + pr_add, pcy + pr_add], fill=(62, 48, 116, 255),
-                       outline=(186, 162, 255, 230), width=max(1, int(1.5 * self.us)))
-            plw = max(2, int(2.2 * self.us))
-            pa = int(6.5 * self.us)
-            bd.line([(pcx - pa, pcy), (pcx + pa, pcy)], fill=(245, 240, 255, 255), width=plw)
-            bd.line([(pcx, pcy - pa), (pcx, pcy + pa)], fill=(245, 240, 255, 255), width=plw)
+            # 左侧 + 附件按钮：切角小方块，鲜亮青色底 + 白色加号（非圆角）
+            ab = 34 * self.us * S2
+            ax0 = bl + 9 * self.us * S2
+            ay0 = bt + (BH - ab) // 2
+            draw_chamfer(bd, (ax0, ay0, ax0 + ab, ay0 + ab), 6 * self.us * S2,
+                         fill=(0, 188, 206, 255), outline=(0, 142, 170, 255), width=max(2, int(S2)))
+            pcx, pcy = ax0 + ab / 2.0, ay0 + ab / 2.0
+            pa = int(7.5 * self.us * S2)
+            plw = max(3, int(3.0 * self.us * S2))
+            bd.line([(pcx - pa, pcy), (pcx + pa, pcy)], fill=(255, 255, 255, 255), width=plw)
+            bd.line([(pcx, pcy - pa), (pcx, pcy + pa)], fill=(255, 255, 255, 255), width=plw)
 
-            # Send round ➤（随大胶囊同步加大）
-            sr = int(20 * self.us)
-            scx, scy = bl + iw - int(34 * self.us), bt + ih // 2
-            bd.ellipse([scx - sr, scy - sr, scx + sr, scy + sr], fill=(130, 96, 255, 255))
-            a_tri = int(8.5 * self.us)
-            bd.polygon([(scx - a_tri // 2, scy - a_tri), (scx + a_tri, scy), (scx - a_tri // 2, scy + a_tri)], fill=(255, 255, 255, 255))
-            # Close × outside right
-            cxr = int(12 * self.us)
-            xcx, xcy = bl + iw + self.S(14) + cxr, bt + ih // 2
-            bd.ellipse([xcx - cxr, xcy - cxr, xcx + cxr, xcy + cxr], fill=(64, 50, 112, 240), outline=(185, 165, 245, 225), width=2)
-            xs = int(5.5 * self.us)
-            bd.line([(xcx - xs, xcy - xs), (xcx + xs, xcy + xs)], fill=(240, 235, 255, 255), width=max(2, int(1.6 * self.us)))
-            bd.line([(xcx - xs, xcy + xs), (xcx + xs, xcy - xs)], fill=(240, 235, 255, 255), width=max(2, int(1.6 * self.us)))
+            # 右侧 Send 发送按钮：切角方块，高饱和鲜亮紫底 + 白色箭头（非圆角）
+            sb = 40 * self.us * S2
+            sx0 = bl + BW - 50 * self.us * S2
+            sy0 = bt + (BH - sb) // 2
+            draw_chamfer(bd, (sx0, sy0, sx0 + sb, sy0 + sb), 7 * self.us * S2,
+                         fill=(118, 58, 255, 255), outline=(92, 32, 220, 255), width=max(2, int(S2)))
+            scx, scy = sx0 + sb / 2.0, sy0 + sb / 2.0
+            a_tri = 10 * self.us * S2
+            bd.polygon([(scx - a_tri * 0.55, scy - a_tri), (scx + a_tri * 0.85, scy), (scx - a_tri * 0.55, scy + a_tri)],
+                       fill=(255, 255, 255, 255))
 
-            box_x_root, box_y_root = ix - bl, iy - bt
+            # 面板外右侧独立关闭 × 按钮：鲜亮珊瑚红切角方块（非圆形深紫）
+            cb_size = 28 * self.us * S2
+            xcx = bl + BW + pad_x * 0.6 + cb_size / 2.0
+            xcy = bt + BH / 2.0
+            draw_chamfer(bd, (xcx - cb_size / 2, xcy - cb_size / 2, xcx + cb_size / 2, xcy + cb_size / 2),
+                         6 * self.us * S2, fill=(255, 76, 102, 255), outline=(214, 36, 70, 255), width=max(2, int(S2)))
+            xs = 6.5 * self.us * S2
+            bd.line([(xcx - xs, xcy - xs), (xcx + xs, xcy + xs)], fill=(255, 255, 255, 255), width=max(3, int(2.2 * self.us * S2)))
+            bd.line([(xcx - xs, xcy + xs), (xcx + xs, xcy - xs)], fill=(255, 255, 255, 255), width=max(3, int(2.2 * self.us * S2)))
+
+            box = box2.resize((W2 // S2, H2 // S2), Image.Resampling.LANCZOS)
+            box_x_root, box_y_root = int(ix - bl // S2), int(iy - bt // S2)
             items.append((box, box_x_root, box_y_root))
             self._input_box_rel = (ix, iy, ix + iw, iy + ih)
-            self._input_card_rel = (ix - self.S(4), iy - self.S(4), ix + iw + self.S(48), iy + ih + self.S(4))
-            hot_rel.append(('input_box', ix + int(44 * self.us), iy, ix + iw - int(66 * self.us), iy + ih, 'input_focus'))
-            hot_rel.append(('add_image', ix + int(3 * self.us), iy + int(4 * self.us), ix + int(43 * self.us), iy + ih - int(4 * self.us), 'add_image'))
-            hot_rel.append(('send_circle', int(scx - sr + bl + box_x_root), iy, int(scx + sr + bl + box_x_root), iy + ih, 'send'))
-            close_cx_root = box_x_root + xcx
-            hot_rel.append(('input_close', close_cx_root - cxr - self.S(5), iy + ih // 2 - cxr - self.S(5),
-                            close_cx_root + cxr + self.S(5), iy + ih // 2 + cxr + self.S(5), 'input_close'))
+            self._input_card_rel = (ix - self.S(4), iy - self.S(4), int(xcx + cb_size / S2) + self.S(4), iy + ih + self.S(4))
+            hot_rel.append(('input_box', ix + int(44 * self.us), iy, ix + iw - int(70 * self.us), iy + ih, 'input_focus'))
+            hot_rel.append(('add_image', int(ax0 // S2 + box_x_root), int(ay0 // S2 + box_y_root), int((ax0 + ab) // S2 + box_x_root), int((ay0 + ab) // S2 + box_y_root), 'add_image'))
+            hot_rel.append(('send_circle', int(sx0 // S2 + box_x_root), int(sy0 // S2 + box_y_root), int((sx0 + sb) // S2 + box_x_root), int((sy0 + sb) // S2 + box_y_root), 'send'))
+            close_cx_root = box_x_root + int(xcx / S2)
+            close_cy_root = iy + ih // 2
+            hot_rel.append(('input_close', close_cx_root - self.S(14), close_cy_root - self.S(14),
+                            close_cx_root + self.S(14), close_cy_root + self.S(14), 'input_close'))
             self._input_geom_rel = (ix + tx_in, iy + ty_in, ix + tx_in + text_w, iy + ty_in + text_h, scroll)
 
             # 附件条（胶囊上方）：缩略图/文件卡 + 右上角 × 删除
             strip_top_y_rel = iy
             if self.input_attachments:
                 strip_h = int(70 * self.us)
-                sy = iy - strip_h - self.S(8)
+                sy = (iy - strip_h - self.S(8)) if dir_y == -1 else (iy + ih + self.S(10))
                 strip_top_y_rel = sy
                 cx_att = ix
                 att_limit = 6
@@ -1185,21 +1340,21 @@ class MinimalDesktopPet:
                     cimg = Image.new('RGBA', (cw_a + self.S(12), cell_h + self.S(12)), (0, 0, 0, 0))
                     cd = ImageDraw.Draw(cimg)
                     cbl, cbt = self.S(6), self.S(6)
-                    cd.rounded_rectangle([cbl, cbt, cbl + cw_a, cbt + cell_h], radius=self.S(10), fill=(40, 30, 80, 246),
-                                         outline=(156, 134, 236, 210), width=max(1, int(1.4 * self.us)))
+                    draw_chamfer(cd, (cbl, cbt, cbl + cw_a, cbt + cell_h), self.S(7), fill=(246, 253, 255, 250),
+                                     outline=(0, 184, 206, 255), width=max(2, int(1.6 * self.us)))
                     if att.get('type') == 'image' and att.get('_thumb') is not None:
                         th = att['_thumb']
                         cimg.alpha_composite(th, (int(cbl + (cw_a - th.width) / 2), int(cbt + (cell_h - th.height) / 2)))
                     else:
                         fname = str(att.get('name') or '文件')
                         f_a = self.font(10.5, True)
-                        cd.text((cbl + int(10 * self.us), cbt + int(10 * self.us)), '文件', font=f_a, fill=(126, 236, 228, 255))
+                        cd.text((cbl + int(10 * self.us), cbt + int(10 * self.us)), '文件', font=f_a, fill=(0, 142, 180, 255))
                         f_nm = self.font(9.5, False)
-                        cd.text((cbl + int(10 * self.us), cbt + int(28 * self.us)), fname[:9], font=f_nm, fill=(240, 234, 255, 255))
+                        cd.text((cbl + int(10 * self.us), cbt + int(28 * self.us)), fname[:9], font=f_nm, fill=(32, 24, 72, 255))
                     # × 删除钮（右上角，清晰可点）
                     rx, ry = cbl + cw_a - self.S(3), cbt + self.S(3)
                     rr_d = max(9, int(11 * self.us))
-                    cd.ellipse([rx - rr_d, ry - rr_d, rx + rr_d, ry + rr_d], fill=(232, 62, 102, 255), outline=(255, 230, 238, 255), width=2)
+                    draw_chamfer(cd, (rx - rr_d, ry - rr_d, rx + rr_d, ry + rr_d), max(2, int(rr_d * 0.35)), fill=(255, 70, 96, 255), outline=(255, 255, 255, 255), width=2)
                     dxs = max(3, int(4.5 * self.us))
                     cd.line([(rx - dxs, ry - dxs), (rx + dxs, ry + dxs)], fill=(255, 255, 255, 255), width=max(2, int(1.8 * self.us)))
                     cd.line([(rx + dxs, ry - dxs), (rx - dxs, ry + dxs)], fill=(255, 255, 255, 255), width=max(2, int(1.8 * self.us)))
@@ -1224,7 +1379,7 @@ class MinimalDesktopPet:
             if dir_y == -1:
                 stack_edge_y = strip_top_y_rel - self.S(6)
             else:
-                stack_edge_y = iy + ih + self.S(8)
+                stack_edge_y = max(iy + ih, strip_top_y_rel + (int(70 * self.us) if self.input_attachments else 0)) + self.S(8)
 
         # ---------------- 2) 3 圆图标悬浮菜单（皮肤大圆 / 菜单图标进真实面板 / 语音图标进语音通话） ----------------
         if self.attachment == 'radial':
@@ -1471,23 +1626,32 @@ class MinimalDesktopPet:
         if self._ctx_menu and self.attachment == 'input':
             m_items = [('复制 (Ctrl+C)', 'ctx_copy'), ('粘贴 / 贴图 (Ctrl+V)', 'ctx_paste'),
                        ('添加图片/文件…', 'ctx_add'), ('全选 (Ctrl+A)', 'ctx_all')]
-            mw = self.S(126)
-            ih_m = self.S(25)
-            mh = len(m_items) * ih_m + self.S(8)
-            mimg, mbl, mbt = self._draw_soft_card(mw, mh, border=(180, 160, 255, 245), fill=(30, 22, 64, 252), radius=self.S(14))
+            f_m_meas = self.font(11.5, True)
+            mw = int(max(f_m_meas.getlength(lbl) for lbl, _ in m_items) + 34 * self.us)
+            ih_m = int(28 * self.us)
+            mh = len(m_items) * ih_m + int(10 * self.us)
+            pad_m = int(6 * self.us)
+            mimg = Image.new('RGBA', (mw + pad_m * 2, mh + pad_m * 2), (0, 0, 0, 0))
+            mbl, mbt = pad_m, pad_m
             md = ImageDraw.Draw(mimg)
-            mx0_r, my0_r = int(self._ctx_menu['x']) - mbl, int(self._ctx_menu['y']) - mbt
+            draw_chamfer(md, (mbl, mbt, mbl + mw, mbt + mh), self.S(7),
+                         fill=(253, 252, 255, 253), outline=(110, 48, 255, 255), width=max(2, int(2 * self.us)))
             f_m = self.font(11.5, True)
             for mi, (label, code) in enumerate(m_items):
-                ry_m = mbt + self.S(4) + mi * ih_m
-                md.rounded_rectangle([mbl + self.S(4), ry_m, mbl + mw - self.S(4), ry_m + ih_m - self.S(2)],
-                                     radius=self.S(8), fill=(52, 40, 102, 220))
+                ry_m = mbt + self.S(5) + mi * ih_m
+                # 浅色行底 + 鲜亮青色左饰条（切角）
+                draw_chamfer(md, (mbl + self.S(5), ry_m, mbl + mw - self.S(5), ry_m + ih_m - self.S(3)),
+                             self.S(4), fill=(236, 246, 255, 255))
+                md.polygon([(mbl + self.S(5), ry_m), (mbl + self.S(9), ry_m), (mbl + self.S(9), ry_m + ih_m - self.S(3)), (mbl + self.S(5), ry_m + ih_m - self.S(3))],
+                           fill=(0, 190, 210, 255))
                 bb = f_m.getbbox(label)
-                md.text((mbl + self.S(11), ry_m + (ih_m - self.S(2) - (bb[3] - bb[1])) / 2 - bb[1]), label, font=f_m, fill=(244, 240, 255, 255))
-            items.append((mimg, mx0_r, my0_r))
+                md.text((mbl + self.S(14), ry_m + (ih_m - self.S(3) - (bb[3] - bb[1])) / 2 - bb[1]),
+                        label, font=f_m, fill=(32, 24, 72, 255))
+            mx0_r, my0_r = int(self._ctx_menu['x']), int(self._ctx_menu['y'])
+            items.append((mimg, mx0_r - pad_m, my0_r - pad_m))
             for mi, (label, code) in enumerate(m_items):
-                ry_m_root = my0_r + mbt + self.S(4) + mi * ih_m
-                hot_rel.append(('ctx_item', int(mx0_r + mbl + self.S(4)), int(ry_m_root), int(mx0_r + mbl + mw - self.S(4)), int(ry_m_root + ih_m - self.S(2)), code))
+                ry_m_root = my0_r + self.S(5) + mi * ih_m
+                hot_rel.append(('ctx_item', int(mx0_r + self.S(5)), int(ry_m_root), int(mx0_r + mw - self.S(5)), int(ry_m_root + ih_m - self.S(3)), code))
 
         # ---------------- 10) 固定包围盒 + 合成画布 ----------------
         min_x = pig_left_rel - self.S(12)
@@ -1633,7 +1797,7 @@ class MinimalDesktopPet:
             gdi32.SelectObject(mdc, old); gdi32.DeleteObject(hbmp)
         gdi32.DeleteDC(mdc); user32.ReleaseDC(None, sdc)
         self._alpha_map = np.array(img.getchannel('A'))
-        if self.attachment == 'input' and self._input_geom:
+        if self.attachment == 'input' and self._input_geom and self.input_focus and user32.GetFocus() == self.hwnd:
             self._position_ime()
         self._export_debug()
 
@@ -1659,51 +1823,93 @@ class MinimalDesktopPet:
             pass
 
     # ---------------- Actions ----------------
-    def _open_input(self, preserve_attachments=False):
+    def _activate_input_focus(self):
+        """仅当用户明确点击输入框/双击猪要打字时调用：在保持 WS_EX_NOACTIVATE 的前提下安全获得键盘与 IME 焦点。"""
+        self.input_focus = True
+        ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
+        if ex & WS_EX_NOACTIVATE:
+            user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE)
+        prev_fg = user32.GetForegroundWindow()
+        if prev_fg and prev_fg != self.hwnd:
+            self._prev_fg_hwnd = prev_fg
+        user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE)
+        try:
+            cur_tid = kernel32.GetCurrentThreadId()
+            fg = user32.GetForegroundWindow()
+            fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else cur_tid
+            user32.AttachThreadInput(cur_tid, fg_tid, True)
+            user32.SetForegroundWindow(self.hwnd)
+            user32.SetFocus(self.hwnd)
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+        except Exception:
+            user32.SetFocus(self.hwnd)
+        self.render()
+        self._position_ime()
+
+    def _open_input(self, preserve_attachments=False, grab_focus=True, force_new=False):
         self._poke_anim_until = 0.0
         self.state_until = 0.0
+        already_open = (self.attachment == 'input')
         self.attachment = 'input'
         self._ctx_menu = None
         self._radial_expanded = False
-        if not preserve_attachments:
+        # 已经打开的输入框重新唤起时绝不清空用户已输入内容或附件（除非用户明确 force_new）
+        if not preserve_attachments and (not already_open or force_new):
             self.input_attachments = []
-        self.input_text = ''
-        self.cursor_pos = 0
-        self.sel_start = 0
-        self.composing = ''
-        self._text_scroll = 0.0
-        self._undo_stack = []
+        if not already_open or force_new:
+            self.input_text = ''
+            self.cursor_pos = 0
+            self.sel_start = 0
+            self.composing = ''
+            self._text_scroll = 0.0
+            self._undo_stack = []
         self._input_drag_select = False
-        self.input_focus = True
         self.input_opened_at = time.time()
         self.pet_state = 'listen'
         self.last_activity_t = time.time()
-        ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
-        user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE)
-        user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
-        self.render()
-        user32.SetForegroundWindow(self.hwnd)
-        user32.SetFocus(self.hwnd)
-        self._position_ime()
+        if grab_focus:
+            self._activate_input_focus()
+        else:
+            self.input_focus = False
+            ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
+            if not (ex & WS_EX_NOACTIVATE):
+                user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
+                user32.SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE)
+            self.render()
 
-    def _close_input(self):
+    def _close_input(self, restore_focus=True):
         self.attachment = None
         self.input_focus = False
         self.composing = ''
         self._ctx_menu = None
         self._input_drag_select = False
         try:
+            user32.KillTimer(self.hwnd, 78)
             user32.HideCaret(self.hwnd)
             user32.DestroyCaret()
             self._caret_created = False
         except Exception:
             pass
         ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
-        user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
-        user32.SetWindowPos(self.hwnd, HWND_TOPMOST if self.topmost else HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        if not (ex & WS_EX_NOACTIVATE):
+            user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
+            user32.SetWindowPos(self.hwnd, HWND_TOPMOST if self.topmost else HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE)
         if self.pet_state == 'listen':
             self.pet_state = 'idle'
         self.render()
+        if restore_focus:
+            prev = getattr(self, '_prev_fg_hwnd', None)
+            self._prev_fg_hwnd = None
+            if prev and prev != self.hwnd:
+                try:
+                    if user32.IsWindow(prev):
+                        cur_tid = kernel32.GetCurrentThreadId()
+                        p_tid = user32.GetWindowThreadProcessId(prev, None)
+                        user32.AttachThreadInput(cur_tid, p_tid, True)
+                        user32.SetForegroundWindow(prev)
+                        user32.AttachThreadInput(cur_tid, p_tid, False)
+                except Exception:
+                    pass
 
     def _send_input(self):
         txt = self.input_text.strip()
@@ -1717,7 +1923,7 @@ class MinimalDesktopPet:
         self.sel_start = 0
         self.composing = ''
         self._text_scroll = 0.0
-        self._close_input()
+        self._close_input(restore_focus=True)
         self.last_activity_t = time.time()
         if not txt and not images and not files:
             return
@@ -1753,6 +1959,7 @@ class MinimalDesktopPet:
             self.last_activity_t = time.time()
             self.bubbles = [b for b in self.bubbles if '想一想' not in b['text']]
             self._push_bubble(ans, ttl=13.0)
+            self._msg_flash_until = time.time() + 12.0
             user32.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1935,29 +2142,37 @@ class MinimalDesktopPet:
         try:
             flt = '图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\x00*.png;*.jpg;*.jpeg;*.webp;*.bmp\x00所有文件 (*.*)\x00*.*\x00\x00'
             buf = ctypes.create_unicode_buffer(8192)
-            init_dir = r'D:\Work\PIG\data\captures'
+            init_dir = r'D:\Work\PIG\data\captures' if os.path.isdir(r'D:\Work\PIG\data\captures') else r'D:\Work\PIG'
             ofn = OPENFILENAMEW()
             ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
             ofn.hwndOwner = self.hwnd
             ofn.lpstrFilter = flt
             ofn.nFilterIndex = 1
-            ofn.lpstrFile = buf
+            ofn.lpstrFile = ctypes.cast(buf, wt.LPWSTR)   # LPWSTR 指针，避免 c_wchar_Array 赋给 c_wchar_p 报 incompatible types
             ofn.nMaxFile = 8192
             ofn.lpstrInitialDir = init_dir
             ofn.lpstrTitle = '选择要发给小猪的图片或文件'
             # OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR
             ofn.Flags = 0x00000200 | 0x00080000 | 0x00001000 | 0x00000008
-            if comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
-                raw = buf[:8192]
+            self._in_file_dialog = True
+            try:
+                ok_dlg = comdlg32.GetOpenFileNameW(ctypes.byref(ofn))
+            finally:
+                self._in_file_dialog = False
+            if ok_dlg:
+                raw = ctypes.wstring_at(ctypes.addressof(buf), 8192)
                 parts = raw.split('\x00')
                 while parts and parts[-1] == '':
                     parts.pop()
                 if not parts:
                     return []
                 paths = [parts[0]] if len(parts) == 1 else [str(Path(parts[0]) / fn) for fn in parts[1:] if fn]
+                if self.attachment != 'input':
+                    self._open_input(preserve_attachments=True, grab_focus=False)
                 return self._add_file_paths(paths)
         except Exception as e:
-            self._push_bubble('打开文件选择框失败：' + str(e)[:30], ttl=4.0)
+            self._in_file_dialog = False
+            self._push_bubble('打开文件选择框失败：' + str(e)[:60], ttl=4.0)
         return []
 
     def _paste_from_clipboard(self):
@@ -2276,6 +2491,7 @@ class MinimalDesktopPet:
                     t = ev.get('type') or ev.get('kind')
                     val = ev.get('value') if isinstance(ev.get('value'), str) else (ev.get('text') or ev.get('message'))
                     if t in ('pet.bubble', 'bubble', 'ui.floatingInput') and val:
+                        self._msg_flash_until = time.time() + 10.0
                         self._push_bubble(str(val), ttl=8.0)
                         user32.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)
             except Exception:
@@ -2622,7 +2838,9 @@ class MinimalDesktopPet:
         self._hide_trace_overlay()
         self._drag_move_vec = (0.0, 0.0)
         self._last_drag_mouse = None
-        poly = self._find_closed_loop(path) if self.attachment is None and self.pet_state != 'thinking' else None
+        lasso_ok = bool(getattr(self, '_lasso_mode_active', False))
+        self._lasso_mode_active = False
+        poly = self._find_closed_loop(path) if (lasso_ok and self.attachment is None and self.pet_state != 'thinking') else None
         self.last_lasso_debug = dict(len=len(path), first=path[0] if path else None, last=path[-1] if path else None,
                                      foundLoop=([round(v, 1) for v in self._lasso_geometry(poly)[0:2]] if poly else None),
                                      attach=self.attachment, pstate=self.pet_state)
@@ -2630,6 +2848,9 @@ class MinimalDesktopPet:
             self.render()
             return False
         if not poly:
+            if self.pet_state not in ('thinking',):
+                self.pet_state = 'idle'
+            self.state_until = 0.0
             self.render()
             return False
 
@@ -2693,8 +2914,10 @@ class MinimalDesktopPet:
         if msg == WM_LBUTTONDOWN:
             lx = ctypes.c_short(lparam & 0xFFFF).value
             ly = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+            pr_now = self._pig_rect_canvas
+            on_pig_now = pr_now[0] - self.S(6) <= lx <= pr_now[2] + self.S(6) and pr_now[1] - self.S(6) <= ly <= pr_now[3] + self.S(6)
+
             if self.attachment == 'input':
-                # 控件按钮点击：捕获鼠标但不进入文本框选/拖动，等 LBUTTONUP 走 hot 区域
                 ctrl_kinds = ('send_circle', 'input_close', 'add_image', 'att_del', 'ctx_item')
                 on_ctrl = any(k in ctrl_kinds and x0 <= lx <= x1 and y0 <= ly <= y1 for k, x0, y0, x1, y1, _ in self.hot)
                 if on_ctrl:
@@ -2706,29 +2929,39 @@ class MinimalDesktopPet:
                         self._ctx_menu = None
                         self._drag_active = False
                         self._input_drag_select = True
-                        self.input_focus = True
-                        user32.SetFocus(hwnd)
+                        self._activate_input_focus()
                         pos = self._x_to_pos(lx)
                         self._move_cursor(pos, extend_sel=bool(user32.GetKeyState(VK_SHIFT) & 0x8000))
                         self.render(); self._position_ime()
                         user32.SetCapture(hwnd)
                         return 0
                 card = getattr(self, '_input_card_canvas', None) or self._input_box_canvas
-                if card and card[0] - 6 <= lx <= card[2] + 6 and card[1] - 6 <= ly <= card[3] + 6:
+                in_card = bool(card and card[0] - 6 <= lx <= card[2] + 6 and card[1] - 6 <= ly <= card[3] + 6)
+                if in_card and not on_pig_now:
                     self._ctx_menu = None
                     self.input_focus = True
-                    user32.SetFocus(hwnd)
-                    self.render(); self._position_ime()
+                    self.render()
                     return 0
-                # 输入框外：不启动圈选轨迹，UP 时决定是否关输入框或聚焦猪
-                return 0
+                # 关键修复：点击输入框外部（含小猪身体）→ 收起输入框（保留文字不丢），并继续走正常拖拽/点击逻辑，绝不锁死小猪！
+                self._close_input(restore_focus=True)
+
+            if self.attachment == 'radial':
+                # 菜单打开时点小猪也可以直接拖走；点菜单圆由 LBUTTONUP 处理
+                if not on_pig_now:
+                    user32.SetCapture(hwnd)
+                    return 0
+                self.attachment = None
+                self._radial_expanded = False
 
             if self.attachment is not None:
-                # 菜单/卡片打开期间：按下只做点击准备，绝不触发猪位移或地面轨迹
                 user32.SetCapture(hwnd)
                 return 0
 
-            # 无附件：拖动小猪（空间奔跑）或画圈选轨迹
+            # 无附件（或刚收起输入框）：拖动小猪身体 = 纯移动位置；按住 Ctrl 拖动 = 圈选轨迹
+            ctrl_lasso = bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
+            self._lasso_mode_active = bool(ctrl_lasso and not on_pig_now)
+            # 在猪身上默认就是纯拖动位移，绝不把正常拖猪当圈选弹卡（按住 Ctrl 在猪上圈选则显式允许）
+            self._lasso_mode_active = ctrl_lasso
             self._drag_start_screen = (self._win_origin_x + lx, self._win_origin_y + ly)
             self._drag_root_screen = (self.cur_x, self.cur_y)
             self._last_drag_mouse = (float(self._drag_start_screen[0]), float(self._drag_start_screen[1]))
@@ -2739,7 +2972,7 @@ class MinimalDesktopPet:
                 self.pet_state = 'idle'; self.state_until = 0.0
             self._is_dragging = False; self._dragged = False
             self._drag_dir = 0; self._drag_prev_dx = 0
-            self._trace_path = [self._drag_start_screen]
+            self._trace_path = [self._drag_start_screen] if self._lasso_mode_active else []
             user32.SetCapture(hwnd)
             return 0
 
@@ -2765,7 +2998,7 @@ class MinimalDesktopPet:
                 sy_now = _wr.top + ly_m
                 dx = sx_now - self._drag_start_screen[0]
                 dy = sy_now - self._drag_start_screen[1]
-                if abs(dx) > 3 or abs(dy) > 3:
+                if abs(dx) > 7 or abs(dy) > 7:
                     self._is_dragging = True; self._dragged = True
                     self.last_activity_t = time.time()
                     if self._last_drag_mouse is not None:
@@ -2785,7 +3018,7 @@ class MinimalDesktopPet:
                     new_wx, new_wy = int(self.cur_x) - self._off_x, int(self.cur_y) - self._off_y
                     user32.SetWindowPos(hwnd, HWND_TOPMOST if self.topmost else HWND_NOTOPMOST, new_wx, new_wy, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)
                     self._win_origin_x, self._win_origin_y = new_wx, new_wy
-                    if not self._trace_path or math.hypot(sx_now - self._trace_path[-1][0], sy_now - self._trace_path[-1][1]) >= 10:
+                    if self._lasso_mode_active and (not self._trace_path or math.hypot(sx_now - self._trace_path[-1][0], sy_now - self._trace_path[-1][1]) >= 10):
                         self._trace_path.append((sx_now, sy_now))
                         self._trace_dirty = True
             return 0
@@ -2904,8 +3137,7 @@ class MinimalDesktopPet:
                     return 0
                 if k == 'input_box' or cb == 'input_focus':
                     self._ctx_menu = None
-                    self.input_focus = True
-                    user32.SetFocus(hwnd)
+                    self._activate_input_focus()
                     pos = self._x_to_pos(lx)
                     self._move_cursor(pos, extend_sel=bool(user32.GetKeyState(VK_SHIFT) & 0x8000))
                     self.render(); self._position_ime()
@@ -2919,14 +3151,11 @@ class MinimalDesktopPet:
                     return 0
                 card = getattr(self, '_input_card_canvas', None)
                 in_card = bool(card and card[0] - self.S(14) <= lx <= card[2] + self.S(14) and card[1] - self.S(10) <= ly <= card[3] + self.S(10))
-                if on_pig:
-                    user32.SetFocus(hwnd); self.input_focus = True; self.render(); self._position_ime()
-                    return 0
                 if in_card:
                     self._ctx_menu = None
                     self.render()
                     return 0
-                self._close_input()
+                self._close_input(restore_focus=True)
                 return 0
 
             if self.attachment == 'radial':
@@ -2936,7 +3165,10 @@ class MinimalDesktopPet:
             if self.attachment in ('lasso_ask', 'notify', 'confirm_exit', 'voice'):
                 # 大卡片保持到用户明确点按钮或 ESC，避免误触丢失预览
                 if on_pig and self.attachment != 'voice':
-                    self._open_input(preserve_attachments=True)
+                    # 只收起卡片聚焦小猪菜单，不擅自弹输入框抢键盘焦点
+                    self.attachment = 'radial'
+                    self._radial_expanded = True
+                    self.render()
                 return 0
 
             if on_pig:
@@ -2975,9 +3207,15 @@ class MinimalDesktopPet:
             return 0
 
         if msg == WM_TIMER:
+            if wparam == 78:
+                user32.KillTimer(hwnd, 78)
+                if self.attachment == 'input' and not getattr(self, '_in_file_dialog', False) and user32.GetFocus() != hwnd:
+                    self._close_input(restore_focus=False)
+                return 0
             if wparam == 77:
                 user32.KillTimer(hwnd, 77)
-                self._position_ime()
+                if self.attachment == 'input' and self.input_focus:
+                    self._position_ime()
                 return 0
             now = time.time()
             dt = min(0.1, now - self._last_frame_t)
@@ -2985,7 +3223,7 @@ class MinimalDesktopPet:
 
             # 拖动中：节流画圈选轨迹线（合并多次移动为一帧，绝不阻塞消息处理），并按 ~15fps 更新走路动作
             if self._is_dragging:
-                if getattr(self, '_trace_dirty', False) and now - getattr(self, '_last_trace_draw', 0) >= 0.05:
+                if self._lasso_mode_active and getattr(self, '_trace_dirty', False) and now - getattr(self, '_last_trace_draw', 0) >= 0.05:
                     self._last_trace_draw = now
                     self._trace_dirty = False
                     if len(self._trace_path) >= 3:
@@ -3193,6 +3431,8 @@ class MinimalDesktopPet:
         if msg == WM_KILLFOCUS:
             if self.attachment == 'input':
                 self.input_focus = False
+                # 900ms 内未重新聚焦（且不在文件选择框中）自动收起输入框，绝不滞留霸占用户注意力
+                user32.SetTimer(hwnd, 78, 900, None)
                 self.render()
             return 0
         if msg == WM_DROPFILES:

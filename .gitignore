@@ -55,3 +55,6 @@ platforms/harmonyos/local.properties
 *.p12
 *.p7b
 *.keystore
+platforms/android/local.properties
+platforms/android/.gradle/
+platforms/android/**/build/
