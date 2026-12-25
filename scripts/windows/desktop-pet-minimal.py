@@ -646,153 +646,78 @@ class MinimalDesktopPet:
             lines.append(cur)
         return lines
 
-    def _draw_armor_runes(self, layer, ax, ay, info, pr_y=None):
-        """额头固定渐变光影核心板 + 额头两侧对称细节刻线（不再画胸甲零散短线）。
-        平时：固定位置的紫→青稳定渐变核心窗；
-        有消息/审批或刚收到回复时：核心窗内渐变持续滚动流动。
-        全部严格裁剪在猪的 alpha 轮廓内，绝不溢出到背景。
-        """
+    @staticmethod
+    def _perspective_coeffs(dst_pts, src_pts):
+        """计算 PIL PERSPECTIVE 系数（将输出 dst 像素映射回输入 src 纹理像素）。"""
+        A, B = [], []
+        for (dx, dy), (ux, uy) in zip(dst_pts, src_pts):
+            A.append([dx, dy, 1.0, 0.0, 0.0, 0.0, -ux * dx, -ux * dy]); B.append(ux)
+            A.append([0.0, 0.0, 0.0, dx, dy, 1.0, -uy * dx, -uy * dy]); B.append(uy)
+        return list(np.linalg.solve(np.array(A, dtype=np.float64), np.array(B, dtype=np.float64)))
+
+    def _draw_forehead_msg_flow(self, layer, info):
+        """仅在有未读/审批或刚回复时，把滚动渐变按 3D 投影内窗四角精确贴入（几何来自 Blender 骨骼矩阵逐帧投影）。"""
         try:
-            base_a = layer.getchannel('A')
-            arr_a = np.array(base_a)
-            top_y = float(info.get('top', ay - 80 * self.us))
-            bot_y = float(info.get('bottom', ay + 40 * self.us))
-            span_h = max(20.0, bot_y - top_y)
-            # 额头的垂直位置：头顶向下约 22.2%（两眼上方宽阔的白色额头装甲正中）
-            cy_f = int(round(top_y + span_h * 0.222))
-            if cy_f < 0 or cy_f >= arr_a.shape[0]:
-                return
-            row_xs = np.nonzero(arr_a[cy_f, :] > 40)[0]
-            if len(row_xs) < 10:
-                return
-            span_x_alpha = float(row_xs.max() - row_xs.min())
-            cx_f = (float(row_xs.max()) + float(row_xs.min())) / 2.0
-            # 核心光板尺寸：固定在额头中央，宽度不超过额头截面一半
-            pw_f = min(span_h * 0.27, span_x_alpha * 0.50, 64 * self.us)
-            ph_f = max(9.0, min(span_h * 0.105, 24 * self.us))
-            pw_f = max(18.0, pw_f)
-            ph_f = max(10.0, ph_f)
-
             has_msg = (int(self.unread_count) + int(self.pending_approval_count)) > 0
-            last_flash = float(getattr(self, '_msg_flash_until', 0.0))
-            active = has_msg or (time.time() < last_flash)
+            active = has_msg or (time.time() < float(getattr(self, '_msg_flash_until', 0.0)))
+            if not active or not info.get('foreheadVis'):
+                return
+            quad = info.get('foreheadQuadLayer')
+            if not quad or len(quad) != 4 or any(p is None for p in quad):
+                return
+            # 四边形退化或面积过小（侧视/背视）时不绘制，绝不乱贴
+            area = abs(sum(quad[k][0] * quad[(k + 1) % 4][1] - quad[(k + 1) % 4][0] * quad[k][1] for k in range(4))) * 0.5
+            if area < 24:
+                return
+            # 轻内缩 0.6px 让 3D 渲染的镶边内沿高光保留清晰
+            cx_q = sum(p[0] for p in quad) / 4.0
+            cy_q = sum(p[1] for p in quad) / 4.0
+            quad_in = []
+            for (px, py) in quad:
+                dist = max(1.0, math.hypot(px - cx_q, py - cy_q))
+                shrink = min(0.02, 0.55 / dist)
+                quad_in.append((px + (cx_q - px) * shrink, py + (cy_q - py) * shrink))
 
-            # ---- 在 3x 超采样局部画布上画抗锯齿斜切镶边光板与渐变 ----
-            SS = 3
-            pad_f = int(math.ceil(10 * self.us)) + 6
-            cw_p = int((pw_f + pad_f * 2) * SS)
-            ch_p = int((ph_f + pad_f * 2) * SS)
-            x0_loc = pad_f * SS
-            y0_loc = pad_f * SS
-            x1_loc = x0_loc + pw_f * SS
-            y1_loc = y0_loc + ph_f * SS
-
-            patch_rgba = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
-            # 渐变层（numpy 生成平滑多色渐变，active 时相位滚动）
-            gw, gh = int(pw_f * SS), int(ph_f * SS)
-            grad_im = self._forehead_gradient_image(gw, gh, active, time.time())
-            inner_mask = Image.new('L', (cw_p, ch_p), 0)
-            imd = ImageDraw.Draw(inner_mask)
-            inset = max(2.0, 2.4 * self.us)
-            imd.polygon(chamfer_points(x0_loc + inset * SS, y0_loc + inset * SS, x1_loc - inset * SS, y1_loc - inset * SS, ph_f * 0.36 * SS), fill=255)
-
-            if active:
-                glow = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
-                gd = ImageDraw.Draw(glow)
-                gd.polygon(chamfer_points(x0_loc - 2, y0_loc - 2, x1_loc + 2, y1_loc + 2, ph_f * 0.38 * SS), fill=(110, 90, 255, 150))
-                blur_g = glow.filter(ImageFilter.GaussianBlur(radius=max(2.0, 2.5 * self.us * SS)))
-                patch_rgba.alpha_composite(blur_g)
-
-            if active:
-                glow = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
-                gd = ImageDraw.Draw(glow)
-                gd.polygon(chamfer_points(x0_loc - 2, y0_loc - 2, x1_loc + 2, y1_loc + 2, ph_f * 0.38 * SS), fill=(110, 90, 255, 150))
-                patch_rgba.alpha_composite(glow.filter(ImageFilter.GaussianBlur(radius=max(2.0, 2.5 * self.us * SS))))
-
-            out_patch = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
-            out_patch.alpha_composite(patch_rgba)
-            bd2 = ImageDraw.Draw(out_patch)
-            draw_chamfer(bd2, (x0_loc, y0_loc, x1_loc, y1_loc), ph_f * 0.40 * SS,
-                         fill=(52, 28, 118, 255), outline=(150, 110, 255, 255), width=max(2, int(SS * self.us * 0.8)))
-            grad_only = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
-            grad_only.paste(grad_im, (int(round(x0_loc + inset * SS)), int(round(y0_loc + inset * SS))))
-            out_patch.paste(grad_only, (0, 0), inner_mask)
-            hl = Image.new('RGBA', (cw_p, ch_p), (0, 0, 0, 0))
-            hld = ImageDraw.Draw(hl)
-            hld.polygon([(x0_loc + ph_f * 0.5 * SS, y0_loc + inset * SS + 1 * SS),
-                         (x1_loc - ph_f * 0.7 * SS, y0_loc + inset * SS + 1 * SS),
-                         (x1_loc - ph_f * 1.2 * SS, y0_loc + inset * SS + 3.2 * SS),
-                         (x0_loc + ph_f * 0.4 * SS, y0_loc + inset * SS + 3.2 * SS)],
-                        fill=(255, 255, 255, 78 if not active else 120))
-            hl.putalpha(ImageChops.multiply(hl.getchannel('A'), inner_mask))
-            out_patch.alpha_composite(hl)
-
-            patch_small = out_patch.resize((int(cw_p / SS), int(ch_p / SS)), Image.Resampling.LANCZOS)
-
-            layer_out = Image.new('RGBA', layer.size, (0, 0, 0, 0))
-            place_x = int(round(cx_f - patch_small.width / 2))
-            place_y = int(round(cy_f - patch_small.height / 2))
-            layer_out.alpha_composite(patch_small, (place_x, place_y))
-
-            # ---- 额头两侧对称甲缝细节刻线（左右各两条短斜切细光刻线，补足额头两侧空白细节） ----
-            ld = ImageDraw.Draw(layer_out)
-            lx_off = pw_f * 0.5 + max(9.0, span_x_alpha * 0.08)
-            max_side = span_x_alpha * 0.44 - lx_off
-            if max_side > 4 * self.us:
-                for side in (-1, 1):
-                    for k, (dy_off, ln) in enumerate([(-ph_f * 0.10, max_side * 0.75), (ph_f * 0.30, max_side * 0.52)]):
-                        x_s0 = cx_f + side * (lx_off + (k * 3.0 * self.us))
-                        x_s1 = x_s0 + side * ln
-                        yy = cy_f + dy_off
-                        # 钳制在额头 alpha 内缩 4px 处
-                        yy_i = int(round(yy))
-                        if 0 <= yy_i < arr_a.shape[0]:
-                            xs_row = np.nonzero(arr_a[yy_i] > 60)[0]
-                            if len(xs_row):
-                                x_s0 = max(x_s0, xs_row.min() + 6 * self.us) if side < 0 else min(x_s0, xs_row.max() - 6 * self.us)
-                                x_s1 = max(x_s1, xs_row.min() + 4 * self.us) if side < 0 else min(x_s1, xs_row.max() - 4 * self.us)
-                        w_line = max(2, int(round(1.8 * self.us)))
-                        ld.line([(x_s0, yy + w_line), (x_s1, yy - w_line)], fill=(0, 168, 195, 225), width=w_line)
-                        ld.line([(x_s0, yy + w_line - 1), (x_s1, yy - w_line - 1)], fill=(220, 252, 255, 210), width=max(1, w_line // 2))
-
-            # 严格按猪轮廓 alpha 裁剪，绝不溢出到白色/透明背景
-            layer_out.putalpha(ImageChops.multiply(layer_out.getchannel('A'), base_a))
-            layer.alpha_composite(layer_out)
+            tw, th = 180, 64
+            tex = self._forehead_flow_texture(tw, th, time.time())
+            src_pts = [(0.0, 0.0), (float(tw - 1), 0.0), (float(tw - 1), float(th - 1)), (0.0, float(th - 1))]
+            coeffs = self._perspective_coeffs(quad_in, src_pts)
+            warped = tex.transform(layer.size, Image.Transform.PERSPECTIVE, coeffs, resample=Image.Resampling.BICUBIC)
+            # 硬边界约束在四边形内，彻底杜绝边缘插值溢出到 3D 镶边上
+            mask = Image.new('L', layer.size, 0)
+            # 用切角八边形遮罩贴合内窗四个斜切角（斜切量与内窗几何一致），边角不压紫镶边
+            def _cut_c(c, p_prev, p_next, f=0.16):
+                return (c[0] + (p_prev[0] - c[0]) * f, c[1] + (p_prev[1] - c[1]) * f), (c[0] + (p_next[0] - c[0]) * f, c[1] + (p_next[1] - c[1]) * f)
+            poly8 = []
+            for k in range(4):
+                a_pt, b_pt = _cut_c(quad_in[k], quad_in[(k - 1) % 4], quad_in[(k + 1) % 4])
+                poly8.extend([a_pt, b_pt])
+            ImageDraw.Draw(mask).polygon(poly8, fill=255)
+            warped.putalpha(ImageChops.multiply(warped.getchannel('A'), mask))
+            layer.alpha_composite(warped)
         except Exception:
             pass
 
     @staticmethod
-    def _forehead_gradient_image(w, h, active, now_s):
-        """生成光板内部平滑渐变图：平时稳定紫->青渐变；有消息时紫/青/洋红多色带循环滚动。"""
-        import numpy as _np
-        stops_idle = [(1, 0, (120, 58, 255)), (2, 0, (76, 128, 255)), (3, 0, (0, 208, 224))]
-        if not active:
-            anchors = [(0.0, (118, 52, 255)), (0.52, (68, 126, 255)), (1.0, (0, 206, 222))]
-            xs = _np.linspace(0.0, 1.0, max(1, w))
-            rgb = _np.zeros((w, 3), dtype=_np.float32)
-            for i in range(len(anchors) - 1):
-                p0, c0 = anchors[i]; p1, c1 = anchors[i + 1]
-                m = (xs >= p0) & (xs <= p1 + (1e-6 if i == len(anchors) - 2 else 0))
-                t = _np.clip((xs[m] - p0) / max(p1 - p0, 1e-6), 0, 1)[:, None]
-                c_arr = _np.array(c0)[None, :] * (1 - t) + _np.array(c1)[None, :] * t
-                rgb[m] = c_arr
-            arr = _np.zeros((max(1, h), max(1, w), 4), dtype=_np.uint8)
-            arr[:, :, :3] = rgb[None, :, :].astype(_np.uint8)
-            arr[:, :, 3] = 255
-            return Image.fromarray(arr, 'RGBA')
-        # active: 4 色循环色带 + 时间相位横向滚动
-        cycle = [(118, 52, 255), (0, 212, 228), (255, 96, 214), (118, 52, 255)]
-        phase = (now_s * 0.85) % 1.0
-        u = ((_np.arange(max(1, w), dtype=_np.float32) / max(w - 1, 1)) + phase) % 1.0
-        pos = u * 3.0  # 3 段循环回到同色
-        idx = _np.clip(_np.floor(pos).astype(int), 0, 2)
+    def _forehead_flow_texture(w, h, now_s):
+        """高饱和紫/青/蓝 循环渐变纹理（相位随时间滚动）。"""
+        cycle = [(126, 44, 255), (0, 214, 236), (46, 112, 255), (126, 44, 255)]
+        phase = (now_s * 0.75) % 1.0
+        u = ((np.arange(w, dtype=np.float32) / max(w - 1, 1)) + phase) % 1.0
+        pos = u * 3.0
+        idx = np.clip(np.floor(pos).astype(int), 0, 2)
         frac = (pos - idx)[:, None]
-        c0 = _np.array(cycle, dtype=_np.float32)
-        col = c0[idx] * (1 - frac) + c0[idx + 1] * frac
-        arr = _np.zeros((max(1, h), max(1, w), 4), dtype=_np.uint8)
-        arr[:, :, :3] = col[None, :, :].astype(_np.uint8)
+        c0 = np.array(cycle, dtype=np.float32)
+        col = c0[idx] * (1.0 - frac) + c0[idx + 1] * frac
+        arr = np.zeros((h, w, 4), dtype=np.uint8)
+        arr[:, :, :3] = np.clip(np.rint(col), 0, 255)[None, :, :].astype(np.uint8)
         arr[:, :, 3] = 255
-        return Image.fromarray(arr, 'RGBA')
+        im = Image.fromarray(arr, 'RGBA')
+        # 顶部一道轻微内反射亮线贴合玻璃质感
+        hl = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(hl).rectangle([0, 1, w, max(2, int(h * 0.22))], fill=(255, 255, 255, 42))
+        im.alpha_composite(hl)
+        return im
 
     def _draw_notify_ball(self, layer, ax, ay, info):
         """猪右肩外悬浮通知小圆球；有未读/待审批时才在右上角亮数字红点。"""
@@ -1134,22 +1059,23 @@ class MinimalDesktopPet:
             self._last_anim = (info['anim'], info['frame'])
             self._last_facing = info['facing']
             ax, ay = int(info['anchor'][0]), int(info['anchor'][1])
-            pr_r = max(9, int(8.0 * self.us))
-            if info['anim'] in ('roll', 'happy', 'wake'):
-                pr_x, pr_y = -99999, -99999          # 翻滚/蹦跳/伸懒腰时电源钮暂时收起
+            # 3D 电源环钮已直接作为真 3D 网格渲染进序列帧，此处只记录逐帧骨骼投影中心用于点击热区（绝不画 2D 悬浮钮）
+            pr_r = max(9, int(9.0 * self.us))
+            if info.get('powerSpotLayer') is not None:
+                pr_x, pr_y = float(info['powerSpotLayer'][0]), float(info['powerSpotLayer'][1])
             else:
-                drop = int(24 * self.us) if info['anim'] == 'sleep' else 0
-                pr_x = int(info['plate'][0])           # 电源钮落在胸甲右侧（白色装甲板）上
-                pr_y = int(info['plate'][1]) + drop
-                self._draw_power_button(layer, pr_x, pr_y, pr_r)
+                pr_x, pr_y = float(info['plate'][0]), float(info['plate'][1])
+            if info['anim'] in ('roll', 'happy', 'wake') or info['anim'] == 'run':
+                pr_x, pr_y = -99999, -99999
             if info['anim'] == 'sleep':
                 self._draw_zzz(layer, ax, ay)
             ear_top_in_layer = (ax, int(info['top']))
             foot_bot_in_layer = (ax, int(info['bottom']))
             rect = tuple(int(v) for v in info['rect'])
-            # 额头核心光影板：平时常驻稳定渐变，有消息/刚回复时滚动流光（跑步/翻滚背身动画时收起）
-            if info['anim'] not in ('run', 'roll'):
-                self._draw_armor_runes(layer, ax, ay, info, pr_y)
+            # 额头核心板的金属镶边与稳态渐变玻璃已 100% 绑定骨骼渲进 3D 原图；
+            # 只在有消息/刚回复时用逐帧 3D 内窗四角做单应透视映射贴入滚动渐变（严丝合缝焊在内窗里，绝不悬空）
+            if info['anim'] not in ('roll',):
+                self._draw_forehead_msg_flow(layer, info)
             self._draw_notify_ball(layer, ax, ay, info)
             return layer, (ax, ay), (ear_top_in_layer, foot_bot_in_layer), (pr_x, pr_y, pr_r), rect
 

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import bpy
+from bpy_extras.object_utils import world_to_camera_view
 import numpy as np
 from mathutils import Matrix, Vector
 
@@ -320,6 +321,22 @@ for pd in CFG['parts']:
 
 # 耳朵（选定款式）
 EAR = CFG['ears'][args.ear]
+EAR_SPINE_NEW = {}   # 垂耳缩短与法向旋转后的新脊柱点（SDF 坐标），供骨骼对齐
+EAR_ROOT_AXIS = {}   # 记录外法向轴与旋转角用于审计
+
+def _interp_polyline(P, fracs):
+    # 按弧长参数在折线 P 上均匀插值
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    L = max(float(cum[-1]), 1e-9)
+    out = []
+    for f in fracs:
+        t = np.clip(f, 0.0, 1.0) * L
+        j = int(np.clip(np.searchsorted(cum, t) - 1, 0, len(P) - 2))
+        u = (t - cum[j]) / max(cum[j + 1] - cum[j], 1e-9)
+        out.append(P[j] * (1.0 - u) + P[j + 1] * u)
+    return np.array(out), cum, L
+
 for tag in ('L', 'R'):
     ed = EAR[tag]
     o = import_obj(ed['file'])
@@ -327,6 +344,59 @@ for tag in ('L', 'R'):
     S = np.array(ed['S'])
     W = np.array(ed['W'])
     N = np.array(ed['N'])
+    if args.ear == 'fold':
+        # ==== 用户定制垂耳：保留垂耳整体弧度按比例缩短，再绕耳根安装切平面的向外法向量旋转 ====
+        # tag='L' 的 x>0 在画面右侧（右耳）：逆时针 +ROT_DEG；tag='R' 的 x<0 在画面左侧（左耳）：顺时针 -ROT_DEG
+        LEN_RATIO = 0.80      # 以耳根为基准等比缩短 20%（完整保留下垂曲线形态，仅缩短一点）
+        ROT_DEG = 8.0         # 绕切平面外法向量右耳逆时针、左耳顺时针各转一点（8°）
+        S_arr = np.array(ed['S'], dtype=np.float64)
+        root_sdf = S_arr[0].copy()
+
+        # 求耳根安装处头盔切平面的向外法线（对头盔网格射线求交）
+        approx_n_sdf = np.array([root_sdf[0] * 0.55, 0.95, root_sdf[2] * 0.45], dtype=np.float64)
+        approx_n_sdf /= np.linalg.norm(approx_n_sdf)
+        n_cut_sdf = approx_n_sdf.copy()
+        try:
+            helm = parts.get('armor_helmet')
+            if helm is not None:
+                ray_o = Vector(to_bl(root_sdf + approx_n_sdf * 0.6))
+                ray_d = Vector(to_bl(approx_n_sdf * -1.0)).normalized()
+                hit, loc, hnorm, _fidx = helm.ray_cast(ray_o, ray_d)
+                if hit:
+                    n_cand = np.array([hnorm.x, hnorm.z, -hnorm.y], dtype=np.float64)
+                    if np.linalg.norm(n_cand) > 1e-6:
+                        n_cand /= np.linalg.norm(n_cand)
+                        if float(np.dot(n_cand, approx_n_sdf)) < 0:
+                            n_cand = -n_cand
+                        n_cut_sdf = n_cand
+        except Exception as ex:
+            print(f'[fold-ear] helmet normal fallback ({ex})', flush=True)
+
+        axis_sdf = Vector(n_cut_sdf).normalized()
+        theta = rad(ROT_DEG) if tag == 'L' else -rad(ROT_DEG)   # 右耳逆时针 +、左耳顺时针 -
+        rot_sdf = Matrix.Rotation(theta, 3, axis_sdf)
+        axis_bl = Vector(to_bl(n_cut_sdf)).normalized()
+        rot_bl = Matrix.Rotation(theta, 4, axis_bl)
+        pivot_bl = Vector(to_bl(root_sdf))
+
+        # 1) 网格顶点：先绕 root_sdf 等比缩小 LEN_RATIO（保持横截面与垂弧完整），再绕外法向轴旋转
+        for v in o.data.vertices:
+            qsdf = np.array([v.co.x, v.co.z, -v.co.y], dtype=np.float64)
+            q_short_sdf = root_sdf + (qsdf - root_sdf) * LEN_RATIO
+            vb = Vector(to_bl(q_short_sdf))
+            v.co = pivot_bl + (rot_bl @ (vb - pivot_bl))
+        o.data.update()
+
+        # 2) 骨骼脊柱点与截面基向量（用于骨骼定位和粉色内耳权重/配色保持对应）
+        S_new = np.array([tuple(root_sdf + (rot_sdf @ Vector((p - root_sdf) * LEN_RATIO))) for p in S_arr], dtype=np.float64)
+        S = S_new
+        W = np.array([tuple(rot_sdf @ Vector(w)) for w in W], dtype=np.float64)
+        N = np.array([tuple(rot_sdf @ Vector(nv)) for nv in N], dtype=np.float64)
+        widths = np.array(ed['widths'], dtype=np.float64) * LEN_RATIO
+        hs_in = np.array(ed['hs_in'], dtype=np.float64) * LEN_RATIO
+        cup = np.array(ed['cup'], dtype=np.float64) * LEN_RATIO
+        EAR_SPINE_NEW[tag] = S_new.tolist()
+        EAR_ROOT_AXIS[tag] = dict(normal_sdf=n_cut_sdf.tolist(), angle_deg=(ROT_DEG if tag == 'L' else -ROT_DEG), len_ratio=LEN_RATIO)
     widths = np.array(ed['widths'])
     hs_in = np.array(ed['hs_in'])
     cup = np.array(ed['cup'])
@@ -371,9 +441,17 @@ add_bone('body', (0.0, YC, ZC), 'root', 0.35)
 for leg in LEGS:
     add_bone('leg_' + leg['name'], (leg['x'], 0.50, leg['z']), 'body', 0.2)
 for tag in ('L', 'R'):
-    S = EAR[tag]['S']
-    add_bone(f'ear_{tag}1', S[0], 'body', 0.15)
-    add_bone(f'ear_{tag}2', S[len(S) // 2], f'ear_{tag}1', 0.15)
+    S = EAR_SPINE_NEW.get(tag) or EAR[tag]['S']
+    b1 = add_bone(f'ear_{tag}1', S[0], 'body', 0.15 * 0.7)
+    b2 = add_bone(f'ear_{tag}2', S[len(S) // 2], f'ear_{tag}1', 0.15 * 0.7)
+    # 让骨骼局部方向沿缩短后耳段切线（外法向旋转后的方向），使动画旋转轴准确
+    from mathutils import Vector as _V
+    t1 = _V(to_bl(S[8])) - _V(to_bl(S[0]))
+    t2 = _V(to_bl(S[-1])) - _V(to_bl(S[len(S) // 2]))
+    if t1.length > 1e-6:
+        b1.tail = b1.head + t1.normalized() * 0.15
+    if t2.length > 1e-6:
+        b2.tail = b2.head + t2.normalized() * 0.12
 TP = CFG['tail']['pts']
 for k in range(4):
     add_bone(f'tail_{k + 1}', TP[k * 21], 'body' if k == 0 else f'tail_{k}', 0.12)
@@ -384,6 +462,246 @@ for pb in arm.pose.bones:
 for o in parts.values():
     mod = o.modifiers.new('Armature', 'ARMATURE')
     mod.object = arm
+
+# ---------------- 额头 3D 光影核心板组件 + 胸甲 3D 电源环钮（真 3D 曲面贴合网格，100% 绑定 body 骨骼，随骨骼动作严丝合缝） ----------------
+def _ray_on_helmet(x_sdf, y_sdf, ref_normal_sdf=(0.0, 0.3, 1.0), offset=0.0, target_part='armor_helmet'):
+    """沿头盔前方 (-z_sdf) 射线打头盔曲面，返回 (sdf 表面点, sdf 外法线)。"""
+    helm = parts.get(target_part)
+    fallback_n = np.array(ref_normal_sdf, dtype=np.float64)
+    fallback_n /= max(np.linalg.norm(fallback_n), 1e-9)
+    if helm is not None:
+        o = Vector(to_bl((x_sdf, y_sdf, 3.0)))
+        d = Vector(to_bl((0.0, 0.0, -1.0))).normalized()
+        hit, loc, nrm, _ = helm.ray_cast(o, d)
+        if hit:
+            n_s = np.array([nrm.x, nrm.z, -nrm.y], dtype=np.float64)
+            n_s /= max(np.linalg.norm(n_s), 1e-9)
+            p_s = np.array([loc.x, loc.z, -loc.y], dtype=np.float64)
+            if np.dot(n_s, fallback_n) < 0:
+                n_s = -n_s
+            return p_s + n_s * offset, n_s
+    # 回退超椭球面
+    p_fb = np.array([x_sdf, y_sdf, 0.58], dtype=np.float64) + fallback_n * offset
+    return p_fb, fallback_n
+
+
+def _chamfer_poly_2d(w, h, ch):
+    hw, hh = w / 2.0, h / 2.0
+    return [(-hw + ch, -hh), (hw - ch, -hh), (hw, -hh + ch), (hw, hh - ch),
+            (hw - ch, hh), (-hw + ch, hh), (-hw, hh - ch), (-hw, -hh + ch)]
+
+
+def _plate_frame(cx_sdf, cy_sdf, target_part='armor_helmet'):
+    """返回目标盔甲表面命中点 P0_sdf、单位外法线 N_s、切平面右向 T_x、上向 T_y（均为 SDF 坐标）。"""
+    helm = parts.get(target_part)
+    p0_s = np.array([cx_sdf, cy_sdf, 0.60], dtype=np.float64)
+    n_s = np.array([0.0, 0.28, 0.96], dtype=np.float64)
+    n_s /= np.linalg.norm(n_s)
+    if helm is not None:
+        o = Vector(to_bl((cx_sdf, cy_sdf, 3.0)))
+        d = Vector(to_bl((0.0, 0.0, -1.0))).normalized()
+        hit, loc, nrm, _ = helm.ray_cast(o, d)
+        if hit:
+            n_c = np.array([nrm.x, nrm.z, -nrm.y], dtype=np.float64)
+            n_c /= max(np.linalg.norm(n_c), 1e-9)
+            if np.dot(n_c, np.array([0.0, 0.2, 1.0])) < 0:
+                n_c = -n_c
+            n_s = n_c
+            p0_s = np.array([loc.x, loc.z, -loc.y], dtype=np.float64)
+    tx = np.array([1.0, 0.0, 0.0]) - n_s * float(n_s[0])
+    tx /= max(np.linalg.norm(tx), 1e-9)
+    ty = np.cross(n_s, tx)
+    ty /= max(np.linalg.norm(ty), 1e-9)
+    if ty[1] < 0:
+        ty = -ty
+        tx = -tx
+    return p0_s, n_s, tx, ty
+
+
+def _solid_prism_mesh(name, p0_s, n_s, tx, ty, poly2d, z_bot, z_top, mat, rotate_local_deg=0.0, parent_x=0.0, parent_y=0.0, parent_z=0.0):
+    """在局部切平面上生成带真实厚度的封闭多边形棱柱（平直硬边切角，法线朝外，绝不波浪变形）。"""
+    verts_s = []
+    # 自转局部 2D 多边形
+    ang = rad(rotate_local_deg)
+    ca, sa = math.cos(ang), math.sin(ang)
+    rot_pts = [(parent_x + dx * ca - dy * sa, parent_y + dx * sa + dy * ca) for (dx, dy) in poly2d]
+    for z in (z_bot, z_top):
+        for (dx, dy) in rot_pts:
+            v = p0_s + tx * dx + ty * dy + n_s * z
+            verts_s.append(to_bl(v))
+    npoly = len(poly2d)
+    # 底面 (-z)、顶面 (+z)、侧面 —— 保证朝外绕序
+    faces = []
+    # bottom reversed for outward normal (-n_s)
+    faces.append(tuple(reversed(range(npoly))))
+    faces.append(tuple(range(npoly, 2 * npoly)))
+    for j in range(npoly):
+        j2 = (j + 1) % npoly
+        faces.append((j, j2, npoly + j2, npoly + j))
+    obj = new_mesh_obj(name, verts_s, faces, mat)
+    for p in obj.data.polygons:
+        p.use_smooth = False   #  machined crisp planar facets
+    assign_weights(obj, {'body': np.ones(len(verts_s))})
+    return obj
+
+
+def _ring_prism_mesh(name, p0_s, n_s, tx, ty, outer_poly, inner_poly, z_bot, z_top, mat):
+    """带内孔的 3D 镶边环棱柱：外八边形与内八边形一一对应（8 顶点），顶环面平整不重叠。"""
+    assert len(outer_poly) == len(inner_poly)
+    npoly = len(outer_poly)
+    # 4 层顶点：bot_outer(0..n-1), bot_inner(n..2n-1), top_outer(2n..3n-1), top_inner(3n..4n-1)
+    layers = []
+    for (poly, z) in ((outer_poly, z_bot), (inner_poly, z_bot), (outer_poly, z_top), (inner_poly, z_top)):
+        for (dx, dy) in poly:
+            v = p0_s + tx * dx + ty * dy + n_s * z
+            layers.append(to_bl(v))
+    BO, BI, TO, TI = 0, npoly, 2 * npoly, 3 * npoly
+    faces = []
+    for j in range(npoly):
+        j2 = (j + 1) % npoly
+        # 顶面环带（外 top_outer -> 内 top_inner，法线朝 +n_s）
+        faces.append((TO + j, TO + j2, TI + j2, TI + j))
+        # 底面环带（法线朝 -n_s）
+        faces.append((BO + j2, BO + j, BI + j, BI + j2))
+        # 外侧壁（法线朝外）
+        faces.append((BO + j, BO + j2, TO + j2, TO + j))
+        # 内侧壁（法线朝内孔中心反方向即朝向内孔空气 -> -径向）
+        faces.append((BI + j2, BI + j, TI + j, TI + j2))
+    obj = new_mesh_obj(name, layers, faces, mat)
+    for p in obj.data.polygons:
+        p.use_smooth = False
+    assign_weights(obj, {'body': np.ones(len(layers))})
+    return obj
+
+
+def _forehead_glass_uv_prism(name, p0_s, n_s, tx, ty, poly2d, z_bot, z_top, mat):
+    obj = _solid_prism_mesh(name, p0_s, n_s, tx, ty, poly2d, z_bot, z_top, mat)
+    # 顶面 UV：按局部 x 映射 0..1 供横向渐变（底/侧面也给非退化 UV）
+    me = obj.data
+    uvl = me.uv_layers.new(name='UVMap')
+    # 直接从顶点位置反算局部 x 坐标
+    xs = [v.co.x for v in obj.data.vertices]
+    # 用 tx 在 Blender 坐标投影求局部 x
+    tx_bl = Vector(to_bl(tx))
+    vals_x = [float(Vector(v.co) @ tx_bl) for v in me.vertices]
+    x0, x1 = min(vals_x), max(vals_x)
+    span = max(x1 - x0, 1e-6)
+    for poly in me.polygons:
+        for li in poly.loop_indices:
+            vi = me.loops[li].vertex_index
+            uvl.data[li].uv = ((vals_x[vi] - x0) / span, 0.5)
+    return obj
+
+
+def _make_forehead_glass_material():
+    """UV 横向 0..1 紫 -> 蓝 -> 青 稳定渐变材质（Cycles 直接渲染在 3D 光板玻璃面上）。"""
+    mat = bpy.data.materials.new('ForeheadCoreGlass')
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get('Principled BSDF')
+    bsdf.inputs['Roughness'].default_value = 0.20
+    if 'Coat Weight' in bsdf.inputs:
+        bsdf.inputs['Coat Weight'].default_value = 0.35
+        bsdf.inputs['Coat Roughness'].default_value = 0.08
+    tex = nt.nodes.new('ShaderNodeTexCoord')
+    ramp = nt.nodes.new('ShaderNodeValToRGB')
+    cr = ramp.color_ramp
+    cr.interpolation = 'LINEAR'
+    cr.elements[0].position = 0.0
+    cr.elements[0].color = srgb_lin('#6E24FF') + [1.0]
+    cr.elements[1].position = 1.0
+    cr.elements[1].color = srgb_lin('#00C4E8') + [1.0]
+    mid = cr.elements.new(0.50)
+    mid.color = srgb_lin('#2C6BFF') + [1.0]
+    nt.links.new(tex.outputs['UV'], ramp.inputs['Fac'])
+    nt.links.new(ramp.outputs['Color'], bsdf.inputs['Base Color'])
+    nt.links.new(ramp.outputs['Color'], bsdf.inputs['Emission Color'])
+    bsdf.inputs['Emission Strength'].default_value = 0.95
+    return mat
+
+
+mat_forehead_bezel = make_mat('ForeheadBezel', '#3A1C80', rough=0.26, coat=0.6)
+mat_forehead_glass = _make_forehead_glass_material()
+
+# 额头核心光板：中心贴合头盔表面，真实厚度 3D 斜切金属镶边环 + 内嵌 UV 渐变玻璃（低于镶边顶面，绝不穿插）
+FOREHEAD_CENTER_SDF = (0.0, 1.505)
+_fh_p0, _fh_n, _fh_tx, _fh_ty = _plate_frame(FOREHEAD_CENTER_SDF[0], FOREHEAD_CENTER_SDF[1], 'armor_helmet')
+_OUT_POLY = _chamfer_poly_2d(0.52, 0.225, 0.046)
+_IN_POLY = _chamfer_poly_2d(0.45, 0.160, 0.036)
+fh_bezel_obj = _ring_prism_mesh('forehead_core_bezel', _fh_p0, _fh_n, _fh_tx, _fh_ty, _OUT_POLY, _IN_POLY,
+                                z_bot=-0.020, z_top=0.020, mat=mat_forehead_bezel)
+fh_glass_obj = _forehead_glass_uv_prism('forehead_core_glass', _fh_p0, _fh_n, _fh_tx, _fh_ty, _IN_POLY,
+                                        z_bot=-0.010, z_top=0.0145, mat=mat_forehead_glass)
+# 把法线方向的稍微嵌入式贴合：底面 z=-0.020 嵌入头盔内部，顶部凸出头盔 0.020（真实装甲组件厚度）
+
+# 额头两侧对称 3D 细节刻线：每条是一根完整平直斜切的青色立体细条（左右各两条，规整不碎裂）
+fh_strip_objs = []
+for side in (-1, 1):
+    for si, (px_l, py_l, rot_deg) in enumerate(((0.325, 0.022, 12.0), (0.305, -0.026, 12.0))):
+        bar_poly = _chamfer_poly_2d(0.105, 0.015, 0.005)
+        bo = _solid_prism_mesh(f'forehead_seam_bar_{side}_{si}', _fh_p0, _fh_n, _fh_tx, _fh_ty,
+                               bar_poly, z_bot=-0.014, z_top=0.012, mat=MATS['teal'],
+                               rotate_local_deg=side * rot_deg, parent_x=side * px_l, parent_y=py_l)
+        fh_strip_objs.append(bo)
+
+# 胸甲右侧 3D 电源环钮（替代 2D 电源钮）：实体圆角八边形底座 + 内嵌发光 LED 块，绑定 body 骨骼
+mat_power_ring = make_mat('PowerRing3D', '#31286E', rough=0.30, coat=0.45)
+mat_power_led = make_mat('PowerLED3D', '#5CF5EA', rough=0.18, emit_hex='#35E6DC', emit=2.0)
+ps_x, ps_y, ps_z = CFG.get('power_spot_sdf', [0.4, 0.6, 0.874])
+_pw_p0, _pw_n, _pw_tx, _pw_ty = _plate_frame(ps_x, ps_y, 'armor_chest')
+pw_ring_obj = _ring_prism_mesh('chest_power_ring_3d', _pw_p0, _pw_n, _pw_tx, _pw_ty,
+                               _chamfer_poly_2d(0.16, 0.16, 0.036), _chamfer_poly_2d(0.105, 0.105, 0.024),
+                               z_bot=-0.025, z_top=0.018, mat=mat_power_ring)
+pw_led_obj = _forehead_glass_uv_prism('chest_power_led_3d', _pw_p0, _pw_n, _pw_tx, _pw_ty,
+                                      _chamfer_poly_2d(0.105, 0.105, 0.024),
+                                      z_bot=-0.012, z_top=0.0135, mat=mat_power_led)
+
+for _o3 in [fh_bezel_obj, fh_glass_obj] + fh_strip_objs + [pw_ring_obj, pw_led_obj]:
+    parts[_o3.name] = _o3
+    _m3 = _o3.modifiers.new('Armature', 'ARMATURE')
+    _m3.object = arm
+
+# 计算内窗四角与电源点的局部 3D 基准点（静态绑定在 body 骨骼局部空间，逐帧用 body 矩阵变换）
+def _local_bl(dx, dy, z_off):
+    v = _fh_p0 + _fh_tx * dx + _fh_ty * dy + _fh_n * z_off
+    return Vector(to_bl(v))
+
+_GLASS_W, _GLASS_H = 0.45, 0.160
+# 顺序：左上、右上、右下、左下（屏幕观察方向 x 右 y 上）
+FOREHEAD_QUAD_LOCAL_BL = [
+    _local_bl(-0.5 * _GLASS_W, 0.5 * _GLASS_H, 0.0145),
+    _local_bl(0.5 * _GLASS_W, 0.5 * _GLASS_H, 0.0145),
+    _local_bl(0.5 * _GLASS_W, -0.5 * _GLASS_H, 0.0145),
+    _local_bl(-0.5 * _GLASS_W, -0.5 * _GLASS_H, 0.0145),
+]
+POWER_SPOT_LOCAL_BL = Vector(to_bl(_pw_p0 + _pw_n * 0.0135))
+FOREHEAD_CENTER_LOCAL_N = Vector(to_bl(_fh_n)).normalized()
+
+def compute_frame_points_3d(res_px):
+    """用 body 骨骼当前姿态矩阵 + 当前相机投影计算额头内窗四角与电源点的逐帧精确像素位置。"""
+    pb = arm.pose.bones['body']
+    M_pose = arm.matrix_world @ pb.matrix @ pb.bone.matrix_local.inverted()
+    bpy.context.view_layer.update()
+    cam_mw = cam.matrix_world
+    cam_pos = cam_mw.translation
+    n_local_bl = FOREHEAD_CENTER_LOCAL_N
+    R_pose = M_pose.to_3x3()
+    n_world = (R_pose @ n_local_bl).normalized()
+    quad_w = [M_pose @ p for p in FOREHEAD_QUAD_LOCAL_BL]
+    center_w = sum(quad_w, Vector((0.0, 0.0, 0.0))) / 4.0
+    to_cam = (cam_pos - center_w).normalized()
+    vis = float(n_world.dot(to_cam)) > 0.10
+
+    def proj2(p_world):
+        ndc = world_to_camera_view(scene, cam, p_world)
+        return [round(float(ndc.x * res_px), 3), round(float((1.0 - ndc.y) * res_px), 3)]
+
+    ps_w = M_pose @ POWER_SPOT_LOCAL_BL
+    return {
+        'foreheadQuad': [proj2(p) for p in quad_w],
+        'foreheadVis': bool(vis),
+        'powerSpotPx': proj2(ps_w),
+    }
 
 # ---------------- 外置道具（笔记本 / 环绕数据块，随 body 骨骼矩阵刚性跟随） ----------------
 def _body_delta_matrix():
@@ -1012,23 +1330,26 @@ elif args.mode == 'frames':
         out = ROOT / 'frames' / f'{args.skin}_{args.ear}{suffix}'
     set_cam('pet')
     frag_anims = {}
+    frame_points = {}
     t0 = time.time()
     done = 0
     for name in names:
         n, fps, fn = ANIMS[name]
         frag_anims[name] = dict(frames=n, fps=fps)
+        frame_points[name] = [None] * n
         for i in range(n):
             if i % args.every != 0:
                 continue
             apply_pose(fn(i / n))
             render_to(out / name / f'{i:03d}.png')
+            frame_points[name][i] = compute_frame_points_3d(args.res)
             done += 1
         print(f'[pig3d] {name}: {n} frames ({time.time() - t0:.0f}s total)', flush=True)
         # 每完成一个动作立即原子落盘分片，避免崩溃丢进度或并发抢写 meta.json
         mkey = args.meta_key or '_'.join(names)
         fp = out / f'meta_fragment_{mkey}.json'
         tmp_fp = out / f'meta_fragment_{mkey}.json.tmp.{os.getpid()}'
-        tmp_fp.write_text(json.dumps({'anims': frag_anims, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'az': args.az}, indent=1), encoding='utf-8')
+        tmp_fp.write_text(json.dumps({'anims': frag_anims, 'frame_points': frame_points, 'ear_axis': EAR_ROOT_AXIS, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'az': args.az}, indent=1), encoding='utf-8')
         tmp_fp.replace(fp)
     print(f'[pig3d] frames done: {done} renders in {time.time() - t0:.0f}s', flush=True)
 elif args.mode == 'turn':

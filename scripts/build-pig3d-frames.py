@@ -60,9 +60,15 @@ def build(d: Path, sheet=True):
     meta = json.loads(meta_p.read_text(encoding='utf-8')) if meta_p.exists() else {'anims': {}}
     anims = dict(meta.get('anims') or {})
     frags = sorted(d.glob('meta_fragment_*.json'))
+    fp_merged = {}
     for fp in frags:
         f = json.loads(fp.read_text(encoding='utf-8'))
         anims.update(f.get('anims') or {})
+        for an_name, plist in (f.get('frame_points') or {}).items():
+            arr_dst = fp_merged.setdefault(an_name, {})
+            for idx_i, item_p in enumerate(plist or []):
+                if item_p is not None:
+                    arr_dst[int(idx_i)] = item_p
         for k in ('res', 'skin', 'ear'):
             if k in f:
                 meta[k] = f[k]
@@ -89,7 +95,8 @@ def build(d: Path, sheet=True):
             union = b if union is None else [min(union[0], b[0]), min(union[1], b[1]), max(union[2], b[2]), max(union[3], b[3])]
     out = dict(res=meta.get('res', RES), scale=SCALE, az=AZ, el=EL, target=TARGET,
                union_bbox=union, idle_bbox=per.get('idle') or union,
-               anchor_px=project(BODY_CENTER), ground_px=project(GROUND), anims=anims)
+               anchor_px=project(BODY_CENTER), ground_px=project(GROUND), anims=anims,
+               frame_points={k: [v[i] if i in v else None for i in range(anims[k]['frames'])] for k, v in fp_merged.items() if k in anims})
     out['points_px'] = dict(shoulder_plate=project(SHOULDER_PLATE), chest_core=project(CHEST_CORE),
                             power_spot=project(power_spot()))
     (d / 'frames_meta.json').write_text(json.dumps(out, indent=1), encoding='utf-8')

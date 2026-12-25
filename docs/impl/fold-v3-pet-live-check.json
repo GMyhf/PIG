@@ -1,0 +1,40 @@
+{
+  "petPid": 13124,
+  "liveDesktopScreenshot": "docs/screenshots/pet-fold-v3-live-desktop.png",
+  "multiposeOverlayPreview": "docs/screenshots/pet-fold-v3-armor-locked-multipose.png",
+  "minQuadOnGlassRatioPerAnim": {
+    "idle": 1.0,
+    "work": 1.0,
+    "listen": 1.0,
+    "roll": 1.0,
+    "happy": 1.0
+  },
+  "animsCount": 17,
+  "animsList": [
+    "charge",
+    "error",
+    "happy",
+    "idle",
+    "lie",
+    "listen",
+    "mem",
+    "pace",
+    "policy",
+    "roll",
+    "run",
+    "search",
+    "sleep",
+    "think",
+    "wake",
+    "walk",
+    "work"
+  ],
+  "runAzSetsReady": {
+    "50": true,
+    "90": true,
+    "135": true,
+    "175": true
+  },
+  "unionBBoxOldVsNewNote": "ear length scaled 0.80 at root + cut-plane outward normal rotation (+8 deg right ear CCW, -8 deg left ear CW)",
+  "bFoldStatus": "rendering in background at BELOW_NORMAL priority (mochi skin); will rebuild meta automatically on completion"
+}

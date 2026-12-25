@@ -381,12 +381,32 @@ class Pig3DPlayer:
                 cur = Image.new('RGBA', layer.size, (0, 0, 0, 0))
                 cur.alpha_composite(im, (x, y))
                 layer.alpha_composite(Image.blend(base, cur, a), (0, 0))
-                return self._info(v, draw_anim, draw_idx, mirror, x, y, adx, ady, turning, cx)
+                return self._info(v, draw_anim, min(draw_idx, (v['meta']['anims'].get(draw_anim) or {'frames': 1})['frames'] - 1) if draw_anim in (v['meta'].get('anims') or {}) else draw_idx, mirror, x, y, adx, ady, turning, cx)
         layer.alpha_composite(im, (x, y))
-        return self._info(v, draw_anim, draw_idx, mirror, x, y, adx, ady, turning, cx)
+        return self._info(v, draw_anim, min(draw_idx, (v['meta']['anims'].get(draw_anim) or {'frames': 1})['frames'] - 1) if draw_anim in (v['meta'].get('anims') or {}) else draw_idx, mirror, x, y, adx, ady, turning, cx)
+
+    def _frame_pt_to_layer(self, v, x, y, mirror, pt):
+        if not pt:
+            return None
+        px, py = float(pt[0]), float(pt[1])
+        x0, y0, x1, y1 = v['crop']
+        bw, bh = max(1, (x1 - x0)), max(1, (y1 - y0))
+        u = (px - x0) / bw * v['fw']
+        if mirror:
+            u = v['fw'] - u
+        vx = y + (py - y0) / bh * v['fh']
+        return (x + u, vx)
 
     def _info(self, v, anim, i, mirror, x, y, adx, ady, turning, cx):
         anchor = (x + adx, y + ady)
+        # 逐帧 Blender 骨骼矩阵投影点（与当前真正贴出的帧严格对齐，不悬空）
+        fp_map = v['meta'].get('frame_points') or {}
+        fp_list = fp_map.get(anim) or []
+        fp_cur = fp_list[i] if 0 <= i < len(fp_list) else None
+        power_layer = self._frame_pt_to_layer(v, x, y, mirror, (fp_cur or {}).get('powerSpotPx')) if fp_cur else None
+        quad_raw = (fp_cur or {}).get('foreheadQuad') if fp_cur else None
+        quad_layer = [self._frame_pt_to_layer(v, x, y, mirror, q) for q in quad_raw] if quad_raw else None
+        quad_vis = bool((fp_cur or {}).get('foreheadVis', False)) and quad_layer is not None and not turning and not mirror
         tv = self.sets.get('left' if self._facing == 'right' else self._facing) or self.sets['front']
         tm = (self._facing == 'right' and 'left' in self.sets)
         tadx, tady = tv['anchor_d']
@@ -402,7 +422,10 @@ class Pig3DPlayer:
             anim=self._anim, frame=i, facing=self._facing, turning=turning, azimuth=round(self._az, 1),
             anchor=anchor,
             top=y + v['top'], bottom=y + v['bottom'],
-            plate=(tx + pdx, ty + pdy),
+            plate=(power_layer if power_layer is not None else (tx + pdx, ty + pdy)),
+            powerSpotLayer=power_layer,
+            foreheadQuadLayer=quad_layer,
+            foreheadVis=quad_vis,
             rect=(x + left, y + v['top'], x + right, y + v['bottom']),
             frame_rect=(x, y, x + v['fw'], y + v['fh']),
         )
