@@ -1,0 +1,15 @@
+{
+  "azEndFacingRight": -14.0,
+  "azMidAfterReturnFront": -14.0,
+  "azEndFacingLeft": 34.0,
+  "frameMAD_median": 2.9021,
+  "frameMAD_max": 5.1003,
+  "maxToMedianRatio": 1.76,
+  "filmstrip": "D:\\Work\\PIG\\docs\\screenshots\\pet-fold-v3-smooth-turn-filmstrip.png",
+  "facingRule25Percent": "right",
+  "facingRule75Percent": "left",
+  "livePetPid": 6160,
+  "livePetAlive": true,
+  "liveDesktopScreenshot": "D:\\Work\\PIG\\docs\\screenshots\\pet-fold-v3-live-facing-center.png",
+  "petLogTail": ""
+}

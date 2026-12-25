@@ -1352,6 +1352,24 @@ elif args.mode == 'frames':
         tmp_fp.write_text(json.dumps({'anims': frag_anims, 'frame_points': frame_points, 'ear_axis': EAR_ROOT_AXIS, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'az': args.az}, indent=1), encoding='utf-8')
         tmp_fp.replace(fp)
     print(f'[pig3d] frames done: {done} renders in {time.time() - t0:.0f}s', flush=True)
+elif args.mode == 'turntable':
+    # 站立朝向过渡专用小序列：覆盖 -14° 到 +34°（含主正面 az=10），每个角度 2 个呼吸相位（pose0 / pose1）
+    out = Path(args.outdir) if args.outdir else (ROOT / 'frames' / f'{args.skin}_{args.ear}_turn')
+    az_list = [round(-14.0 + 3.0 * i, 1) for i in range(17)]   # -14..34 每 3° 一帧（index 8 恰好为正面 10.0）
+    anims_meta = {}
+    t0 = time.time()
+    for ph_name, tt_pose in (('pose0', anim_idle(0.0)), ('pose1', anim_idle(0.25))):
+        anims_meta[ph_name] = dict(frames=len(az_list), fps=1)
+        for idx_a, az_val in enumerate(az_list):
+            apply_pose(tt_pose)
+            args.az = float(az_val)
+            set_cam('pet')
+            render_to(out / ph_name / f'{idx_a:03d}.png')
+        print(f'[pig3d] turntable {ph_name} done ({len(az_list)} views, {time.time() - t0:.0f}s)', flush=True)
+    meta = {'anims': anims_meta, 'az': az_list, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'turntable': True}
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'meta.json').write_text(json.dumps(meta, indent=1), encoding='utf-8')
+    print(f'[pig3d] turntable complete in {time.time() - t0:.0f}s -> {out}', flush=True)
 elif args.mode == 'turn':
     # 转向过渡帧：方位角 0..35 每 3° 一帧（负角度由播放器镜像），idle / walk 各一套姿态
     out = ROOT / 'frames' / f'{args.skin}_{args.ear}_turn'

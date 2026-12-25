@@ -24,7 +24,7 @@ class Pig3DPlayer:
     SIDE_SUFFIX = '_az35'
     TURN_SUFFIX = '_turn'
     AZ = {'front': 10.0, 'left': 35.0, 'right': -35.0}
-    TURN_SPEED = 150.0
+    TURN_SPEED = 58.0
     RUN_AZ_CANDIDATES = (10.0, 50.0, 90.0, 135.0, 175.0)
 
     def __init__(self, frames_dir: Path, layer_w: int, layer_h: int, pad: int = 6):
@@ -114,6 +114,12 @@ class Pig3DPlayer:
         self._facing = 'front'
         self._az = self.AZ['front']
         self._turning = None
+        self._facing_target_name = 'front'
+        self._stand_az = 10.0
+        self._stand_prev_canvas = None
+        self._stand_prev_key = None
+        self._stand_fade_t0 = 0.0
+        self._tur_blend_cache = {}
         self._anim = 'idle'
         self._loop = True
         self._plays = 0
@@ -238,34 +244,63 @@ class Pig3DPlayer:
         self._heading_target = max(10.0, min(175.0, az_mag))
         self._run_mirror_target = bool(dx > 0)
 
-    def _current_az(self, now=None):
+    def _ensure_stand_state(self):
+        if not hasattr(self, '_stand_az'):
+            self._stand_az = 10.0
+        if not hasattr(self, '_facing_target_name'):
+            self._facing_target_name = getattr(self, '_facing', 'front') or 'front'
+        if not hasattr(self, '_tur_blend_cache'):
+            self._tur_blend_cache = {}
+        if not hasattr(self, '_last_stand_anim_key'):
+            self._last_stand_anim_key = None
+        if not hasattr(self, '_last_stand_out'):
+            self._last_stand_out = None
+        if not hasattr(self, '_fading_from'):
+            self._fading_from = None
+        if not hasattr(self, '_fading_t0'):
+            self._fading_t0 = 0.0
+
+    def _current_stand_az(self, now=None):
+        self._ensure_stand_state()
         now = time.time() if now is None else now
         tr = self._turning
         if tr is None:
-            return self._az
-        u = (now - tr['t0']) / tr['dur']
+            return self._stand_az
+        u = (now - tr['t0']) / max(tr['dur'], 1e-3)
         if u >= 1.0:
             return tr['to']
         e = u * u * (3.0 - 2.0 * u)
         return tr['frm'] + (tr['to'] - tr['frm']) * e
 
+    def _current_az(self, now=None):
+        return self._current_stand_az(now)
+
+    STAND_TURN_MAP = {'front': 10.0, 'left': 34.0, 'right': -14.0}
+    TURN_SPEED = 58.0
+
     def set_facing(self, facing):
-        if facing == 'right' and 'left' not in self.sets:
+        """幂等按目标朝向转身：重复设置同一目标绝不重置计时；速度柔和，过渡集连续插值无瞬变。"""
+        self._ensure_stand_state()
+        if facing not in ('front', 'left', 'right'):
             facing = 'front'
-        elif facing not in self.sets and facing != 'right':
-            facing = 'front'
+        if facing == self._facing_target_name:
+            return
+        self._facing_target_name = facing
         self._facing = facing
-        target = self.AZ.get(facing, 10.0)
+        target = self.STAND_TURN_MAP.get(facing, 10.0)
+        now = time.time()
         if self.turn is None:
+            self._stand_az = target
             self._az = target
             return
-        if self._turning is not None and abs(self._turning['to'] - target) < 0.5:
+        cur = self._current_stand_az(now)
+        if abs(target - cur) < 0.35:
+            self._stand_az = target
+            self._az = target
+            self._turning = None
             return
-        cur = self._current_az()
-        self._az = cur
-        if abs(target - cur) > 0.5:
-            self._turning = dict(frm=cur, to=target, t0=time.time(),
-                                 dur=max(0.20, abs(target - cur) / self.TURN_SPEED))
+        self._turning = dict(frm=cur, to=target, t0=now,
+                             dur=max(0.70, abs(target - cur) / self.TURN_SPEED))
 
     @property
     def facing(self):
@@ -277,7 +312,7 @@ class Pig3DPlayer:
 
     @property
     def azimuth(self):
-        return self._az
+        return getattr(self, '_stand_az', 10.0)
 
     def _frame_index(self, now):
         info = self.anims.get(self._anim) or self.anims['idle']
@@ -296,94 +331,222 @@ class Pig3DPlayer:
         return min(i, n - 1)
 
     def _resolve(self):
-        f = self._facing
-        skey = 'left' if f == 'right' else f
-        if skey not in self.sets:
-            skey, f = 'front', 'front'
-        return f, skey, self.sets[skey], (f == 'right')
+        return 'front', 'front', self.sets['front'], False
+
+    @staticmethod
+    def _premul_arr(im):
+        import numpy as _np
+        arr = _np.asarray(im.convert('RGBA'), dtype=_np.float32)
+        a = arr[:, :, 3:4] / 255.0
+        arr[:, :, :3] *= a
+        return arr
+
+    @classmethod
+    def _alpha_crossfade(cls, im_a, im_b, t):
+        """同尺寸 RGBA 预乘空间线性混合，消除直 alpha 混合的黑边与鬼影。"""
+        import numpy as _np
+        from PIL import Image as _Img
+        if t <= 0.0005:
+            return im_a
+        if t >= 0.9995:
+            return im_b
+        t = float(t)
+        A = cls._premul_arr(im_a)
+        B = cls._premul_arr(im_b)
+        M = A * (1.0 - t) + B * t
+        a = _np.clip(M[:, :, 3:4], 0.0, 255.0)
+        out = _np.zeros_like(M)
+        out[:, :, :3] = _np.where(a > 0.5, M[:, :, :3] * (255.0 / _np.maximum(a, 1.0)), 0.0)
+        out[:, :, 3:4] = a
+        return _Img.fromarray(_np.clip(_np.rint(out), 0, 255).astype(_np.uint8), 'RGBA')
+
+    def _place_on_full_layer(self, im, v, cx):
+        adx, ady = v['anchor_d']
+        x = int(round(cx - adx))
+        y = int(round(self.anchor_y_layer - ady))
+        x = max(-20, min(self.layer_w - im.width + 20, x))
+        y = max(0, min(self.layer_h - im.height, y))
+        canvas = Image.new('RGBA', (self.layer_w, self.layer_h), (0, 0, 0, 0))
+        canvas.alpha_composite(im, (x, y))
+        return canvas, (x + adx, y + ady)
+
+    def _turn_angle_blended_image(self, angle_idx, wb):
+        self._ensure_stand_state()
+        key = (int(angle_idx), int(round(wb * 64)))
+        with self._lock:
+            hit = self._tur_blend_cache.get(key)
+        if hit is not None:
+            return hit
+        v = self.turn
+        im0 = self._image('turn', v, 'pose0', angle_idx, False)
+        im1 = self._image('turn', v, 'pose1', angle_idx, False)
+        im = self._alpha_crossfade(im0, im1, wb) if wb > 0.001 else im0
+        with self._lock:
+            if len(self._tur_blend_cache) > 48:
+                self._tur_blend_cache.clear()
+            self._tur_blend_cache[key] = im
+        return im
+
+    def _turntable_layer_at_az(self, stand_az, wb, cx):
+        """任意小数角度实时按相邻两角度权重融合整图层画面（绝不取整跳帧）。"""
+        v = self.turn
+        az_list = v['az']
+        n = len(az_list)
+        z = max(az_list[0], min(az_list[-1], float(stand_az)))
+        if n < 2:
+            im_c = self._turn_angle_blended_image(0, wb)
+        else:
+            k = 0
+            for j in range(n - 1):
+                if az_list[j] <= z <= az_list[j + 1]:
+                    k = j
+                    break
+            else:
+                k = 0 if z < az_list[0] else (n - 2)
+            denom = max(1e-6, az_list[k + 1] - az_list[k])
+            w = max(0.0, min(1.0, (z - az_list[k]) / denom))
+            im_lo = self._turn_angle_blended_image(k, wb)
+            im_hi = self._turn_angle_blended_image(k + 1, wb)
+            im_c = self._alpha_crossfade(im_lo, im_hi, w) if w > 0.001 else im_lo
+        return self._place_on_full_layer(im_c, v, cx)
+
+    def _run_canvas_for(self, az_key, anim_frame, mirror_flag, cx_use):
+        _skey, v = self.run_sets[az_key]
+        nfr = v['meta']['anims']['run']['frames']
+        idx = min(anim_frame % max(1, nfr), nfr - 1)
+        im = self._image(_skey, v, 'run', idx, bool(mirror_flag))
+        adx, ady = v['anchor_d']
+        x = max(-20, min(self.layer_w - im.width + 20, int(round(cx_use - adx))))
+        y = max(0, min(self.layer_h - im.height, int(round(self.anchor_y_layer - ady))))
+        c = Image.new('RGBA', (self.layer_w, self.layer_h), (0, 0, 0, 0))
+        c.alpha_composite(im, (x, y))
+        return c
+
+    def _run_layer_at_heading(self, head_az, mirror_flag, anim_frame, cx_use):
+        """在相邻两个奔跑机位之间按角度权重连续混合，消除机位硬切瞬变。"""
+        keys = sorted(self.run_sets.keys())
+        z = max(keys[0], min(keys[-1], float(head_az)))
+        if len(keys) < 2:
+            return self._run_canvas_for(keys[0], anim_frame, mirror_flag, cx_use), keys[0]
+        k0, k1 = 0, 1
+        for j in range(len(keys) - 1):
+            if keys[j] <= z <= keys[j + 1]:
+                k0, k1 = j, j + 1
+                break
+        else:
+            k0, k1 = (0, 1) if z < keys[0] else (len(keys) - 2, len(keys) - 1)
+        denom = max(1e-6, keys[k1] - keys[k0])
+        w = max(0.0, min(1.0, (z - keys[k0]) / denom))
+        if w < 0.002:
+            return self._run_canvas_for(keys[k0], anim_frame, mirror_flag, cx_use), keys[k0]
+        if w > 0.998:
+            return self._run_canvas_for(keys[k1], anim_frame, mirror_flag, cx_use), keys[k1]
+        c_a = self._run_canvas_for(keys[k0], anim_frame, mirror_flag, cx_use)
+        c_b = self._run_canvas_for(keys[k1], anim_frame, mirror_flag, cx_use)
+        return self._alpha_crossfade(c_a, c_b, w), (keys[k1] if w >= 0.5 else keys[k0])
 
     # ---------- 绘制 ----------
     def draw(self, layer, cx):
+        self._ensure_stand_state()
         now = time.time()
         dt = max(0.0, min(0.2, now - getattr(self, '_last_draw_t', now)))
         self._last_draw_t = now
 
-        # 奔跑时平滑插值水平朝向角
-        if abs(self._heading_az - self._heading_target) > 0.05:
-            step = max(-650.0 * dt, min(650.0 * dt, self._heading_target - self._heading_az))
-            self._heading_az += step
-        else:
-            self._heading_az = self._heading_target
+        # 奔跑朝向平滑限速追赶（240°/s 上限，不再 650°/s 瞬甩）
+        h_diff = self._heading_target - self._heading_az
+        step_max = 240.0 * dt
+        self._heading_az += max(-step_max, min(step_max, h_diff))
 
-        turning = (self._turning is not None) and self._anim != 'run'
-        if turning:
-            tr = self._turning
-            u = (now - tr['t0']) / tr['dur']
-            if u >= 1.0:
-                self._az = tr['to']
-                self._turning = None
-                turning = False
-            else:
-                e = u * u * (3.0 - 2.0 * u)
-                self._az = tr['frm'] + (tr['to'] - tr['frm']) * e
-
+        anim_frame = self._frame_index(now)
         if self._anim == 'run' and self.run_sets:
-            anim_frame = self._frame_index(now)
-            az_keys = sorted(self.run_sets.keys())
-            best_az = min(az_keys, key=lambda k: abs(k - self._heading_az))
-            skey, v = self.run_sets[best_az]
-            mirror = self._run_mirror_target
-            im = self._image(skey, v, 'run', min(anim_frame, v['meta']['anims']['run']['frames'] - 1), mirror)
-            draw_anim, draw_idx = 'run', anim_frame
-        elif turning:
-            v = self.turn
-            az_list = v['az']
-            step = (az_list[1] - az_list[0]) if len(az_list) > 1 else 1.0
-            idx = int(round((abs(self._az) - az_list[0]) / step)) if az_list else 0
-            idx = max(0, min(len(az_list) - 1, idx))
-            pose = 'walk' if self._anim in ('walk', 'run') else 'idle'
-            skey, mirror = 'turn', (self._az < 0)
-            im = self._image('turn', v, pose, idx, mirror)
-            anim_frame = self._frame_index(now)
-            draw_anim, draw_idx = pose, idx
-        else:
-            _, skey, v, mirror = self._resolve()
-            anim_frame = self._frame_index(now)
-            draw_anim, draw_idx = self._anim, anim_frame
-            im = self._image(skey, v, draw_anim, draw_idx, mirror)
+            run_canvas, best_az = self._run_layer_at_heading(self._heading_az, self._run_mirror_target, anim_frame, cx)
+            layer.alpha_composite(run_canvas, (0, 0))
+            self._last_stand_out = None
+            self._fading_from = None
+            _sk, vb = self.run_sets[best_az]
+            yb = int(round(self.anchor_y_layer - vb['anchor_d'][1]))
+            return dict(
+                anim='run', frame=anim_frame, facing='front', turning=False, azimuth=round(self._heading_az, 1),
+                anchor=(cx, self.anchor_y_layer), top=yb + vb['top'], bottom=yb + vb['bottom'],
+                plate=(-99999, -99999), powerSpotLayer=None, foreheadQuadLayer=None, foreheadVis=False,
+                rect=(int(cx - 44), int(yb + vb['top']), int(cx + 44), int(yb + vb['bottom'])),
+                frame_rect=(0, 0, self.layer_w, self.layer_h),
+            )
 
-        adx, ady = v['anchor_d']
-        if mirror:
-            adx = v['fw'] - adx
-        x = int(round(cx - adx))
-        y = int(round(self.anchor_y_layer - ady))
-        x = max(0, min(self.layer_w - v['fw'], x))
-        y = max(0, min(self.layer_h - v['fh'], y))
+        self._stand_az = self._current_stand_az(now)
+        if self._turning is not None:
+            tr = self._turning
+            u = (now - tr['t0']) / max(tr['dur'], 1e-3)
+            if u >= 1.0:
+                self._turning = None
+                self._stand_az = tr['to']
 
-        key = (skey, draw_anim, self._gen, turning, bool(mirror) if self._anim == 'run' else False)
-        if key != self._drawn_key:
-            if self._last_img is not None:
-                self._prev_img = self._last_img
-                self._prev_pos = self._last_pos
-                self._fade_t0 = now
-            self._drawn_key = key
-        self._last_img = im
-        self._last_pos = (x, y)
+        v_front = self.sets['front']
+        anim_name = self._anim if self._anim in (v_front['meta'].get('anims') or {}) else 'idle'
+        n_main = v_front['meta']['anims'][anim_name]['frames']
+        idx_main = min(anim_frame, max(0, n_main - 1))
+        im_main = self._image('front', v_front, anim_name, idx_main, False)
+        canvas_main, anc_main = self._place_on_full_layer(im_main, v_front, cx)
 
-        if self._prev_img is not None:
-            a = (now - self._fade_t0) / self.fade
-            if a >= 1.0:
-                self._prev_img = None
+        turn_w = 0.0
+        canvas_turn = None
+        if self.turn is not None and self.turn.get('az') and len(self.turn['az']) >= 2:
+            dev = abs(self._stand_az - 10.0)
+            turn_w = max(0.0, min(1.0, dev / 3.5))
+            if turn_w > 0.001:
+                # 转身旋转过程中只用单一基准姿态在相邻 3° 角度间插值（最多叠 2 张图，不发虚）；
+                # 停稳在目标侧向时再加入双相位呼吸，保持灵动。
+                wb = (0.5 - 0.5 * math.cos(2.0 * math.pi * (now * 0.26))) if self._turning is None else 0.0
+                canvas_turn, _ = self._turntable_layer_at_az(self._stand_az, wb, cx)
+
+        out_canvas = self._alpha_crossfade(canvas_main, canvas_turn, turn_w) if (canvas_turn is not None and turn_w > 0.001) else canvas_main
+
+        anim_key = (anim_name, self._gen)
+        prev_key = self._last_stand_anim_key
+        prev_out = self._last_stand_out
+        if turn_w < 0.05 and prev_key is not None and prev_key != anim_key and prev_out is not None:
+            self._fading_from = prev_out
+            self._fading_t0 = now
+        if turn_w >= 0.05:
+            self._fading_from = None
+        ff = self._fading_from
+        if ff is not None:
+            fa = (now - self._fading_t0) / 0.18
+            if fa >= 1.0:
+                self._fading_from = None
             else:
-                a = max(0.0, min(1.0, a))
-                base = Image.new('RGBA', layer.size, (0, 0, 0, 0))
-                base.alpha_composite(self._prev_img, self._prev_pos)
-                cur = Image.new('RGBA', layer.size, (0, 0, 0, 0))
-                cur.alpha_composite(im, (x, y))
-                layer.alpha_composite(Image.blend(base, cur, a), (0, 0))
-                return self._info(v, draw_anim, min(draw_idx, (v['meta']['anims'].get(draw_anim) or {'frames': 1})['frames'] - 1) if draw_anim in (v['meta'].get('anims') or {}) else draw_idx, mirror, x, y, adx, ady, turning, cx)
-        layer.alpha_composite(im, (x, y))
-        return self._info(v, draw_anim, min(draw_idx, (v['meta']['anims'].get(draw_anim) or {'frames': 1})['frames'] - 1) if draw_anim in (v['meta'].get('anims') or {}) else draw_idx, mirror, x, y, adx, ady, turning, cx)
+                out_canvas = self._alpha_crossfade(ff, out_canvas, max(0.0, min(1.0, fa)))
+        self._last_stand_anim_key = anim_key
+        self._last_stand_out = out_canvas
+
+        layer.alpha_composite(out_canvas, (0, 0))
+        adx, ady = v_front['anchor_d']
+        x_main = int(round(cx - adx))
+        y_main = int(round(self.anchor_y_layer - ady))
+
+        power_layer = None
+        quad_layer = None
+        quad_vis = False
+        if turn_w <= 0.02:
+            fp_list = (v_front['meta'].get('frame_points') or {}).get(anim_name) or []
+            fp_cur = fp_list[idx_main] if 0 <= idx_main < len(fp_list) else None
+            if fp_cur:
+                power_layer = self._frame_pt_to_layer(v_front, x_main, y_main, False, fp_cur.get('powerSpotPx'))
+                q_raw = fp_cur.get('foreheadQuad')
+                if q_raw and fp_cur.get('foreheadVis'):
+                    quad_layer = [self._frame_pt_to_layer(v_front, x_main, y_main, False, q) for q in q_raw]
+                    quad_vis = True
+
+        return dict(
+            anim=self._anim, frame=idx_main, facing=self._facing, turning=turn_w > 0.02, azimuth=round(self._stand_az, 1),
+            anchor=anc_main,
+            top=y_main + v_front['top'], bottom=y_main + v_front['bottom'],
+            plate=power_layer if power_layer is not None else (-99999, -99999),
+            powerSpotLayer=power_layer,
+            foreheadQuadLayer=quad_layer, foreheadVis=quad_vis,
+            rect=(x_main + v_front['left'], y_main + v_front['top'], x_main + v_front['right'], y_main + v_front['bottom']),
+            frame_rect=(x_main, y_main, x_main + v_front['fw'], y_main + v_front['fh']),
+        )
 
     def _frame_pt_to_layer(self, v, x, y, mirror, pt):
         if not pt:
@@ -396,36 +559,3 @@ class Pig3DPlayer:
             u = v['fw'] - u
         vx = y + (py - y0) / bh * v['fh']
         return (x + u, vx)
-
-    def _info(self, v, anim, i, mirror, x, y, adx, ady, turning, cx):
-        anchor = (x + adx, y + ady)
-        # 逐帧 Blender 骨骼矩阵投影点（与当前真正贴出的帧严格对齐，不悬空）
-        fp_map = v['meta'].get('frame_points') or {}
-        fp_list = fp_map.get(anim) or []
-        fp_cur = fp_list[i] if 0 <= i < len(fp_list) else None
-        power_layer = self._frame_pt_to_layer(v, x, y, mirror, (fp_cur or {}).get('powerSpotPx')) if fp_cur else None
-        quad_raw = (fp_cur or {}).get('foreheadQuad') if fp_cur else None
-        quad_layer = [self._frame_pt_to_layer(v, x, y, mirror, q) for q in quad_raw] if quad_raw else None
-        quad_vis = bool((fp_cur or {}).get('foreheadVis', False)) and quad_layer is not None and not turning and not mirror
-        tv = self.sets.get('left' if self._facing == 'right' else self._facing) or self.sets['front']
-        tm = (self._facing == 'right' and 'left' in self.sets)
-        tadx, tady = tv['anchor_d']
-        if tm:
-            tadx = tv['fw'] - tadx
-        tx = max(0, min(self.layer_w - tv['fw'], int(round(cx - tadx))))
-        ty = max(0, min(self.layer_h - tv['fh'], int(round(self.anchor_y_layer - tady))))
-        pdx, pdy = tv['plate_d'] if tv['plate_d'] else (tadx, tady)
-        if tm:
-            pdx = tv['fw'] - pdx
-        left, right = (v['fw'] - v['right'], v['fw'] - v['left']) if mirror else (v['left'], v['right'])
-        return dict(
-            anim=self._anim, frame=i, facing=self._facing, turning=turning, azimuth=round(self._az, 1),
-            anchor=anchor,
-            top=y + v['top'], bottom=y + v['bottom'],
-            plate=(power_layer if power_layer is not None else (tx + pdx, ty + pdy)),
-            powerSpotLayer=power_layer,
-            foreheadQuadLayer=quad_layer,
-            foreheadVis=quad_vis,
-            rect=(x + left, y + v['top'], x + right, y + v['bottom']),
-            frame_rect=(x, y, x + v['fw'], y + v['fh']),
-        )

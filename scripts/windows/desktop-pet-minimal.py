@@ -562,8 +562,25 @@ class MinimalDesktopPet:
                 self.thumbs[key] = None
 
     def _facing(self):
-        """定下来时始终正面面对用户（跑步方向交给 player.set_heading 控制奔跑机位与镜像）。"""
-        return 'front'
+        """按猪在屏幕上的位置决定看向（面向屏幕中心/用户）：
+        - 在屏幕中线左边 → 向右看（'right'）
+        - 在屏幕中线右边 → 向左看（'left'）
+        中线附近留迟滞带防左右抖动，拖动奔跑时由奔跑机位接管方向。
+        """
+        sw = float(user32.GetSystemMetrics(0) or 1920)
+        mid = sw * 0.5
+        band = 70.0 * self.ds
+        last = getattr(self, '_last_screen_facing', None)
+        if self._is_dragging and last:
+            return last
+        if self.cur_x < mid - band:
+            want = 'right'
+        elif self.cur_x > mid + band:
+            want = 'left'
+        else:
+            want = last or 'front'
+        self._last_screen_facing = want
+        return want
 
     def _sync_anim(self):
         """把宠物状态与正在使用的 Core 映射到 3D 动作：
