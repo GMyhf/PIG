@@ -342,18 +342,29 @@ async function buildTopology(rt: RuntimeLike, forceProbe = false): Promise<any> 
   for (const cn of s.customNodes) {
     if (cn.transport === 'ssh' || cn.alias) continue;
     const ep = String(cn.endpointUrl || `http://${cn.host || '127.0.0.1'}:${cn.port}`).replace(/\/+$/, '');
-    const h = await getJson(`${ep}/health`, 1800);
+    let h = await getJson(`${ep}/health`, 5000);
+    let usedEp = ep;
+    let linkLabel = cn.transportLabel || 'USB / 主链路直连';
+    if (!h.ok && cn.fallbackEndpointUrl) {
+      const fb = String(cn.fallbackEndpointUrl).replace(/\/+$/, '');
+      const h2 = await getJson(`${fb}/health`, 6000);
+      if (h2.ok) {
+        h = h2;
+        usedEp = fb;
+        linkLabel = cn.fallbackLabel || '备用网络回退链路';
+      }
+    }
     nodes.push({
       nodeId: cn.nodeId,
       name: cn.name || cn.nodeId,
       kind: cn.kind || 'peer',
       sourceType: 'real',
-      connectionLabel: cn.kind === 'emulator' ? '模拟器端点' : '网格节点',
+      connectionLabel: cn.kind === 'emulator' ? '模拟器端点' : (cn.fallbackEndpointUrl ? '双链路网格节点（USB + Tailscale）' : '网格节点'),
       status: h.ok ? 'online' : 'offline',
       latencyMs: h.ok ? h.latencyMs : null,
       isOwnedNode: Boolean(cn.isOwnedNode),
-      endpoint: ep,
-      detailText: h.ok ? `在线 · 延迟 ${h.latencyMs}ms` : '连接超时或节点离线',
+      endpoint: usedEp,
+      detailText: h.ok ? `在线（${linkLabel}）· 延迟 ${h.latencyMs}ms` : '连接超时或节点离线',
     });
     links.push({ from: rt.nodeId, to: cn.nodeId, status: h.ok ? 'online' : 'offline', latencyMs: h.ok ? h.latencyMs : null, transport: 'http' });
   }
@@ -516,6 +527,9 @@ export async function handleMeshApi(runtime: RuntimeLike, req: http.IncomingMess
         host: b.host || '127.0.0.1',
         port: b.port ? Number(b.port) : undefined,
         endpointUrl: b.endpointUrl || (b.host ? `http://${b.host}:${b.port || 17890}` : undefined),
+        fallbackEndpointUrl: b.fallbackEndpointUrl ? String(b.fallbackEndpointUrl) : undefined,
+        transportLabel: b.transportLabel ? String(b.transportLabel) : undefined,
+        fallbackLabel: b.fallbackLabel ? String(b.fallbackLabel) : undefined,
         alias: b.alias,
         transport: b.transport || (b.alias ? 'ssh' : 'http'),
         isOwnedNode: b.isOwnedNode !== undefined ? Boolean(b.isOwnedNode) : true,
@@ -570,9 +584,16 @@ export async function handleMeshApi(runtime: RuntimeLike, req: http.IncomingMess
       const cn = s.customNodes.find(n => n.nodeId === targetId);
       const ep = cn ? String(cn.endpointUrl || `http://${cn.host}:${cn.port}`) : targetId.startsWith('http') ? targetId : '';
       if (ep) {
-        const h = await getJson(ep.replace(/\/+$/, '') + '/health', 4000);
+        let h = await getJson(ep.replace(/\/+$/, '') + '/health', 5000);
+        let used = ep;
+        if (!h.ok && cn?.fallbackEndpointUrl) {
+          const fb = String(cn.fallbackEndpointUrl).replace(/\/+$/, '');
+          const h2 = await getJson(fb + '/health', 5000);
+          if (h2.ok) { h = h2; used = fb; }
+        }
         if (!h.ok) throw new PigException('PIG_CAPABILITY_UNAVAILABLE', '目标节点未响应健康检查');
-        sendJson(res, 200, { ok: true, target: cn?.name || ep, latencyMs: h.latencyMs, summaryText: `节点健康检查通过，往返延迟 ${h.latencyMs}ms。` });
+        const via = cn ? (used === ep ? (cn.transportLabel || '主链路') : (cn.fallbackLabel || '备用链路')) : 'HTTP';
+        sendJson(res, 200, { ok: true, target: cn?.name || used, latencyMs: h.latencyMs, summaryText: `节点健康检查通过（${via}），往返延迟 ${h.latencyMs}ms。` });
         return true;
       }
       throw new PigException('PIG_NOT_FOUND', '未找到该节点或节点尚未启动');

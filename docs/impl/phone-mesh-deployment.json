@@ -1,0 +1,171 @@
+{
+  "startedAt": "2026-12-27 01:22:01",
+  "serial": "EXAMPLEADB00001",
+  "phonePort": 17891,
+  "pcPort": 17890,
+  "checks": {
+    "bundleBuiltSec": 1.2,
+    "startScript": {
+      "rc": 0,
+      "stdout": "STARTED_PID=25349",
+      "stderr": ""
+    }
+  },
+  "phoneHealthViaUsbForward": {
+    "ok": true,
+    "nodeId": "node_d0d4dcad729c4eb2",
+    "status": "ok",
+    "timestamp": "2026-12-26T17:22:10.064Z"
+  },
+  "phoneStartupLogTail": "{\"ok\":true,\"url\":\"http://0.0.0.0:17891\",\"nodeId\":\"node_d0d4dcad729c4eb2\",\"consoleUrl\":\"http://100.64.0.11:17891/console\",\"settingsUrl\":\"http://100.64.0.11:17891/settings\",\"petUrl\":\"http://100.64.0.11:17891/pet\",\"lanUrls\":[\"http://100.64.0.11:17891/console\",\"http://10.204.213.231:17891/console\",\"http://10.2.9.75:17891/console\"]}\n      \"ok\": false,\n      \"detail\": \"termux-battery-status not found (command -v exit 1)\"\n    },\n    {\n      \"name\": \"adb\",\n      \"ok\": false,\n      \"detail\": \"spawnSync adb ENOENT\"\n    }\n  ]\n}",
+  "phoneTailscaleHostName": "V2458A",
+  "pcTailscaleIp": "100.64.0.10",
+  "phoneTailscaleIp": "100.64.0.11",
+  "phoneToPcLinks": [
+    {
+      "label": "phone->pc-tailscale",
+      "url": "http://100.64.0.10:17890/health",
+      "ok": true,
+      "status": 200,
+      "nodeId": "node_7e0272bfed35464d",
+      "latencyMs": 2655
+    },
+    {
+      "label": "phone->pc-usb-reverse",
+      "url": "http://127.0.0.1:17890/health",
+      "ok": true,
+      "status": 200,
+      "nodeId": "node_7e0272bfed35464d",
+      "latencyMs": 74
+    }
+  ],
+  "pcToPhoneViaTailscale": {
+    "ok": true,
+    "nodeId": "node_d0d4dcad729c4eb2",
+    "status": "ok",
+    "timestamp": "2026-12-26T17:22:14.956Z",
+    "_rttMs": 1800
+  },
+  "sshServersConnected": [
+    "webserver"
+  ],
+  "registeredPhoneNode": {
+    "ok": true,
+    "node": {
+      "nodeId": "node_vivo_v2458a",
+      "name": "手机 vivo V2458A",
+      "kind": "peer",
+      "host": "100.64.0.11",
+      "port": 17891,
+      "endpointUrl": "http://100.64.0.11:17891",
+      "transport": "http",
+      "isOwnedNode": true
+    }
+  },
+  "preferredTransportLabel": "Tailscale 直连",
+  "meshTopology": {
+    "ok": true,
+    "nodes": [
+      {
+        "nodeId": "node_7e0272bfed35464d",
+        "name": "本机主节点",
+        "kind": "local",
+        "sourceType": "real",
+        "connectionLabel": "本机运行",
+        "status": "online",
+        "latencyMs": 0,
+        "isOwnedNode": true,
+        "pid": 21956,
+        "endpoint": "http://0.0.0.0:17890",
+        "capabilitiesCount": 52,
+        "detailText": "已注册 52 项能力 · 进程号 21956"
+      },
+      {
+        "nodeId": "ssh:webserver",
+        "name": "远端服务器 webserver",
+        "kind": "ssh-server",
+        "sourceType": "real",
+        "connectionLabel": "真实服务器 · SSH 连接（webserver）",
+        "status": "online",
+        "latencyMs": 1487,
+        "isOwnedNode": true,
+        "pid": 853324,
+        "endpoint": "ssh://webserver",
+        "capabilitiesCount": 2,
+        "detailText": "远端 webserver（4 核 CPU，负载 2.87）· 远端进程号 853324"
+      },
+      {
+        "nodeId": "node_vivo_v2458a",
+        "name": "手机 vivo V2458A",
+        "kind": "peer",
+        "sourceType": "real",
+        "connectionLabel": "网格节点",
+        "status": "online",
+        "latencyMs": 1182,
+        "isOwnedNode": true,
+        "endpoint": "http://100.64.0.11:17891",
+        "detailText": "在线 · 延迟 1182ms"
+      }
+    ],
+    "links": [
+      {
+        "from": "node_7e0272bfed35464d",
+        "to": "ssh:webserver",
+        "status": "online",
+        "latencyMs": 1487,
+        "transport": "ssh"
+      },
+      {
+        "from": "node_7e0272bfed35464d",
+        "to": "node_vivo_v2458a",
+        "status": "online",
+        "latencyMs": 1182,
+        "transport": "http"
+      }
+    ],
+    "summary": {
+      "total": 3,
+      "online": 3,
+      "offline": 0,
+      "demoActive": false,
+      "lastProbeAt": "2026-12-26T17:22:24.831Z"
+    }
+  },
+  "meshLinkTest": {
+    "ok": true,
+    "target": "手机 vivo V2458A",
+    "latencyMs": 893,
+    "summaryText": "节点健康检查通过，往返延迟 893ms。"
+  },
+  "capabilityInvokeOnPhoneNode": {
+    "error": "HTTP Error 401: Unauthorized"
+  },
+  "phoneNodeInTopology": {
+    "nodeId": "node_vivo_v2458a",
+    "name": "手机 vivo V2458A",
+    "kind": "peer",
+    "sourceType": "real",
+    "connectionLabel": "网格节点",
+    "status": "online",
+    "latencyMs": 1182,
+    "isOwnedNode": true,
+    "endpoint": "http://100.64.0.11:17891",
+    "detailText": "在线 · 延迟 1182ms"
+  },
+  "distinctNodeIds": {
+    "pc": "node_7e0272bfed35464d",
+    "phone": "node_d0d4dcad729c4eb2"
+  },
+  "summary": {
+    "phoneNodeOnlineInMesh": true,
+    "phoneSourceType": "real",
+    "phoneLatencyMs": 1182,
+    "transportUsedInMesh": "Tailscale 直连",
+    "pcToPhoneTailscaleOk": true,
+    "phoneToPcTailscaleOk": true,
+    "phoneToPcUsbReverseOk": true,
+    "sshServersConnected": [
+      "webserver"
+    ]
+  }
+}

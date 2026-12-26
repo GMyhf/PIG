@@ -1,0 +1,214 @@
+{
+  "verifiedAt": "2026-12-27 01:24:40",
+  "phoneOsPid": "25349",
+  "phonePs": "PID NAME                        ARGS                       \n25349 linker64                    linker64 /data/local/tmp/pig-node/bin/node /data/local/tmp/pig-node/app/cli.mjs start --dir /data/local/tmp/pig-node/data --port 17891 --host 0.0.0.0",
+  "usbPrimaryTopology": {
+    "ok": true,
+    "nodes": [
+      {
+        "nodeId": "node_ba24336bdc984061",
+        "name": "本机主节点",
+        "kind": "local",
+        "sourceType": "real",
+        "connectionLabel": "本机运行",
+        "status": "online",
+        "latencyMs": 0,
+        "isOwnedNode": true,
+        "pid": 26404,
+        "endpoint": "http://0.0.0.0:17890",
+        "capabilitiesCount": 52,
+        "detailText": "已注册 52 项能力 · 进程号 26404"
+      },
+      {
+        "nodeId": "ssh:webserver",
+        "name": "远端服务器 webserver",
+        "kind": "ssh-server",
+        "sourceType": "real",
+        "connectionLabel": "真实服务器 · SSH 连接（webserver）",
+        "status": "online",
+        "latencyMs": 22,
+        "isOwnedNode": true,
+        "pid": 853841,
+        "endpoint": "ssh://webserver",
+        "capabilitiesCount": 2,
+        "detailText": "远端 webserver（4 核 CPU，负载 4.47）· 远端进程号 853841"
+      },
+      {
+        "nodeId": "node_vivo_v2458a",
+        "name": "手机 vivo V2458A",
+        "kind": "peer",
+        "sourceType": "real",
+        "connectionLabel": "双链路网格节点（USB + Tailscale）",
+        "status": "online",
+        "latencyMs": 18,
+        "isOwnedNode": true,
+        "endpoint": "http://127.0.0.1:17891",
+        "detailText": "在线（USB 直连隧道）· 延迟 18ms"
+      }
+    ],
+    "links": [
+      {
+        "from": "node_ba24336bdc984061",
+        "to": "ssh:webserver",
+        "status": "online",
+        "latencyMs": 22,
+        "transport": "ssh"
+      },
+      {
+        "from": "node_ba24336bdc984061",
+        "to": "node_vivo_v2458a",
+        "status": "online",
+        "latencyMs": 18,
+        "transport": "http"
+      }
+    ],
+    "summary": {
+      "total": 3,
+      "online": 3,
+      "offline": 0,
+      "demoActive": false,
+      "lastProbeAt": "2026-12-26T17:24:39.545Z"
+    }
+  },
+  "simulatedUsbUnplugFallbackPhoneNode": {
+    "nodeId": "node_vivo_v2458a",
+    "name": "手机 vivo V2458A",
+    "kind": "peer",
+    "sourceType": "real",
+    "connectionLabel": "双链路网格节点（USB + Tailscale）",
+    "status": "online",
+    "latencyMs": 15,
+    "isOwnedNode": true,
+    "endpoint": "http://127.0.0.1:17891",
+    "detailText": "在线（USB 直连隧道）· 延迟 15ms"
+  },
+  "usbRestoredPhoneNode": {
+    "nodeId": "node_vivo_v2458a",
+    "name": "手机 vivo V2458A",
+    "kind": "peer",
+    "sourceType": "real",
+    "connectionLabel": "双链路网格节点（USB + Tailscale）",
+    "status": "online",
+    "latencyMs": 18,
+    "isOwnedNode": true,
+    "endpoint": "http://127.0.0.1:17891",
+    "detailText": "在线（USB 直连隧道）· 延迟 18ms"
+  },
+  "linkTestPhone": {
+    "ok": true,
+    "target": "手机 vivo V2458A",
+    "latencyMs": 21,
+    "summaryText": "节点健康检查通过（USB 直连隧道），往返延迟 21ms。"
+  },
+  "pcToPhoneCapabilityOk": true,
+  "phoneToPcCapability": {
+    "pcHealthNodeId": "node_ba24336bdc984061",
+    "pcCapStatus": 200,
+    "pcCapOk": true,
+    "pcCapKeys": [
+      "ok",
+      "result"
+    ]
+  },
+  "checks": {
+    "threeRealNodesOnline": true,
+    "fallbackWorksOnUsbUnplug": true,
+    "restoresUsbPrimary": true,
+    "bidirectionalCapabilityCallsOk": true,
+    "distinctNodeIds": true
+  },
+  "deterministicFallbackTest": {
+    "testedPrimaryDead": {
+      "nodeId": "node_vivo_v2458a",
+      "name": "手机 vivo V2458A",
+      "kind": "peer",
+      "sourceType": "real",
+      "connectionLabel": "双链路网格节点（USB + Tailscale）",
+      "status": "online",
+      "latencyMs": 1211,
+      "isOwnedNode": true,
+      "endpoint": "http://100.64.0.11:17891",
+      "detailText": "在线（Tailscale 无线链路）· 延迟 1211ms"
+    },
+    "afterRestoreUsb": {
+      "nodeId": "node_vivo_v2458a",
+      "name": "手机 vivo V2458A",
+      "kind": "peer",
+      "sourceType": "real",
+      "connectionLabel": "双链路网格节点（USB + Tailscale）",
+      "status": "online",
+      "latencyMs": 14,
+      "isOwnedNode": true,
+      "endpoint": "http://127.0.0.1:17891",
+      "detailText": "在线（USB 直连隧道）· 延迟 14ms"
+    }
+  },
+  "topologyFinal": {
+    "ok": true,
+    "nodes": [
+      {
+        "nodeId": "node_ba24336bdc984061",
+        "name": "本机主节点",
+        "kind": "local",
+        "sourceType": "real",
+        "connectionLabel": "本机运行",
+        "status": "online",
+        "latencyMs": 0,
+        "isOwnedNode": true,
+        "pid": 26404,
+        "endpoint": "http://0.0.0.0:17890",
+        "capabilitiesCount": 52,
+        "detailText": "已注册 52 项能力 · 进程号 26404"
+      },
+      {
+        "nodeId": "ssh:webserver",
+        "name": "远端服务器 webserver",
+        "kind": "ssh-server",
+        "sourceType": "real",
+        "connectionLabel": "真实服务器 · SSH 连接（webserver）",
+        "status": "online",
+        "latencyMs": 24,
+        "isOwnedNode": true,
+        "pid": 853841,
+        "endpoint": "ssh://webserver",
+        "capabilitiesCount": 2,
+        "detailText": "远端 webserver（4 核 CPU，负载 6.21）· 远端进程号 853841"
+      },
+      {
+        "nodeId": "node_vivo_v2458a",
+        "name": "手机 vivo V2458A",
+        "kind": "peer",
+        "sourceType": "real",
+        "connectionLabel": "双链路网格节点（USB + Tailscale）",
+        "status": "online",
+        "latencyMs": 14,
+        "isOwnedNode": true,
+        "endpoint": "http://127.0.0.1:17891",
+        "detailText": "在线（USB 直连隧道）· 延迟 14ms"
+      }
+    ],
+    "links": [
+      {
+        "from": "node_ba24336bdc984061",
+        "to": "ssh:webserver",
+        "status": "online",
+        "latencyMs": 24,
+        "transport": "ssh"
+      },
+      {
+        "from": "node_ba24336bdc984061",
+        "to": "node_vivo_v2458a",
+        "status": "online",
+        "latencyMs": 14,
+        "transport": "http"
+      }
+    ],
+    "summary": {
+      "total": 3,
+      "online": 3,
+      "offline": 0,
+      "demoActive": false,
+      "lastProbeAt": "2026-12-26T17:25:57.880Z"
+    }
+  }
+}
