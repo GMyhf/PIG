@@ -32,16 +32,18 @@ for (const pyName of ['desktop-pet-minimal.py', 'pig3d_player.py', 'pigbot_rig.p
   if (fs.existsSync(src)) fs.copyFileSync(src, path.join(greenDir, 'scripts/windows', pyName));
 }
 {
-  const srcSet = path.join(root, 'design/assets/pig3d/frames/a_fold');
-  const dstSet = path.join(greenDir, 'design/assets/pig3d/frames/a_fold');
+  for (const setName of ['a_fold', 'a_fold_az50', 'a_fold_az90', 'a_fold_az135', 'a_fold_az175', 'a_fold_turn']) {
+  const srcSet = path.join(root, 'design/assets/pig3d/frames', setName);
+  const dstSet = path.join(greenDir, 'design/assets/pig3d/frames', setName);
   fs.mkdirSync(dstSet, { recursive: true });
   for (const entry of fs.readdirSync(srcSet)) {
     const sfp = path.join(srcSet, entry);
     if (fs.statSync(sfp).isDirectory()) {
       fs.cpSync(sfp, path.join(dstSet, entry), { recursive: true });
-    } else if (entry === 'frames_meta.json' || entry === 'ready.txt') {
+    } else if (entry === 'frames_meta.json' || entry === 'meta.json' || entry === 'ready.txt') {
       fs.copyFileSync(sfp, path.join(dstSet, entry));
     }
+  }
   }
 }
 const cutSrc = path.join(root, 'design/assets/pigbot-v2/cut');
