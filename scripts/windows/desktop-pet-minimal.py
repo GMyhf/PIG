@@ -621,7 +621,7 @@ class MinimalDesktopPet:
             if now_s - getattr(self, '_last_move_event_t', 0.0) > 0.25:
                 mv = (0.0, 0.0)
             spd_norm = math.hypot(mv[0], mv[1])
-            want_spd = max(0.25, min(1.45, 0.28 + spd_norm * 0.09))
+            want_spd = max(0.65, min(1.55, 0.65 + spd_norm * 0.06))
             prev_spd = float(getattr(self, '_run_spd_sm', want_spd))
             self._run_spd_sm = prev_spd + (want_spd - prev_spd) * 0.18
             req = ('run', True, 0, 'idle')
@@ -969,7 +969,7 @@ class MinimalDesktopPet:
         )
         if not self.hwnd:
             raise ctypes.WinError()
-        user32.SetTimer(self.hwnd, 1, 33, None)
+        user32.SetTimer(self.hwnd, 1, 20, None)
         user32.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
         try: shell32.DragAcceptFiles(self.hwnd, True)
         except Exception: pass
@@ -2960,7 +2960,7 @@ class MinimalDesktopPet:
                     # 不在鼠标消息里提前 SetWindowPos（否则窗口先跳位置、图像后追）。统一由 render() 的
                     # UpdateLayeredWindow 把位置和新画面在同一帧原子提交；此处仅按时间节流触发一次原子 render。
                     now_mv = time.time()
-                    if now_mv - getattr(self, '_last_render_done_t', 0.0) >= 0.026:
+                    if now_mv - getattr(self, '_last_render_done_t', 0.0) >= 0.019:
                         self.render()
                     if self._lasso_mode_active and (not self._trace_path or math.hypot(sx_now - self._trace_path[-1][0], sy_now - self._trace_path[-1][1]) >= 10):
                         self._trace_path.append((sx_now, sy_now))
@@ -3180,7 +3180,7 @@ class MinimalDesktopPet:
             # 拖动中：节流画圈选轨迹线（合并多次移动为一帧，绝不阻塞消息处理），并按 ~15fps 更新走路动作
             if self._is_dragging:
                 # 鼠标事件间隔超过 30ms 时由定时器补齐到稳定 ~33fps，避免与鼠标驱动的 render 挤在一起连发
-                if now - getattr(self, '_last_render_done_t', 0.0) < 0.026:
+                if now - getattr(self, '_last_render_done_t', 0.0) < 0.019:
                     return 0
                 if self._lasso_mode_active and getattr(self, '_trace_dirty', False) and now - getattr(self, '_last_trace_draw', 0) >= 0.05:
                     self._last_trace_draw = now

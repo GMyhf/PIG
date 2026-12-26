@@ -1,16 +1,16 @@
 {
  "anims": {
   "idle": {
-   "frames": 32,
-   "fps": 20
+   "frames": 36,
+   "fps": 30
   },
   "listen": {
-   "frames": 20,
-   "fps": 20
+   "frames": 24,
+   "fps": 24
   },
   "think": {
-   "frames": 20,
-   "fps": 20
+   "frames": 24,
+   "fps": 24
   },
   "happy": {
    "frames": 28,
@@ -22,27 +22,27 @@
   },
   "lie": {
    "frames": 16,
-   "fps": 20
+   "fps": 24
   },
   "sleep": {
-   "frames": 28,
-   "fps": 20
+   "frames": 32,
+   "fps": 24
   },
   "wake": {
    "frames": 24,
    "fps": 24
   },
   "error": {
-   "frames": 20,
-   "fps": 20
+   "frames": 24,
+   "fps": 24
   },
   "walk": {
-   "frames": 16,
-   "fps": 20
+   "frames": 20,
+   "fps": 30
   },
   "pace": {
-   "frames": 28,
-   "fps": 20
+   "frames": 32,
+   "fps": 24
   },
   "work": {
    "frames": 24,
@@ -50,26 +50,26 @@
   },
   "mem": {
    "frames": 24,
-   "fps": 20
+   "fps": 24
   },
   "search": {
-   "frames": 20,
-   "fps": 20
+   "frames": 24,
+   "fps": 24
   },
   "policy": {
-   "frames": 20,
-   "fps": 20
+   "frames": 24,
+   "fps": 24
   },
   "charge": {
    "frames": 24,
-   "fps": 20
+   "fps": 24
   },
   "run": {
-   "frames": 16,
-   "fps": 24
+   "frames": 20,
+   "fps": 30
   }
  },
- "res": 512,
+ "res": 448,
  "skin": "a",
  "ear": "fold",
  "model": "quadruped",

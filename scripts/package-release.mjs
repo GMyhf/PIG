@@ -32,7 +32,8 @@ for (const pyName of ['desktop-pet-minimal.py', 'pig3d_player.py', 'pigbot_rig.p
   if (fs.existsSync(src)) fs.copyFileSync(src, path.join(greenDir, 'scripts/windows', pyName));
 }
 {
-  for (const setName of ['a_fold', 'a_fold_az50', 'a_fold_az90', 'a_fold_az135', 'a_fold_az175', 'a_fold_turn']) {
+  const setsToBundle = ['a', 'b'].flatMap(sk => [`${sk}_fold`, `${sk}_fold_az50`, `${sk}_fold_az90`, `${sk}_fold_az135`, `${sk}_fold_az175`, `${sk}_fold_turn`]);
+  for (const setName of setsToBundle) {
   const srcSet = path.join(root, 'design/assets/pig3d/frames', setName);
   const dstSet = path.join(greenDir, 'design/assets/pig3d/frames', setName);
   fs.mkdirSync(dstSet, { recursive: true });

@@ -43,11 +43,11 @@ node apps/cli/dist/cli.js demo --json
 | **3D 模型查看器** | `http://127.0.0.1:17890/model`（或 `/ui/assets/quadruped.html`） | 内嵌 Three.js + GLB 的四足机械小猪交互查看器（拖动旋转/缩放、正/侧/背面视角、17 个动作片段切换与进度拖动，零外部 CDN） |
 | **移动/平板 PWA** | `http://127.0.0.1:17890/mobile/` | 手机底部大 Tab / 平板侧栏分栏自适应客户端：对话与语音输入/语音通话、场景桥接、审批、官方插件配置、Core 概览、SAS 配对与设备权限，可直接跳到 3D 模型查看器 |
 
-### 新版四足机甲猪模型与桌面宠物链路
+### 双皮肤新版四足小猪模型与桌面宠物链路
 
-- **3D 建模与资产**：`design/tools/pig3d/mecha_pig.py`（纯程序化四足机甲骨骼模型：午夜蓝黑面罩、LED 眼、粉色鼻/腮红、钛金与青绿机甲件、额头切角光板、胸甲电源灯；骨骼 `body`/`head`/`ear`/`upper`/`lower`/`hoof` 等）。可编辑 Blender 源与多片段 GLB 在 `design/assets/pig3d/quadruped/`（`PIG-Quadruped.blend`、`PIG-Quadruped.glb`、`clips.json`、`export_quadruped.py`）。
-- **桌面序列帧管线**：`scripts/render-pig3d-mecha.py` 在独立暂存目录并行渲染 17 个动作与 5 个奔跑机位 + 17 角度转身过渡序列，校验全部帧与 `frame_points` 投影元数据后原子发布到 `design/assets/pig3d/frames/a_fold*`（运行中的桌面小猪通过 `ready.txt` 时间戳自动热加载新模型）。支持 `--samples <N>`、`--resume <暂存目录>` 断点续跑与 `--publish` 发布。
-- **桌面播放器**：`scripts/windows/pig3d_player.py`（多机位与转身插值、逐帧 3D 投影点映射、解码缓存与预乘混合）与 `scripts/windows/desktop-pet-minimal.py`（左半屏向右看、右半屏向左看、浅色切角输入框、消息时内窗流光）。
+- **双皮肤新模型**：`skin a` **机械小猪（冷白珍珠 + 青绿阳极氧化 + 冰蓝灯环）** 与 `skin b` **白团子小猪（暖奶白珍珠 + 蜜桃粉甲带/灯环 + 粉珊瑚紫光谱）**，两者都由同一套新四足骨骼模型 `design/tools/pig3d/mecha_pig.py` 生成（17 个动作片段、独立头/耳/腿/尾关节）。两套模型的 GLB 与 Blender 源在 `design/assets/pig3d/quadruped/`（`PIG-Quadruped.glb` / `.blend` 与 `PIG-Quadruped-mochi.glb` / `.blend`）。`/model` 网页查看器底部可用下拉切换两套皮肤。
+- **桌面序列帧管线（高帧率低采样、零重影）**：`scripts/render-pig3d-mecha.py --skin {a|b} --samples 4 --res 448 --publish` 在独立暂存区并行渲染：循环动作 `idle/run/walk` 采用 **30fps 密集渲染帧**，其余动作 24fps；转身过渡采用 **13 个精确方位角（每 4°）× 4 个 `walk` 迈步相位**，使转身时四条腿真实交替迈步，不再出现“钉脚原地旋转”。全部机位与投影元数据校验通过后才原子替换到 `a_fold*` / `b_fold*`。可用 `python scripts/render-all-quadruped-skins.py` 一键完整构建并发布两个皮肤（支持 `--resume` 断点续跑）。
+- **零重影单帧播放器**：`scripts/windows/pig3d_player.py` 保证屏幕任意一帧只来自**唯一一张 Cycles 渲染原图**，不在姿态、角度或机位之间做像素级叠加（彻底杜绝半透明重影）；动作调速保持播放相位，只在安静站立时按屏幕位置平滑转身（左半屏向右看、右半屏向左看，非待机动作不乱转头）。桌面端 `scripts/windows/desktop-pet-minimal.py` 以 ~50fps 定时刷新。
 
 **Windows 一键桌面体验**：双击根目录 `start-pig-desktop.cmd`（或执行 `powershell -ExecutionPolicy Bypass -File scripts/windows/start-pig-desktop.ps1`）——会自动拉起后端、打开浏览器总控制台，并启动原生透明机械小猪。只启动桌宠和后端可双击 `start-transparent-pet.cmd`。可用 `-WebPet` 切换网页版，或用 `-NoBrowser` 禁止打开浏览器。默认使用仓库已有的 `data`，也可传入 `-DataDir`。原生桌宠需要 Python、Pillow 和 NumPy，可用环境变量 `PIG_PYTHON` 指定解释器。启动错误见 `logs/pig-*.err.log`。绿色发行 zip 内同样附带 `start-desktop.cmd` 且单文件 `cli.mjs` 已内嵌全部 UI 和 PNG 素材。
 

@@ -771,10 +771,10 @@ async function loadSettings() {
     $('#btn-toggle-panic').textContent = s.panicActive ? '解除急停保护' : '触发急停保护';
     const skin = s.ui?.skin || 'mecha';
     $('#ui-skin').value = skin;
-    $('#settings-skin-preview').src = skin === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha.png';
+    $('#settings-skin-preview').src = skin === 'mochi' ? '/ui/assets/mocha.png' : '/ui/assets/mecha.png';
   } catch { /* ignore */ }
 }
-$('#ui-skin').onchange = () => { $('#settings-skin-preview').src = $('#ui-skin').value === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha.png'; };
+$('#ui-skin').onchange = () => { $('#settings-skin-preview').src = $('#ui-skin').value === 'mochi' ? '/ui/assets/mocha.png' : '/ui/assets/mecha.png'; };
 $('#btn-save-privacy').onclick = async () => {
   await api('/v1/settings', 'POST', { dataFlow: $('#set-dataflow').value });
   toast('隐私设置已保存');
@@ -2861,7 +2861,7 @@ if (!IS_SHOT) {
       if (e.type === 'mesh.changed' && currentTab === 'mesh') loadTopology(false);
       else if (e.type === 'pet.skin') {
         $('#ui-skin').value = d.skin;
-        $('#settings-skin-preview').src = d.skin === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha.png';
+        $('#settings-skin-preview').src = d.skin === 'mochi' ? '/ui/assets/mocha.png' : '/ui/assets/mecha.png';
       } else if (e.type === 'notification.popup' || e.type === 'pet.bubble') {
         refreshApprovalBadge();
       }

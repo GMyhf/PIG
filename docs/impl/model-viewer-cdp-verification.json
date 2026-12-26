@@ -1,23 +1,28 @@
 {
-  "startedAt": "2026-12-26T13:53:39.071Z",
+  "startedAt": "2026-12-26T15:55:28.559Z",
   "baseUrl": "http://127.0.0.1:17890",
   "checks": {
     "desktopLoad": {
       "ok": true,
-      "iter": 1,
+      "iter": 2,
       "w": 1440,
-      "h": 730
+      "h": 742
     },
     "clipCount": 17,
     "afterRunClick": {
       "selected": "run",
       "playText": "暂停",
-      "posText": "2 / 16 帧"
+      "posText": "0.16 s"
     },
     "afterRollSide": {
       "selected": "roll",
       "sidePressed": "true",
-      "posText": "2 / 32 帧"
+      "posText": "0.45 s"
+    },
+    "mochiSkinSwitch": {
+      "ok": true,
+      "clip": "roll",
+      "opts": 17
     },
     "mobileViewport": {
       "canvasExists": true,
@@ -28,10 +33,11 @@
   "screenshots": [
     "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-live-run.png",
     "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-live-roll-side.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-mochi-skin.png",
     "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-mobile.png"
   ],
   "jsErrors": [],
   "totalJsErrors": 0,
   "passed": true,
-  "finishedAt": "2026-12-26T13:54:27.631Z"
+  "finishedAt": "2026-12-26T15:56:18.411Z"
 }

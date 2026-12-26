@@ -1,0 +1,23 @@
+{
+  "a_fold_quadruped_run_fps": 30,
+  "b_fold_quadruped_run_fps": 30,
+  "steps": {
+    "vitest-new-model": {
+      "exit": 0,
+      "seconds": 3.5
+    },
+    "vitest-full": {
+      "exit": 0,
+      "seconds": 260.3
+    },
+    "package-release": {
+      "exit": 0,
+      "seconds": 57.4
+    }
+  },
+  "greenZipSizeMB": 175.34,
+  "greenZipSha256": "5bad09ad48e278408f96f9019c2fbf0bce3d80d5c45f59c687f24ad45e38b4c0",
+  "greenZipIsolatedSmokeOk": true,
+  "greenZipSmokeCount": 6,
+  "finishedAt": "2026-12-27 00:24:58"
+}

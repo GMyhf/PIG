@@ -1,11 +1,11 @@
 {
  "anims": {
   "run": {
-   "frames": 16,
-   "fps": 24
+   "frames": 20,
+   "fps": 30
   }
  },
- "res": 512,
+ "res": 448,
  "skin": "a",
  "ear": "fold",
  "model": "quadruped",

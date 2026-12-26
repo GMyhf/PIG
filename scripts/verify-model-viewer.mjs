@@ -115,6 +115,27 @@ try {
   fs.writeFileSync(p2, Buffer.from(shot2.data, 'base64'));
   report.screenshots.push(p2);
 
+  // 双皮肤切换测试：切到白团子 mochi 皮肤再切回机械皮肤
+  await evalJs(`(() => {
+    const s = document.getElementById('skinSel');
+    s.value = 'b';
+    s.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+  const mochiReady = await evalJs(`(async () => {
+    for (let i = 0; i < 80; i++) {
+      if (document.documentElement.dataset.skin === 'b') return { ok: true, clip: document.getElementById('clip').value, opts: document.querySelectorAll('#clip option').length };
+      await new Promise(r => setTimeout(r, 150));
+    }
+    return { ok: false, skin: document.documentElement.dataset.skin || '' };
+  })()`);
+  report.checks.mochiSkinSwitch = mochiReady;
+  await sleep(700);
+  const shotM = await send('Page.captureScreenshot', { format: 'png' });
+  const pm = path.join(OUT_DIR, 'model-viewer-mochi-skin.png');
+  fs.writeFileSync(pm, Buffer.from(shotM.data, 'base64'));
+  report.screenshots.push(pm);
+
   // 手机视口适配检查
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(700);
@@ -132,7 +153,7 @@ try {
   report.totalJsErrors = jsErrors.length;
   report.passed = Boolean(ready.ok && report.checks.clipCount === 17 && report.checks.afterRunClick.selected === 'run'
     && report.checks.afterRollSide.selected === 'roll' && report.checks.afterRollSide.sidePressed === 'true'
-    && jsErrors.length === 0);
+    && jsErrors.length === 0 && report.checks.mochiSkinSwitch?.ok === true);
   report.finishedAt = new Date().toISOString();
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8');
   console.log(`[viewer-cdp] passed=${report.passed} clips=${report.checks.clipCount} jsErrors=${jsErrors.length} -> ${reportPath}`);

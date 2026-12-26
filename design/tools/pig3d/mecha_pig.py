@@ -127,6 +127,32 @@ link(split.outputs['X'],ramp.inputs['Fac'])
 for key in ('Base Color','Emission Color'):
     link(ramp.outputs['Color'],nodes.get('Principled BSDF').inputs[key])
 
+# Second skin palette: skin a = 机械小猪（冷白珍珠 + 青绿阳极氧化），skin b = 白团子小猪（暖奶白珍珠 + 蜜桃粉甲带与灯环）
+def recolor_mat(m, hx, glow=None):
+    c = rgb(hx)
+    m.diffuse_color = c
+    bs = m.node_tree.nodes.get('Principled BSDF')
+    if bs is not None:
+        bs.inputs['Base Color'].default_value = c
+        if glow is not None:
+            bs.inputs['Emission Color'].default_value = c
+            bs.inputs['Emission Strength'].default_value = glow
+
+if args.skin == 'b':
+    recolor_mat(ivory, 'FFF1EA')        # 暖奶白珍珠主甲
+    recolor_mat(ceramic, 'FFD9E5')      # 蜜桃淡粉辅甲片
+    recolor_mat(teal, 'FF85AA')         # 蜜桃粉阳极氧化装饰环与甲带
+    recolor_mat(halo, 'FF5E9E', 1.55)   # 暖粉发光灯环
+    recolor_mat(purple, 'B53E96')       # 玫瑰紫冠板金属框
+    recolor_mat(iris, 'FFD7EE', 2.8)    # 暖粉白 LED 眼光学色
+    recolor_mat(cheek, 'FF4F92', 1.35)  # 蜜桃腮红灯
+    _els = list(ramp.color_ramp.elements)
+    # elements auto-sorted by position: 0.0 / 0.47 / 1.0
+    _els[0].color = rgb('FF4FA3')
+    _els[1].color = rgb('FF8A7B')
+    _els[2].color = rgb('B968FF')
+
+
 # Mesh coordinates are in bind space. Rigid parts follow a single joint without
 # skinning distortion. An object can be detached or edited independently.
 def mesh(name, verts, faces, material, joint='body', bevel=0, smooth=True):
@@ -567,11 +593,11 @@ for obj in terminal:
 
 
 ANIMS = {
-    'idle': (32,20), 'listen': (20,20), 'think': (20,20), 'happy': (28,24),
-    'roll': (32,24), 'lie': (16,20), 'sleep': (28,20), 'wake': (24,24),
-    'error': (20,20), 'walk': (16,20), 'pace': (28,20), 'work': (24,24),
-    'mem': (24,20), 'search': (20,20), 'policy': (20,20), 'charge': (24,20),
-    'run': (16,24),
+    'idle': (36,30), 'listen': (24,24), 'think': (24,24), 'happy': (28,24),
+    'roll': (32,24), 'lie': (16,24), 'sleep': (32,24), 'wake': (24,24),
+    'error': (24,24), 'walk': (20,30), 'pace': (32,24), 'work': (24,24),
+    'mem': (24,24), 'search': (24,24), 'policy': (24,24), 'charge': (24,24),
+    'run': (20,30),
 }
 pose=rig.pose.bones
 def smooth(x):
@@ -636,8 +662,9 @@ def pose_at(name,t):
         roll=deg(2.4*wave)
         nod=deg(2.2*double)
         if name=='pace':
-            yaw=deg(15*wave)
-            turn=deg(6*sin(tau*t+.5))
+            # 自然行为：躯干不原地扭 yaw（避免四脚钉地转腰），改为四腿原地踏步 + 头部好奇左右张望
+            yaw=0.
+            turn=deg(9*sin(tau*t+.5))
     elif name=='listen':
         nod=deg(-5+wave)
         tilt=deg(8+1.5*wave)
@@ -777,18 +804,20 @@ elif args.mode=='proof':
 
 elif args.mode in ('frames','turntable'):
     turning=args.mode=='turntable'
-    angles=[-14+3*i for i in range(17)] if turning else [args.az]
-    meta=dict(res=args.res,skin='a',ear='fold',model='quadruped',scale=camera.data.ortho_scale,
+    # 13 angles anchored at front 10 so exact target angles -14 / 10 / 34 are rendered 1:1 frames
+    angles=[-14+4*i for i in range(13)] if turning else [args.az]
+    meta=dict(res=args.res,skin=args.skin,ear='fold',model='quadruped',scale=camera.data.ortho_scale,
               az=angles if turning else args.az,turntable=turning,anims={},frame_points={})
     target=out/('meta.json' if turning else f'meta_fragment_{args.meta_key or "main"}.json')
-    names=['pose0','pose1'] if turning else (args.anims.split(',') if args.anims else list(ANIMS))
+    # 4 walk-cycle stepping phases: during turning legs visibly step instead of frozen-idle statue spin
+    names=['pose0','pose1','pose2','pose3'] if turning else (args.anims.split(',') if args.anims else list(ANIMS))
     for name in names:
-        count,fps=(len(angles),1) if turning else ANIMS[name]
+        count,fps=(len(angles),24) if turning else ANIMS[name]
         points=[]
         for i in range(count):
             set_camera(angles[i] if turning else args.az)
             if turning:
-                pose_at('idle',.25 if name=='pose1' else 0)
+                pose_at('walk', int(name[-1]) * 0.25)
             else:
                 pose_at(name,i/count)
             render(out/name/f'{i:03d}.png')

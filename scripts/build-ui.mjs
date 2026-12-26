@@ -34,6 +34,7 @@ addText('wordmark.js', path.join(srcDir, 'wordmark.js'), 'application/javascript
 addText('sw.js', path.join(srcDir, 'sw.js'), 'application/javascript; charset=utf-8');
 
 addImage('assets/mecha.png', path.join(root, 'design/assets/pig3d/mecha.png'));
+addImage('assets/mocha.png', path.join(root, 'design/assets/pig3d/mocha.png'));
 const sprites = [
   'mecha_front.png', 'mecha_peek.png', 'mecha_table.png', 'mecha_sleep.png', 'mecha_hug.png',
   'mochi1.png', 'mochi2.png', 'mochi4.png',
