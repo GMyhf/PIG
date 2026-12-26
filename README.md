@@ -37,9 +37,17 @@ node apps/cli/dist/cli.js demo --json
 |---|---|---|
 | **总控制台** | `http://127.0.0.1:17890/console` | 运行总览、电源与预检、对话与任务（Agent 循环 / SSE 实时流）、审批中心、记忆库、自动化日程 |
 | **系统设置** | `http://127.0.0.1:17890/settings` | 外部模型 Provider 与 Vault 凭据、垂类模型显式下载进度、急停与隐私等级、主题（浅/深/自动）/5 档字号/双猪球皮肤 |
-| **悬浮球 Pet 页** | `http://127.0.0.1:17890/pet` | 原画抠图双皮肤猪球（默认机械猪球，可切白团子小猪）、气泡提醒、快捷聊天、实时审批四按钮弹窗、趴窗探头/贴边收起模式 |
+| **悬浮球 Pet 页** | `http://127.0.0.1:17890/pet` | 双皮肤猪球（默认机械小猪，可切白团子小猪）、气泡提醒、快捷聊天、实时审批四按钮弹窗、趴窗探头/贴边收起模式 |
+| **3D 模型查看器** | `http://127.0.0.1:17890/model`（或 `/ui/assets/quadruped.html`） | 内嵌 Three.js + GLB 的四足机械小猪交互查看器（拖动旋转/缩放、正/侧/背面视角、17 个动作片段切换与进度拖动，零外部 CDN） |
+| **移动/平板 PWA** | `http://127.0.0.1:17890/mobile/` | 手机底部大 Tab / 平板侧栏分栏自适应客户端：对话与语音输入/语音通话、场景桥接、审批、官方插件配置、Core 概览、SAS 配对与设备权限，可直接跳到 3D 模型查看器 |
 
-**Windows 一键桌面体验**：双击根目录 `start-pig-desktop.cmd`（或执行 `powershell -ExecutionPolicy Bypass -File scripts/windows/start-pig-desktop.ps1`）——会自动拉起后端、打开浏览器总控制台，并用系统 Edge/Chrome 的 `--app=` 无边框小窗打开悬浮球。绿色发行 zip 内同样附带 `start-desktop.cmd` 且单文件 `cli.mjs` 已内嵌全部 UI 和 PNG 素材。
+### 新版四足机甲猪模型与桌面宠物链路
+
+- **3D 建模与资产**：`design/tools/pig3d/mecha_pig.py`（纯程序化四足机甲骨骼模型：午夜蓝黑面罩、LED 眼、粉色鼻/腮红、钛金与青绿机甲件、额头切角光板、胸甲电源灯；骨骼 `body`/`head`/`ear`/`upper`/`lower`/`hoof` 等）。可编辑 Blender 源与多片段 GLB 在 `design/assets/pig3d/quadruped/`（`PIG-Quadruped.blend`、`PIG-Quadruped.glb`、`clips.json`、`export_quadruped.py`）。
+- **桌面序列帧管线**：`scripts/render-pig3d-mecha.py` 在独立暂存目录并行渲染 17 个动作与 5 个奔跑机位 + 17 角度转身过渡序列，校验全部帧与 `frame_points` 投影元数据后原子发布到 `design/assets/pig3d/frames/a_fold*`（运行中的桌面小猪通过 `ready.txt` 时间戳自动热加载新模型）。支持 `--samples <N>`、`--resume <暂存目录>` 断点续跑与 `--publish` 发布。
+- **桌面播放器**：`scripts/windows/pig3d_player.py`（多机位与转身插值、逐帧 3D 投影点映射、解码缓存与预乘混合）与 `scripts/windows/desktop-pet-minimal.py`（左半屏向右看、右半屏向左看、浅色切角输入框、消息时内窗流光）。
+
+**Windows 一键桌面体验**：双击根目录 `start-pig-desktop.cmd`（或执行 `powershell -ExecutionPolicy Bypass -File scripts/windows/start-pig-desktop.ps1`）——会自动拉起后端、打开浏览器总控制台，并启动原生透明机械小猪。只启动桌宠和后端可双击 `start-transparent-pet.cmd`。可用 `-WebPet` 切换网页版，或用 `-NoBrowser` 禁止打开浏览器。默认使用仓库已有的 `data`，也可传入 `-DataDir`。原生桌宠需要 Python、Pillow 和 NumPy，可用环境变量 `PIG_PYTHON` 指定解释器。启动错误见 `logs/pig-*.err.log`。绿色发行 zip 内同样附带 `start-desktop.cmd` 且单文件 `cli.mjs` 已内嵌全部 UI 和 PNG 素材。
 
 **手机 / 平板跨设备使用（网页 / PWA / 原生 Android 三方式）**：
 1. **手机或平板浏览器直连电脑**：电脑上执行 `node apps/cli/dist/cli.js start --dir ./data --host 0.0.0.0 --port 17890`，CLI 启动行会输出 `lanUrls` 局域网地址；手机与电脑同一 Wi-Fi 下打开 `http://<电脑局域网IP>:17890/console` 即可。界面已做窄屏响应式适配，并支持 PWA 添加到主屏幕（Android Chrome / iOS Safari）。

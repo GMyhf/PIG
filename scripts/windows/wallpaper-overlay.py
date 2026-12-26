@@ -168,8 +168,17 @@ def main():
 
     state = Path(args.state_dir)
     state.mkdir(parents=True, exist_ok=True)
-    _, backup_bmp, frames_dir = perm_paths()
     W, H = get_desktop_size()
+    meta = {"nodeId": args.node_id}
+    # A preview must never create or overwrite the user's permanent restore point.
+    if args.dry_run or not args.apply:
+        base, resolved_path, _ = get_current_original_image()
+        out = args.out or str(state / "wallpaper-preview.png")
+        render_frame(base, 2, meta, (W, H)).save(out, format="PNG")
+        print(json.dumps({"ok": True, "dryRun": True, "previewPath": out, "baseSource": resolved_path}))
+        return
+
+    _, backup_bmp, frames_dir = perm_paths()
 
     # Determine base image: if permanent original backup already exists (from prior restore) and registry points to it or our overlay, use backup
     backup_meta_file = state / "wallpaper-backup.json"
@@ -191,13 +200,6 @@ def main():
             "originalBaseSource": resolved_path,
             "backupBmpPath": str(backup_bmp),
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    meta = {"nodeId": args.node_id}
-    if args.dry_run or not args.apply:
-        out = args.out or str(state / "wallpaper-preview.png")
-        render_frame(base, 2, meta, (W, H)).save(out, format="PNG")
-        print(json.dumps({"ok": True, "dryRun": True, "previewPath": out, "baseSource": resolved_path}, ensure_ascii=False))
-        return
 
     # Render 6 pulse frames into permanent frames_dir
     frame_paths = []

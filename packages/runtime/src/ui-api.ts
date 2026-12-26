@@ -351,6 +351,8 @@ export async function handleUiHttpRequest(
     '/settings': 'index.html',
     '/pet': 'pet.html',
     '/pet.html': 'pet.html',
+    '/model': 'assets/quadruped.html',
+    '/model.html': 'assets/quadruped.html',
     '/ui/styles.css': 'styles.css',
     '/ui/app.js': 'app.js',
     '/ui/pet.css': 'pet.css',
@@ -365,7 +367,8 @@ export async function handleUiHttpRequest(
       res.statusCode = 200;
       res.setHeader('content-type', asset.contentType);
       res.setHeader('cache-control', 'no-cache');
-      res.end(asset.body, 'utf8');
+      if (asset.base64) res.end(Buffer.from(asset.body, 'base64'));
+      else res.end(asset.body, 'utf8');
       return true;
     }
   }

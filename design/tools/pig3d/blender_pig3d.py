@@ -44,6 +44,7 @@ ap.add_argument('--az', type=float, default=10.0)   # pet 机位的方位角：1
 ap.add_argument('--scale', type=float, default=3.5)   # 正面机位实测：3.4 时跳跃顶点离画布上沿只剩 14px，3.5 留出余量
 ap.add_argument('--every', type=int, default=1)
 ap.add_argument('--outdir', default='')
+ap.add_argument('--resume', action='store_true', help='Reuse verified PNGs in a matching staged build')
 ap.add_argument('--px', default='')                 # probe 模式：逗号分隔的像素坐标 "x,y;x,y"
 args = ap.parse_args(argv)
 rad = math.radians
@@ -99,13 +100,14 @@ def set_vcol(obj, col):
     me.color_attributes.render_color_index = list(me.color_attributes).index(ca)
 
 
-def make_mat(name, base_hex, rough=0.5, coat=0.0, emit_hex=None, emit=0.0, vcol=False, sss=0.0):
+def make_mat(name, base_hex, rough=0.5, coat=0.0, emit_hex=None, emit=0.0, vcol=False, sss=0.0, metal=0.0):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
     bsdf = nt.nodes.get('Principled BSDF')
     bsdf.inputs['Base Color'].default_value = srgb_lin(base_hex) + [1.0]
     bsdf.inputs['Roughness'].default_value = rough
+    bsdf.inputs['Metallic'].default_value = metal
     if coat and 'Coat Weight' in bsdf.inputs:
         bsdf.inputs['Coat Weight'].default_value = coat
         bsdf.inputs['Coat Roughness'].default_value = 0.08
@@ -197,26 +199,35 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 
 SKINS = {
-    'a': dict(top='#E9EDF2', trim='#2E8B92', dark='#343A40', core_base='#E6FBFF', core_emit='#3FE0FF', suit='#3A4048'),
+    'a': dict(top='#EEF5FF', trim='#158D95', dark='#24304A', core_base='#E6FBFF', core_emit='#3FE0FF', suit='#3A4048'),
     'b': dict(top='#2B3038', trim='#FF8FB1', dark='#1B1E23', core_base='#FFE3F1', core_emit='#FF6FD2', suit='#22262C'),
 }
 SK = SKINS[args.skin]
-C_SKIN = np.array(srgb_lin('#F4B4A2'))
-C_SNOUT = np.array(srgb_lin('#EE8B9D'))
-C_NOSTRIL = np.array(srgb_lin('#B6435E'))
+C_SKIN = np.array(srgb_lin('#FFB6B8'))
+C_SNOUT = np.array(srgb_lin('#FF789C'))
+C_NOSTRIL = np.array(srgb_lin('#902747'))
 C_EAR = np.array(srgb_lin('#EE8598'))
 C_SUIT = np.array(srgb_lin(SK['suit']))
 
-mat_skin = make_mat('Skin', '#F4B4A2', rough=0.50, vcol=True, sss=0.0)
+mat_skin = make_mat('Skin', '#F4B4A2', rough=0.33, vcol=True, coat=0.19)
 mat_tail = make_mat('Tail', '#EE8B9D', rough=0.50, sss=0.0)
 MATS = {
-    'white': make_mat('ArmorWhite', SK['top'], rough=0.34, coat=0.4),
-    'teal': make_mat('ArmorTeal', SK['trim'], rough=0.32, coat=0.4),
-    'dark': make_mat('ArmorDark', SK['dark'], rough=0.45),
+    'white': make_mat('ArmorWhite', SK['top'], rough=0.26, coat=0.38, metal=0.13),
+    'teal': make_mat('ArmorTeal', SK['trim'], rough=0.25, coat=0.32, metal=0.52),
+    'dark': make_mat('ArmorDark', SK['dark'], rough=0.31, metal=0.45),
     'core': make_mat('ArmorCore', SK['core_base'], rough=0.20, emit_hex=SK['core_emit'], emit=2.5),
 }
 mat_core = MATS['core']
-mat_eye = make_mat('Eye', '#181022', rough=0.06, coat=1.0)
+mat_eye = make_mat('OpticalLED', '#59EEFF', rough=0.23, emit_hex='#55ECFF', emit=3.2)
+mat_blush = make_mat('RoseLED', '#FF739B', emit_hex='#FF386E', emit=1.35)
+mat_joint = make_mat('Titanium', '#849BB8', rough=0.27, metal=0.78)
+mat_ring = make_mat('Halo', '#1DEBD7', emit_hex='#04FFE0', emit=1.45)
+
+# Move the entire spring (mesh and all four pivots) below the battery.
+tail_base = np.array(CFG['tail']['pts'][0])
+tail_scale = 1.55
+tail_mount = np.array([0.0, 0.79, -0.855])
+CFG['tail']['pts'] = ((np.array(CFG['tail']['pts']) - tail_base) * tail_scale + tail_mount).tolist()
 
 
 def np_sd_ellipsoid(x, y, z, rx, ry, rz):
@@ -261,14 +272,18 @@ for pd in CFG['parts']:
     if kind == 'skin':
         o.data.materials.append(mat_skin)
         X, Y, Z = co_sdf(o)
-        col = np.tile(C_SKIN, (len(X), 1))
+        # Visor follows the face opening. Keep the porcelain shell on the flanks.
+        col = np.tile(srgb_lin('#CDD9EE' if args.skin == 'a' else '#393550'), (len(X), 1))
+        visor = sstep(0.45, 0.49, Z) * sstep(0.63, 0.67, Y) * (1 - sstep(1.45, 1.49, Y))
+        tint = np.array(srgb_lin('#10142F')) + sstep(0.85, 1.4, Y)[:, None] * srgb_lin('#242E50')
+        col = col * (1 - visor[:, None]) + tint * visor[:, None]
         snout_r = np.sqrt((X / CFG['snout_label_rx']) ** 2 + ((Y - CFG['snout_y']) / CFG['snout_label_ry']) ** 2)
         w_front = sstep(CFG['snout_label_min_z'] - 0.04, CFG['snout_label_min_z'] + 0.02, Z)
         w = ((1.0 - sstep(0.86, 1.06, snout_r)) * w_front)[:, None]
         col = col * (1 - w) + C_SNOUT * w
         for sx in (-1, 1):
             rr = np.sqrt(((X - sx * CFG['nostril_x']) / CFG['nostril_rx']) ** 2 + ((Y - CFG['snout_y']) / CFG['nostril_ry']) ** 2)
-            wn = ((1.0 - sstep(0.72, 1.12, rr)) * (1.0 - sstep(CFG['nostril_max_z'] - 0.01, CFG['nostril_max_z'] + 0.03, Z)) * 0.85)[:, None]
+            wn = (w_front * (1.0 - sstep(0.72, 1.12, rr)) * (1.0 - sstep(CFG['nostril_max_z'] - 0.01, CFG['nostril_max_z'] + 0.03, Z)) * 0.85)[:, None]
             col = col * (1 - wn) + C_NOSTRIL * wn
         # 深色内衬：装甲覆盖区（边缘外 3.5cm 渐变）的皮肤染成深灰，露脸/肚皮/脚掌保持粉色
         w_suit = np.zeros(len(X))
@@ -291,6 +306,8 @@ for pd in CFG['parts']:
             wts['leg_' + leg['name']] = legw[:, li]
         assign_weights(o, wts)
     elif kind == 'tail':
+        o.data.transform(Matrix.Translation(to_bl(tail_mount)) @ Matrix.Scale(tail_scale, 4)
+                         @ Matrix.Translation(-Vector(to_bl(tail_base))))
         o.data.materials.append(mat_tail)
         pts = np.array(CFG['tail']['pts'])
         X, Y, Z = co_sdf(o)
@@ -397,9 +414,10 @@ for tag in ('L', 'R'):
         cup = np.array(ed['cup'], dtype=np.float64) * LEN_RATIO
         EAR_SPINE_NEW[tag] = S_new.tolist()
         EAR_ROOT_AXIS[tag] = dict(normal_sdf=n_cut_sdf.tolist(), angle_deg=(ROT_DEG if tag == 'L' else -ROT_DEG), len_ratio=LEN_RATIO)
-    widths = np.array(ed['widths'])
-    hs_in = np.array(ed['hs_in'])
-    cup = np.array(ed['cup'])
+    else:
+        widths = np.array(ed['widths'])
+        hs_in = np.array(ed['hs_in'])
+        cup = np.array(ed['cup'])
     X, Y, Z = co_sdf(o)
     q = np.column_stack([X, Y, Z])
     d2 = ((q[:, None, :] - S[None, :, :]) ** 2).sum(axis=2)
@@ -613,14 +631,16 @@ def _make_forehead_glass_material():
     cr.elements[1].color = srgb_lin('#00C4E8') + [1.0]
     mid = cr.elements.new(0.50)
     mid.color = srgb_lin('#2C6BFF') + [1.0]
-    nt.links.new(tex.outputs['UV'], ramp.inputs['Fac'])
+    axis = nt.nodes.new('ShaderNodeSeparateXYZ')
+    nt.links.new(tex.outputs['UV'], axis.inputs['Vector'])
+    nt.links.new(axis.outputs['X'], ramp.inputs['Fac'])
     nt.links.new(ramp.outputs['Color'], bsdf.inputs['Base Color'])
     nt.links.new(ramp.outputs['Color'], bsdf.inputs['Emission Color'])
     bsdf.inputs['Emission Strength'].default_value = 0.95
     return mat
 
 
-mat_forehead_bezel = make_mat('ForeheadBezel', '#3A1C80', rough=0.26, coat=0.6)
+mat_forehead_bezel = make_mat('ForeheadBezel', '#362576', rough=0.22, coat=0.5, metal=0.54)
 mat_forehead_glass = _make_forehead_glass_material()
 
 # 额头核心光板：中心贴合头盔表面，真实厚度 3D 斜切金属镶边环 + 内嵌 UV 渐变玻璃（低于镶边顶面，绝不穿插）
@@ -660,6 +680,58 @@ for _o3 in [fh_bezel_obj, fh_glass_obj] + fh_strip_objs + [pw_ring_obj, pw_led_o
     parts[_o3.name] = _o3
     _m3 = _o3.modifiers.new('Armature', 'ARMATURE')
     _m3.object = arm
+
+# Lathed shoulder servos and recessed hip bearings. The profile includes the
+# mounting skirt, two bevels, the insulator, the luminous ring and a flush cap.
+def servo(label, target, side, height, depth, radius):
+    origin = Vector(to_bl((side * 2, height, depth)))
+    ok, hit, normal, _ = parts[target].ray_cast(origin, Vector((-side, 0, 0)))
+    if not ok:
+        raise ValueError(f'Missing mount on {target}')
+    # Keep shafts coaxial. Imported SDF faces may have reversed winding.
+    axis = Vector((side, 0, 0))
+    hit += axis * .025
+    tangent = axis.cross(Vector((0, 0, 1))).normalized()
+    up = axis.cross(tangent)
+    profile = [(1, -.57), (1, .10), (.92, .19), (.78, .19), (.74, .13),
+               (.69, .14), (.64, .18), (.53, .18), (.49, .15), (.41, .15),
+               (.37, .23), (.31, .26)]
+    materials = [MATS['dark'], mat_joint, MATS['white'], mat_joint, MATS['dark'],
+                 MATS['teal'], mat_ring, MATS['teal'], MATS['dark'], mat_joint, MATS['white']]
+    seg = 64
+    verts, faces = [], []
+    for r, h in profile:
+        for i in range(seg):
+            a = math.tau * i / seg
+            verts.append(hit + radius * (axis*h + r*(tangent*math.cos(a) + up*math.sin(a))))
+    for ring in range(len(profile)-1):
+        for i in range(seg):
+            a, b = ring*seg+i, ring*seg+(i+1)%seg
+            faces.append((a, b, b+seg, a+seg))
+    faces.append(tuple(range(len(verts)-seg, len(verts))))
+    obj = new_mesh_obj(label, verts, faces, materials[0])
+    for mat in materials[1:] + [MATS['teal']]:
+        obj.data.materials.append(mat)
+    for f in obj.data.polygons:
+        f.material_index = f.index // seg
+    assign_weights(obj, {'body': np.ones(len(verts))})
+    obj.modifiers.new('Armature', 'ARMATURE').object = arm
+
+
+for side, tag in [(-1, 'r'), (1, 'l')]:
+    servo('EarDrive_' + tag, 'armor_pauldron_upper_' + tag, side, 1.06, .42, .175)
+    servo('HipDrive_' + tag, 'armor_hip_' + tag, side, .84, -.46, .135)
+    # Twin rose indicator lenses seated directly on the compound face curvature.
+    for j in range(2):
+        pos, n = _ray_on_helmet(side*(.43+.065*j), 1.03, target_part='skin_body')
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12)
+        obj = bpy.context.object
+        obj.name = f'CheekLens_{tag}_{j}'
+        obj.data.transform(Matrix.Translation(to_bl(pos)) @ Vector(to_bl(n)).to_track_quat('Z','Y').to_matrix().to_4x4()
+                           @ Matrix.Rotation(rad(-22*side), 4, 'Z') @ Matrix.Diagonal((.019, .036, .012, 1)))
+        obj.data.materials.append(mat_blush)
+        assign_weights(obj, {'body': np.ones(len(obj.data.vertices))})
+        obj.modifiers.new('Armature', 'ARMATURE').object = arm
 
 # 计算内窗四角与电源点的局部 3D 基准点（静态绑定在 body 骨骼局部空间，逐帧用 body 矩阵变换）
 def _local_bl(dx, dy, z_off):
@@ -839,14 +911,12 @@ def arc_pts(sign, half=0.085, bulge=0.06, base=-0.025, n=18):
 
 
 for side in (0, 1):
-    nrm = CFG['eye_normals'][side]
-    cen = CFG['eye_centers'][side]
-    surf = CFG['eye_surfaces'][side]
-    off = Vector(to_bl(nrm)).normalized() * 0.006
+    surf, nrm = _ray_on_helmet(.34 if side == 0 else -.34, 1.159, target_part='skin_body')
+    off = Vector(to_bl(nrm)).normalized() * 0.014
     base_pos = Vector(to_bl(surf)) + off
     # Blender(x, y, z) → SDF(x, z, -y) 再交给 face_frame（它内部会 to_bl 回去）
     frame_surf = face_frame(nrm, (base_pos.x, base_pos.z, -base_pos.y))
-    frame_cen = face_frame(nrm, cen)
+    frame_cen = frame_surf
     EYE_OBJS[side] = {}
     bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=24, radius=EYE_R, location=(0, 0, 0))
     bead = bpy.context.active_object
@@ -869,7 +939,7 @@ for side in (0, 1):
         xobjs.append(new_mesh_obj(f'Eye_{side}_x{sgn}', v, f, mat_eye))
     EYE_OBJS[side]['x'] = (xobjs, frame_surf)
 
-EYE_SCALE = {'bead': (1.0, 1.0, 1.0), 'wide': (1.12, 1.12, 1.12), 'half': (1.0, 0.55, 1.0)}
+EYE_SCALE = {'bead': (0.69, 1.20, 0.29), 'wide': (0.87, 1.34, 0.34), 'half': (0.84, 0.46, 0.26)}
 
 
 def update_eyes(spec):
@@ -966,7 +1036,7 @@ def anim_idle(t):
         ears={'L': ((2.0 * s, 0.0), (3.0 * math.sin(2 * math.pi * t - 0.8), 0.0)),
               'R': ((2.0 * s, 0.0), (3.0 * math.sin(2 * math.pi * t - 0.8), 0.0))},
         tail=[(2.0 * s, 9.0 * math.sin(2 * math.pi * t * 2 - 0.5 * k)) for k in range(4)],
-        eyes={'mode': 'line' if 0.70 <= t < 0.78 else 'bead'},
+        eyes={'mode': 'line' if 0.72 <= t < 0.76 else 'half' if 0.68 <= t < 0.80 else 'bead'},
         core=(SK['core_emit'], 2.2),
     )
 
@@ -1248,17 +1318,17 @@ def area_light(name, loc, energy, size, color='#FFFFFF'):
     return lo
 
 
-area_light('KeySoftbox', (3.2, -5.2, 5.4), 280, 5.0)
-area_light('FillSoftbox', (-4.4, -4.2, 3.2), 210, 5.5, '#FFF2EC')
-area_light('RimSoftbox', (0.0, 5.0, 5.0), 250, 4.5, '#F5EEFF')
-area_light('FrontBounce', (0.0, -6.5, 1.0), 130, 6.0, '#FFF6F2')
+area_light('KeySoftbox', (3.2, -5.2, 5.4), 440, 3.6, '#FFF4EA')
+area_light('FillSoftbox', (-4.4, -4.2, 3.2), 138, 4.5, '#C8DBFF')
+area_light('RimSoftbox', (0.0, 5.0, 5.0), 510, 3.1, '#B8EDFF')
+area_light('FrontBounce', (0.0, -6.5, 1.0), 65, 5.2, '#FFE3DD')
 
 world = bpy.data.worlds.new('StudioWorld')
 scene.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes.get('Background')
 bg.inputs['Color'].default_value = srgb_lin('#F5F1FD') + [1.0]
-bg.inputs['Strength'].default_value = 1.0
+bg.inputs['Strength'].default_value = 0.32
 
 cam_data = bpy.data.cameras.new('PigCam')
 cam_data.type = 'ORTHO'
@@ -1290,6 +1360,9 @@ def set_cam(name, scale=None):
 scene.render.engine = 'CYCLES'
 scene.cycles.device = 'CPU'
 scene.cycles.samples = args.samples
+scene.cycles.max_bounces = 2
+scene.cycles.diffuse_bounces = 1
+scene.cycles.glossy_bounces = 1
 scene.cycles.use_adaptive_sampling = True
 scene.cycles.adaptive_threshold = 0.035
 scene.cycles.use_denoising = True
@@ -1302,13 +1375,30 @@ scene.render.image_settings.file_format = 'PNG'
 scene.render.image_settings.color_mode = 'RGBA'
 scene.render.image_settings.color_depth = '8'
 scene.render.use_persistent_data = True
-scene.view_settings.view_transform = 'Standard'
-scene.view_settings.look = 'None'
+scene.view_settings.view_transform = 'AgX'
+scene.view_settings.look = 'AgX - Medium High Contrast'
 scene.view_settings.exposure = 0.0
 
 
 def render_to(path):
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    path = Path(path)
+    if args.resume and path.is_file():
+        return  # The driver verified the PNG. Still evaluate the pose and regenerate projections.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep a long unattended Windows batch from exhausting a laptop battery.
+    if sys.platform == 'win32' and args.mode in ('frames', 'turntable'):
+        import ctypes
+        power = (ctypes.c_ubyte * 12)()
+        marker = path.parents[2] / f'{args.meta_key or path.parent.name}.waiting-for-power'
+        while ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(power)):
+            if power[0] != 0 or power[2] > 18:
+                if marker.exists():
+                    marker.unlink()
+                break
+            if not marker.exists():
+                marker.write_text('Low battery: automatic resume on AC power.', encoding='utf-8')
+                print('[pig3d] Waiting for AC power', flush=True)
+            time.sleep(20)
     scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
 
@@ -1357,16 +1447,19 @@ elif args.mode == 'turntable':
     out = Path(args.outdir) if args.outdir else (ROOT / 'frames' / f'{args.skin}_{args.ear}_turn')
     az_list = [round(-14.0 + 3.0 * i, 1) for i in range(17)]   # -14..34 每 3° 一帧（index 8 恰好为正面 10.0）
     anims_meta = {}
+    points = {}
     t0 = time.time()
     for ph_name, tt_pose in (('pose0', anim_idle(0.0)), ('pose1', anim_idle(0.25))):
         anims_meta[ph_name] = dict(frames=len(az_list), fps=1)
+        points[ph_name] = []
         for idx_a, az_val in enumerate(az_list):
             apply_pose(tt_pose)
             args.az = float(az_val)
             set_cam('pet')
             render_to(out / ph_name / f'{idx_a:03d}.png')
+            points[ph_name].append(compute_frame_points_3d(args.res))
         print(f'[pig3d] turntable {ph_name} done ({len(az_list)} views, {time.time() - t0:.0f}s)', flush=True)
-    meta = {'anims': anims_meta, 'az': az_list, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'turntable': True}
+    meta = {'anims': anims_meta, 'az': az_list, 'res': args.res, 'skin': args.skin, 'ear': args.ear, 'turntable': True, 'frame_points': points}
     out.mkdir(parents=True, exist_ok=True)
     (out / 'meta.json').write_text(json.dumps(meta, indent=1), encoding='utf-8')
     print(f'[pig3d] turntable complete in {time.time() - t0:.0f}s -> {out}', flush=True)

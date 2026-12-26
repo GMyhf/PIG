@@ -1,34 +1,39 @@
 {
-  "generatedAt": "2026-12-24T04:44:20.924Z",
+  "generatedAt": "2026-12-26T14:24:13.069Z",
   "greenDir": "release\\pig-green",
   "zipPath": "release\\pig-0.1.0-green-win-x64.zip",
-  "zipSizeBytes": 5861981,
-  "zipSizeMB": 5.59,
-  "zipSha256": "f27beb968c48c4d247fc702ea1c4d9d430feecb83f4e153ba5b79569c7fc0421",
+  "zipSizeBytes": 86783541,
+  "zipSizeMB": 82.76,
+  "zipSha256": "de39ad1a1bb230798add633344c57511ec7e17ba9370e400ec10a4f73a1a6966",
   "isolatedZipSmokeOk": true,
   "smokeResults": [
     {
-      "cmd": "init --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-7iNz6i\\test-data",
+      "cmd": "init --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-6dD9It\\test-data",
       "code": 0,
       "ok": true
     },
     {
-      "cmd": "start --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-7iNz6i\\test-data --once-check",
+      "cmd": "start --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-6dD9It\\test-data --once-check",
       "code": 0,
       "ok": true
     },
     {
-      "cmd": "memory add --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-7iNz6i\\test-data --body 绿色发行包离线验证冷原子记忆",
+      "cmd": "memory add --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-6dD9It\\test-data --body 绿色发行包离线验证冷原子记忆",
       "code": 0,
       "ok": true
     },
     {
-      "cmd": "memory query --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-7iNz6i\\test-data --q 冷原子",
+      "cmd": "memory query --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-6dD9It\\test-data --q 冷原子",
       "code": 0,
       "ok": true
     },
     {
       "cmd": "scenario 5",
+      "code": 0,
+      "ok": true
+    },
+    {
+      "cmd": "http GET /model (embedded quadruped viewer)",
       "code": 0,
       "ok": true
     }

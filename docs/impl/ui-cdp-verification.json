@@ -1,0 +1,63 @@
+{
+  "checks": {
+    "consoleOverview": {
+      "hasMechaLink": true,
+      "mechaHref": "/ui/assets/quadruped.html",
+      "statCards": 8,
+      "bodyTextLen": 557
+    },
+    "clickCoreTab": {
+      "ok": true,
+      "text": "Core 中心",
+      "tab": "cores"
+    },
+    "clickScenarioTab": {
+      "ok": true,
+      "text": "场景桥接",
+      "tab": "scenarios"
+    },
+    "clickPluginTab": {
+      "ok": true,
+      "text": "插件市场",
+      "tab": "plugins"
+    },
+    "quadrupedLinkViewerLoads": true,
+    "webPet": {
+      "spriteSrc": "/ui/assets/mecha.png",
+      "spriteLoaded": true,
+      "bodyLen": 2200
+    },
+    "mobilePhone": {
+      "brandLogoLoaded": true,
+      "bodyLen": 139
+    },
+    "mobileChatInspectLink": {
+      "inspectLink": true,
+      "inspectHref": "/ui/assets/quadruped.html"
+    },
+    "mobileEco": {
+      "hasPluginCards": true,
+      "viewLen": 1208
+    }
+  },
+  "screenshots": [
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-console-overview.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-console-cores.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-console-scenarios.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-console-plugins.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-web-pet-page.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-mobile-phone-chat.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-mobile-phone-eco.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\ui-tablet-landscape-chat.png"
+  ],
+  "jsErrorsByPage": {
+    "console_overview": [],
+    "viewer_direct": [],
+    "web_pet_page": [],
+    "mobile_phone": [],
+    "tablet_landscape": []
+  },
+  "totalJsErrors": 0,
+  "passed": true,
+  "finishedAt": "2026-12-26T14:06:20.031Z"
+}

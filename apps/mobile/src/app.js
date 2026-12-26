@@ -105,7 +105,7 @@
     offlineMode: false,
     connecting: false,
     nodeName: '本机 PIG 节点',
-    theme: localStorage.getItem(LS.theme) || 'dark',
+    theme: localStorage.getItem(LS.theme) || 'light',
     cache: cache0,
 
     personas: DEFAULT_PERSONAS.slice(),
@@ -374,7 +374,8 @@
   }
 
   function switchTab(tabId) {
-    if (state.recording && state.tab !== 'chat') stopVoiceRecording(true);
+    if (state.tab === tabId) return;
+    if (state.recording && tabId !== 'chat') stopVoiceRecording(true);
     state.tab = tabId;
     renderNav();
     renderTab();
@@ -390,7 +391,7 @@
 
   // ---------------- Pair overlay events ----------------
   function bindStaticChrome() {
-    document.documentElement.dataset.theme = state.theme === 'light' ? 'light' : 'dark';
+    applyTheme();
     el('btn-theme-top').addEventListener('click', toggleTheme);
     el('btn-theme-side').addEventListener('click', toggleTheme);
 
@@ -450,7 +451,12 @@
   function toggleTheme() {
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
     localStorage.setItem(LS.theme, state.theme);
-    document.documentElement.dataset.theme = state.theme;
+    applyTheme();
+  }
+
+  function applyTheme() {
+    document.documentElement.dataset.theme = state.theme === 'dark' ? 'dark' : 'light';
+    document.querySelector('meta[name=theme-color]').content = state.theme === 'dark' ? '#211842' : '#f5f8fc';
   }
 
   function refreshAfterPair() {
@@ -503,6 +509,7 @@
     if (!threadId) { state.messages = []; renderMessages(); return; }
     try {
       var d = await api('/v1/chat/messages?threadId=' + encodeURIComponent(threadId), { timeoutMs: 12000 });
+      if (state.threadId !== threadId) return;
       state.messages = ((d && (d.messages || d.items)) || []).map(function (m) {
         return {
           role: m.role === 'user' ? 'user' : 'assistant',
@@ -513,15 +520,26 @@
       });
       var found = state.threads.find(function (t) { return String(t.threadId || t.id) === String(threadId); });
       state.threadTitle = (found && found.title) || '历史会话';
+      if (el('btn-current-thread-title')) el('btn-current-thread-title').textContent = shortText(state.threadTitle, 10);
     } catch (e) {
       toast(e.message || '加载历史消息失败', true);
     }
     renderMessages();
   }
 
+  function toolIcon(name) {
+    var paths = {
+      photo: 'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M16 8a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+      camera: 'M3 7h4l2-3h6l2 3h4v13H3z M8 13a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
+      mic: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4M9 22h6',
+      send: 'M12 20V4M5 11l7-7 7 7'
+    };
+    return '<svg viewBox="0 0 24 24" aria-hidden="true" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[name] + '"/></svg>';
+  }
+
   function renderChat() {
     var root = el('view-root');
-    var showThreadPane = window.innerWidth >= 860 || state.threadDrawerOpen;
+    var showThreadPane = state.threadDrawerOpen;
     root.innerHTML =
       '<div class="chat-layout">' +
         '<section class="chat-thread-pane' + (showThreadPane ? '' : ' hidden') + '" id="chat-thread-pane">' +
@@ -535,10 +553,10 @@
           '<div class="chat-toolbar">' +
             '<div class="row" style="flex-wrap:nowrap;overflow:hidden;min-width:0">' +
               '<button type="button" class="btn btn-sm btn-ghost btn-thread-drawer" id="btn-thread-drawer">会话</button>' +
-              '<div class="pill-row" id="persona-pills" style="flex:1"></div>' +
+              '<select id="persona-select" aria-label="对话角色"></select><div class="pill-row" id="persona-pills" style="flex:1"></div>' +
             '</div>' +
             '<div class="row" style="flex-wrap:nowrap">' +
-              '<button type="button" class="btn btn-sm btn-ghost hide-phone" id="btn-current-thread-title" title="点击切换历史线程">历史会话</button>' +
+              '<span id="btn-current-thread-title" class="muted small hide-phone"></span>' +
               '<button type="button" class="btn btn-sm btn-secondary" id="btn-new-thread">新会话</button>' +
             '</div>' +
           '</div>' +
@@ -554,11 +572,11 @@
             '</div>' +
             '<div class="attach-strip hidden" id="attach-strip"></div>' +
             '<div class="composer-row">' +
-              '<button type="button" class="composer-btn" id="btn-pick-image" title="选择图片" aria-label="选择图片">🖼</button>' +
-              '<button type="button" class="composer-btn" id="btn-pick-camera" title="拍照辅助" aria-label="拍照辅助">📷</button>' +
-              '<button type="button" class="composer-btn" id="btn-voice-mic" title="语音输入（点击开始/再点停止）" aria-label="语音麦克风">🎤</button>' +
-              '<textarea class="composer-textarea" id="chat-input" rows="1" placeholder="输入消息…"></textarea>' +
-              '<button type="button" class="composer-btn composer-send" id="btn-chat-send" aria-label="发送">➤</button>' +
+              '<button type="button" class="composer-btn" id="btn-pick-image" title="选择图片" aria-label="选择图片">' + toolIcon('photo') + '</button>' +
+              '<button type="button" class="composer-btn" id="btn-pick-camera" title="拍照辅助" aria-label="拍照辅助">' + toolIcon('camera') + '</button>' +
+              '<button type="button" class="composer-btn" id="btn-voice-mic" title="语音输入（点击开始/再点停止）" aria-label="语音麦克风">' + toolIcon('mic') + '</button>' +
+              '<textarea class="composer-textarea" id="chat-input" rows="1" aria-label="消息" placeholder="和小猪聊聊…"></textarea>' +
+              '<button type="button" class="composer-btn composer-send" id="btn-chat-send" aria-label="发送">' + toolIcon('send') + '</button>' +
             '</div>' +
             '<input type="file" id="file-image" accept="image/*" multiple class="hidden">' +
             '<input type="file" id="file-camera" accept="image/*" capture="environment" class="hidden">' +
@@ -573,9 +591,10 @@
       state.threadDrawerOpen = !state.threadDrawerOpen;
       pane.classList.toggle('hidden', !state.threadDrawerOpen);
     });
-    el('btn-current-thread-title').addEventListener('click', function () {
-      state.threadDrawerOpen = !state.threadDrawerOpen;
-      pane.classList.toggle('hidden', !state.threadDrawerOpen);
+    el('persona-select').addEventListener('change', function (e) {
+      state.personaId = e.target.value;
+      localStorage.setItem(LS.personaId, state.personaId);
+      renderPersonaPills();
     });
     el('persona-pills').addEventListener('click', function (e) {
       var b = e.target.closest('[data-persona]');
@@ -634,6 +653,11 @@
   function renderPersonaPills() {
     var box = el('persona-pills');
     if (!box) return;
+    var select = el('persona-select');
+    select.innerHTML = state.personas.map(function (p) {
+      return '<option value="' + esc(p.personaId) + '">' + esc(p.rawName || p.name) + '</option>';
+    }).join('');
+    select.value = state.personaId;
     box.innerHTML = state.personas.map(function (p) {
       return '<button type="button" class="pill-btn' + (p.personaId === state.personaId ? ' active' : '') + '" data-persona="' + esc(p.personaId) + '">' + esc(p.rawName || p.name) + '</button>';
     }).join('');
@@ -672,8 +696,10 @@
     state.threadId = '';
     state.threadTitle = '新会话';
     state.messages = [];
+    state.threadDrawerOpen = false;
+    el('chat-thread-pane').classList.add('hidden');
     localStorage.removeItem(LS.threadId);
-    el('btn-current-thread-title').textContent = '新会话';
+    el('btn-current-thread-title').textContent = '';
     renderThreadList();
     renderMessages();
     el('chat-input').focus();
@@ -683,7 +709,19 @@
     var box = el('chat-messages');
     if (!box) return;
     if (!state.messages.length && !state.chatSending) {
-      box.innerHTML = '<div class="empty-state"><div style="font-size:34px;margin-bottom:8px">🐷</div><div>我是你的 PIG 猪伙伴</div><div class="small mt8">支持文字、图片识别、语音输入与语音通话。底部切换语音模式体验同一语音模型。</div></div>';
+      box.innerHTML = '<div class="mecha-greeting">' +
+        '<a class="inspect-pig" href="/ui/assets/quadruped.html" target="_blank" rel="noopener" aria-label="查看四足机械小猪 3D 模型"><img src="./mecha.png" alt="机械小猪" /></a>' +
+        '<h2>你好，我是机械小猪</h2><p>想聊点什么？也可以拍张照片给我看。</p>' +
+        '<div class="prompt-options"><button type="button">规划今天的日程</button>' +
+        '<button type="button">帮我整理思路</button></div></div>';
+      box.querySelectorAll('.prompt-options button').forEach(function (button) {
+        button.onclick = function () {
+          var input = el('chat-input');
+          input.setRangeText(button.textContent, input.selectionStart, input.selectionEnd, 'end');
+          input.dispatchEvent(new Event('input'));
+          input.focus();
+        };
+      });
       return;
     }
     var html = state.messages.map(function (m) {
@@ -782,7 +820,8 @@
     if (mic) {
       mic.classList.toggle('recording', state.recording);
       mic.classList.toggle('active-mode', !state.recording && state.voiceMode === 'input');
-      mic.textContent = state.transcribing ? '…' : (state.recording ? '■' : '🎤');
+      mic.innerHTML = state.transcribing ? '…' : (state.recording ? '■' : toolIcon('mic'));
+      mic.setAttribute('aria-label', state.recording ? '停止录音' : '开始录音');
       mic.disabled = !!state.transcribing;
     }
     var timer = el('voice-timer');

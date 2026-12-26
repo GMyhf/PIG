@@ -1,0 +1,37 @@
+{
+  "startedAt": "2026-12-26T13:53:39.071Z",
+  "baseUrl": "http://127.0.0.1:17890",
+  "checks": {
+    "desktopLoad": {
+      "ok": true,
+      "iter": 1,
+      "w": 1440,
+      "h": 730
+    },
+    "clipCount": 17,
+    "afterRunClick": {
+      "selected": "run",
+      "playText": "暂停",
+      "posText": "2 / 16 帧"
+    },
+    "afterRollSide": {
+      "selected": "roll",
+      "sidePressed": "true",
+      "posText": "2 / 32 帧"
+    },
+    "mobileViewport": {
+      "canvasExists": true,
+      "bodyScrollWidth": 390,
+      "innerWidth": 390
+    }
+  },
+  "screenshots": [
+    "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-live-run.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-live-roll-side.png",
+    "D:\\Work\\PIG\\docs\\screenshots\\model-viewer-mobile.png"
+  ],
+  "jsErrors": [],
+  "totalJsErrors": 0,
+  "passed": true,
+  "finishedAt": "2026-12-26T13:54:27.631Z"
+}

@@ -7,5 +7,7 @@
  },
  "res": 512,
  "skin": "a",
- "ear": "fold"
+ "ear": "fold",
+ "model": "quadruped",
+ "scale": 4.199999809265137
 }

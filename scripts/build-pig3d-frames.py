@@ -55,12 +55,15 @@ def alpha_bbox(im):
 
 
 def build(d: Path, sheet=True):
-    global RES, AZ
+    global RES, AZ, SCALE
+    (d / 'ready.txt').unlink(missing_ok=True)
     meta_p = d / 'meta.json'
     meta = json.loads(meta_p.read_text(encoding='utf-8')) if meta_p.exists() else {'anims': {}}
     anims = dict(meta.get('anims') or {})
     frags = sorted(d.glob('meta_fragment_*.json'))
-    fp_merged = {}
+    if '--az' not in sys.argv:
+        AZ = float(json.loads(frags[0].read_text(encoding='utf-8')).get('az', 10)) if frags else 10.0
+    fp_merged = {name: dict(enumerate(points)) for name, points in meta.get('frame_points', {}).items()}
     for fp in frags:
         f = json.loads(fp.read_text(encoding='utf-8'))
         anims.update(f.get('anims') or {})
@@ -69,14 +72,15 @@ def build(d: Path, sheet=True):
             for idx_i, item_p in enumerate(plist or []):
                 if item_p is not None:
                     arr_dst[int(idx_i)] = item_p
-        for k in ('res', 'skin', 'ear'):
+        for k in ('res', 'skin', 'ear', 'model', 'scale'):
             if k in f:
                 meta[k] = f[k]
-        if 'az' in f and abs(f['az'] - AZ) < 0.01:
-            pass
+        if 'az' in f and abs(f['az'] - AZ) >= 0.01:
+            raise ValueError(f'Unexpected camera angle in {fp}; expected {AZ}')
     meta['anims'] = anims
     meta_p.write_text(json.dumps(meta, indent=1), encoding='utf-8')
     RES = int(meta.get('res', RES))
+    SCALE = float(meta.get('scale', 3.5))
     union = None
     per = {}
     for name, info in anims.items():
@@ -84,11 +88,10 @@ def build(d: Path, sheet=True):
         for i in range(info['frames']):
             f = d / name / f'{i:03d}.png'
             if not f.exists():
-                print(f'  !! missing {f}')
-                continue
+                raise FileNotFoundError(f)
             bb = alpha_bbox(Image.open(f).convert('RGBA'))
             if bb is None:
-                continue
+                raise ValueError(f'Empty frame: {f}')
             b = bb if b is None else [min(b[0], bb[0]), min(b[1], bb[1]), max(b[2], bb[2]), max(b[3], bb[3])]
         per[name] = b
         if b:
@@ -99,9 +102,12 @@ def build(d: Path, sheet=True):
                frame_points={k: [v[i] if i in v else None for i in range(anims[k]['frames'])] for k, v in fp_merged.items() if k in anims})
     out['points_px'] = dict(shoulder_plate=project(SHOULDER_PLATE), chest_core=project(CHEST_CORE),
                             power_spot=project(power_spot()))
+    if meta.get('model') == 'quadruped':
+        out['model'] = meta['model']
+        out['points_px'] = dict(power_spot=project((0., -1.139, .575)))
     (d / 'frames_meta.json').write_text(json.dumps(out, indent=1), encoding='utf-8')
-    # 就绪标记：桌面端换肤前会检查它，避免切到还在渲染/元数据过期的皮肤
-    (d / 'ready.txt').write_text(f'{sum(a["frames"] for a in anims.values())} frames\n', encoding='utf-8')
+    if not frags and not meta.get('frame_points'):
+        print('  legacy frames without projections')
     print(f'{d.name}: union={union} idle={per.get("idle")} anchor={out["anchor_px"]} ground={out["ground_px"]}')
     if union[0] <= 0 or union[1] <= 0 or union[2] >= RES or union[3] >= RES:
         print('  !! 联合包围盒贴到画布边缘，动作可能被裁切，需要放大 ortho_scale')
@@ -127,6 +133,15 @@ def build(d: Path, sheet=True):
             dr.text((5, r * (C + 16) + 2), f'{n}  {nfr}f @{anims[n]["fps"]}fps', fill=(40, 30, 80))
         sh.save(d / 'sheet.png')
         print(f'  sheet -> {d / "sheet.png"}')
+    if fp_merged:
+        for name, info in anims.items():
+            points = out['frame_points'].get(name, [])
+            if len(points) != info['frames'] or not all(
+                p and len(p.get('foreheadQuad', [])) == 4 and len(p.get('powerSpotPx', [])) == 2
+                for p in points
+            ):
+                raise ValueError(f'Incomplete projections: {d}/{name}')
+    (d / 'ready.txt').write_text(f'{sum(a["frames"] for a in anims.values())} frames\n', encoding='utf-8')
 
 
 if __name__ == '__main__':

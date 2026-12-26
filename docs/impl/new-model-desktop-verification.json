@@ -1,0 +1,13 @@
+{
+  "publishedModelTag": "quadruped",
+  "animsCount": 17,
+  "runCameraSets": 5,
+  "turnAnglesCount": 17,
+  "standTurnDrawMedianMs": 0.85,
+  "runDrawMedianMs": 1.57,
+  "livePetPid": 18404,
+  "livePetLogReady": "PIG ready pid=18404 hwnd=2362184 skin=mecha 3d=True stamp=1798293203282644100",
+  "livePetErrBytes": 0,
+  "liveScreenshot": "D:\\Work\\PIG\\docs\\screenshots\\new-mecha-pig-desktop-live.png",
+  "bFoldMochiPartialQuarantined": true
+}

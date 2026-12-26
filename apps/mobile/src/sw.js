@@ -1,9 +1,10 @@
 /* PIG Mobile PWA Service Worker — caches ONLY /mobile static shell, never POST or API/auth responses. */
-const CACHE_NAME = 'pig-mobile-shell-v1';
+const CACHE_NAME = 'pig-mobile-shell-quad1';
 const SHELL_URLS = [
   './',
-  './styles.css',
-  './app.js',
+  './styles.css?v=quad1',
+  './app.js?v=quad1',
+  './mecha.png',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -24,7 +25,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('pig-mobile-shell-') && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });

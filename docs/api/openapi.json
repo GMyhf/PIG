@@ -5055,6 +5055,46 @@
           }
         }
       }
+    },
+    "/model": {
+      "get": {
+        "summary": "PIG 新版四足机甲猪 Three.js 交互式 3D 模型查看器（内嵌 GLB 与全部动作片段）",
+        "tags": [
+          "ModelViewer"
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML 查看器页面",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/assets/quadruped.html": {
+      "get": {
+        "summary": "内嵌四足机械猪 3D 查看器 HTML 资源",
+        "tags": [
+          "ModelViewer"
+        ],
+        "responses": {
+          "200": {
+            "description": "HTML 查看器页面",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

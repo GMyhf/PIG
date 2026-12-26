@@ -27,7 +27,7 @@ class Pig3DPlayer:
     TURN_SPEED = 58.0
     RUN_AZ_CANDIDATES = (10.0, 50.0, 90.0, 135.0, 175.0)
 
-    def __init__(self, frames_dir: Path, layer_w: int, layer_h: int, pad: int = 6):
+    def __init__(self, frames_dir: Path, layer_w: int, layer_h: int, pad: int = 6, *, preload=True):
         self.dir = Path(frames_dir)
         self.pad = pad
         self.layer_w, self.layer_h = layer_w, layer_h
@@ -142,7 +142,8 @@ class Pig3DPlayer:
         self._run_mirror = False
         self._run_mirror_target = False
         self._last_draw_t = time.time()
-        threading.Thread(target=self._preload, daemon=True).start()
+        if preload:
+            threading.Thread(target=self._preload, daemon=True).start()
 
     # ---------- 帧加载 ----------
     def _encode(self, v, anim, i):
@@ -343,14 +344,6 @@ class Pig3DPlayer:
         return 'front', 'front', self.sets['front'], False
 
     @staticmethod
-    def _premul_arr(im):
-        import numpy as _np
-        arr = _np.asarray(im.convert('RGBA'), dtype=_np.float32)
-        a = arr[:, :, 3:4] / 255.0
-        arr[:, :, :3] *= a
-        return arr
-
-    @staticmethod
     def _alpha_crossfade(im_a, im_b, t):
         """直接调用 PIL 原生 C 级 Image.blend（零类型转换，单张大图 <0.6ms）。"""
         if t <= 0.0005:
@@ -366,7 +359,7 @@ class Pig3DPlayer:
         x = max(-20, min(self.layer_w - im.width + 20, x))
         y = max(0, min(self.layer_h - im.height, y))
         canvas = Image.new('RGBA', (self.layer_w, self.layer_h), (0, 0, 0, 0))
-        canvas.alpha_composite(im, (x, y))
+        canvas.paste(im, (x, y))  # empty destination, no blending needed
         return canvas, (x + adx, y + ady)
 
     def _turn_angle_blended_image(self, angle_idx, wb):
@@ -405,9 +398,52 @@ class Pig3DPlayer:
             denom = max(1e-6, az_list[k + 1] - az_list[k])
             w = max(0.0, min(1.0, (z - az_list[k]) / denom))
             im_lo = self._turn_angle_blended_image(k, wb)
-            im_hi = self._turn_angle_blended_image(k + 1, wb)
-            im_c = self._alpha_crossfade(im_lo, im_hi, w) if w > 0.001 else im_lo
-        return self._place_on_full_layer(im_c, v, cx)
+            im_c = im_lo
+            if w > 0.001:
+                im_hi = self._turn_angle_blended_image(k + 1, wb)
+                im_c = self._alpha_crossfade(im_lo, im_hi, w)
+        canvas, anchor = self._place_on_full_layer(im_c, v, cx)
+        points = v['meta'].get('frame_points') or {}
+        fp = None
+        if points.get('pose0') and points.get('pose1'):
+            lo, hi, t = (k, k + 1, w) if n > 1 else (0, 0, 0.0)
+            a = self._mix_projection(points['pose0'][lo], points['pose0'][hi], t)
+            b = self._mix_projection(points['pose1'][lo], points['pose1'][hi], t)
+            fp = self._mix_projection(a, b, wb)
+        return canvas, self._projection_on_layer(v, anchor, fp)
+
+    def _projection_on_layer(self, v, anchor, fp, mirror=False):
+        if not fp:
+            return None
+        x, y = (round(a - b) for a, b in zip(anchor, v['anchor_d']))
+
+        def place(p):
+            return self._frame_pt_to_layer(v, x, y, mirror, p)
+
+        quad = [place(q) for q in fp['foreheadQuad']] if fp.get('foreheadVis') else []
+        if mirror and quad:
+            quad = [quad[i] for i in (1, 0, 3, 2)]
+        return dict(powerSpotPx=place(fp.get('powerSpotPx')), foreheadQuad=quad,
+                    foreheadVis=bool(quad))
+
+    @staticmethod
+    def _mix_projection(a, b, t):
+        """Use exactly the image weights for projected points, including turntable breathing."""
+        if t <= .0005:
+            return a
+        if t >= .9995:
+            return b
+        if not a or not b:
+            return None
+
+        def mix(p, q):
+            if p and q:
+                return tuple(x + t * (y - x) for x, y in zip(p, q))
+
+        vis = a['foreheadVis'] and b['foreheadVis']
+        return dict(powerSpotPx=mix(a.get('powerSpotPx'), b.get('powerSpotPx')),
+                    foreheadVis=vis, foreheadQuad=[mix(p, q) for p, q in
+                    zip(a['foreheadQuad'], b['foreheadQuad'])] if vis else [])
 
     def _run_canvas_for(self, az_key, anim_frame, mirror_flag, cx_use):
         _skey, v = self.run_sets[az_key]
@@ -418,7 +454,7 @@ class Pig3DPlayer:
         x = max(-20, min(self.layer_w - im.width + 20, int(round(cx_use - adx))))
         y = max(0, min(self.layer_h - im.height, int(round(self.anchor_y_layer - ady))))
         c = Image.new('RGBA', (self.layer_w, self.layer_h), (0, 0, 0, 0))
-        c.alpha_composite(im, (x, y))
+        c.paste(im, (x, y))
         return c
 
     def _run_layer_at_heading(self, head_az, mirror_flag, anim_frame, cx_use):
@@ -446,6 +482,7 @@ class Pig3DPlayer:
 
     # ---------- 绘制 ----------
     def draw(self, layer, cx):
+        """Render into the dedicated, cleared pet layer before desktop overlays."""
         self._ensure_stand_state()
         now = time.time()
         dt = max(0.001, min(0.2, now - getattr(self, '_last_draw_t', now)))
@@ -460,11 +497,9 @@ class Pig3DPlayer:
         self._mir_w = prev_mir_w + (mir_target - prev_mir_w) * (1.0 - math.exp(-dt / 0.075))
 
         anim_frame = self._frame_index(now)
-        target_layer = Image.new('RGBA', (self.layer_w, self.layer_h), (0, 0, 0, 0))
 
         if self._anim == 'run' and self.run_sets:
-            run_canvas, best_az = self._run_layer_at_heading_mixed(self._heading_az, self._mir_w, anim_frame, cx)
-            target_layer.alpha_composite(run_canvas, (0, 0))
+            target_layer, best_az = self._run_layer_at_heading_mixed(self._heading_az, self._mir_w, anim_frame, cx)
             _sk, vb = self.run_sets[best_az]
             yb = int(round(self.anchor_y_layer - vb['anchor_d'][1]))
             anc = (cx, self.anchor_y_layer)
@@ -472,7 +507,7 @@ class Pig3DPlayer:
             rect_out = (int(cx - 50), top_y, int(cx + 50), bot_y)
             power_out = None
             quad_out, qvis_out = None, False
-            turn_w_out, is_run = 0.0, True
+            is_run = True
             head_az_out = round(self._heading_az, 1)
         else:
             self._stand_az = self._current_stand_az(now)
@@ -487,55 +522,58 @@ class Pig3DPlayer:
             anim_name = self._anim if self._anim in (v_front['meta'].get('anims') or {}) else 'idle'
             n_main = v_front['meta']['anims'][anim_name]['frames']
             idx_main = min(anim_frame, max(0, n_main - 1))
-            im_main = self._image('front', v_front, anim_name, idx_main, False)
-            canvas_main, anc_main = self._place_on_full_layer(im_main, v_front, cx)
+            # The turntable contains only idle poses. Never cover an action with it.
+            mirror = self._facing == 'right' and (anim_name != 'idle' or not self.turn)
 
             turn_w = 0.0
             canvas_turn = None
-            if self.turn is not None and self.turn.get('az') and len(self.turn['az']) >= 2:
+            if anim_name == 'idle' and self.turn is not None and self.turn.get('az') and len(self.turn['az']) >= 2:
                 dev = abs(self._stand_az - 10.0)
                 turn_w = max(0.0, min(1.0, dev / 3.5))
                 if turn_w > 0.001:
-                    wb = (0.5 - 0.5 * math.cos(2.0 * math.pi * (now * 0.26))) if self._turning is None else 0.0
-                    canvas_turn, _ = self._turntable_layer_at_az(self._stand_az, wb, cx)
+                    wb = round(32 * (1 - math.cos(2 * math.pi * now * .26))) / 64
+                    canvas_turn, turn_fp = self._turntable_layer_at_az(self._stand_az, wb, cx)
 
-            if canvas_turn is not None and turn_w > 0.001:
-                target_layer = self._alpha_crossfade(canvas_main, canvas_turn, turn_w)
+            if turn_w >= 1.0:
+                # The side view fully covers idle. Skip loading and compositing unused frames.
+                target_layer = canvas_turn
+                anc = (cx, self.anchor_y_layer)
             else:
-                target_layer = canvas_main
-            anc = anc_main
+                im_main = self._image('front', v_front, anim_name, idx_main, mirror)
+                target_layer, anc = self._place_on_full_layer(im_main, v_front, cx)
+                if canvas_turn is not None:
+                    target_layer = self._alpha_crossfade(target_layer, canvas_turn, turn_w)
             y_main = int(round(self.anchor_y_layer - v_front['anchor_d'][1]))
             x_main = int(round(cx - v_front['anchor_d'][0]))
             top_y = int(y_main + v_front['top']); bot_y = int(y_main + v_front['bottom'])
             rect_out = (x_main + v_front['left'], top_y, x_main + v_front['right'], bot_y)
-            power_out, quad_out, qvis_out = None, None, False
-            if turn_w <= 0.02:
-                fp_list = (v_front['meta'].get('frame_points') or {}).get(anim_name) or []
-                fp_cur = fp_list[idx_main] if 0 <= idx_main < len(fp_list) else None
-                if fp_cur:
-                    power_out = self._frame_pt_to_layer(v_front, x_main, y_main, False, fp_cur.get('powerSpotPx'))
-                    q_raw = fp_cur.get('foreheadQuad')
-                    if q_raw and fp_cur.get('foreheadVis'):
-                        quad_out = [self._frame_pt_to_layer(v_front, x_main, y_main, False, q) for q in q_raw]
-                        qvis_out = True
-            turn_w_out, is_run = turn_w, False
+            points = (v_front['meta'].get('frame_points') or {}).get(anim_name) or []
+            fp = None
+            if turn_w < 1 and idx_main < len(points):
+                fp = self._projection_on_layer(v_front, anc, points[idx_main], mirror)
+            if canvas_turn is not None:
+                fp = self._mix_projection(fp, turn_fp, turn_w)
+            power_out = fp.get('powerSpotPx') if fp else None
+            quad_out = fp.get('foreheadQuad') if fp else None
+            qvis_out = bool(quad_out)
+            is_run = False
             head_az_out = round(self._stand_az, 1)
 
         # C0 连续指数时间滤波：输出 = 上一帧真实显示画面 与 本帧目标画面 的指数插值。
         # 任何状态/速度/角度/动作目标变化都被限制在平滑包络内；稳态后 0.2s 内 100% 收敛到目标，绝不卡鬼影！
         prev_out = getattr(self, '_prev_drawn_layer', None)
         if prev_out is None or prev_out.size != target_layer.size:
-            out_final = target_canvas = target_layer
+            out_final = target_layer
         else:
             tau = 0.040 if is_run else 0.050
             t_blend = 1.0 - math.exp(-dt / tau)
             out_final = self._alpha_crossfade(prev_out, target_layer, t_blend)
         self._prev_drawn_layer = out_final
 
-        layer.alpha_composite(out_final, (0, 0))
+        layer.paste(out_final, (0, 0))  # caller supplies a dedicated transparent pet layer
         return dict(
             anim=self._anim, frame=anim_frame, facing='front' if is_run else self._facing,
-            turning=(turn_w_out > 0.02 if not is_run else False), azimuth=head_az_out,
+            turning=(not is_run and self._turning is not None), azimuth=head_az_out,
             anchor=anc, top=top_y, bottom=bot_y,
             plate=power_out if power_out is not None else (-99999, -99999),
             powerSpotLayer=power_out, foreheadQuadLayer=quad_out, foreheadVis=qvis_out,
@@ -557,6 +595,8 @@ class Pig3DPlayer:
             k0, k1 = (0, 1) if z < keys[0] else (len(keys) - 2, len(keys) - 1)
         denom = max(1e-6, keys[k1] - keys[k0])
         w = max(0.0, min(1.0, (z - keys[k0]) / denom))
+        if w > 0.996:
+            return self._run_canvas_mixed_mirror(keys[k1], anim_frame, mir_w, cx_use), keys[k1]
         c_a = self._run_canvas_mixed_mirror(keys[k0], anim_frame, mir_w, cx_use)
         if w < 0.004:
             return c_a, keys[k0]
@@ -564,12 +604,12 @@ class Pig3DPlayer:
         return self._alpha_crossfade(c_a, c_b, w), (keys[k1] if w >= 0.5 else keys[k0])
 
     def _run_canvas_mixed_mirror(self, az_key, anim_frame, mir_w, cx_use):
+        if mir_w > 0.996:
+            return self._run_canvas_for(az_key, anim_frame, True, cx_use)
         c = self._run_canvas_for(az_key, anim_frame, False, cx_use)
         if mir_w < 0.004:
             return c
         cm = self._run_canvas_for(az_key, anim_frame, True, cx_use)
-        if mir_w > 0.996:
-            return cm
         return self._alpha_crossfade(c, cm, mir_w)
 
     def _frame_pt_to_layer(self, v, x, y, mirror, pt):

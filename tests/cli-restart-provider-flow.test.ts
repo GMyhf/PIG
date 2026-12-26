@@ -73,17 +73,35 @@ describe('CLI persistence & restart flow: provider add -> restart start -> Vault
       expect(addR.out).not.toContain(secretKey);
       expect(fs.readFileSync(path.join(dir, 'pig.config.json'), 'utf8')).not.toContain(secretKey);
 
-      // Start fresh CLI process (restart simulation)
-      const port = 21000 + Math.floor(Math.random() * 12000);
+      // Start fresh CLI process (restart simulation) — 向 OS 申请真实空闲端口，避免并发随机端口碰撞
+      const net = await import('node:net');
+      const port = await new Promise<number>((resolve, reject) => {
+        const probe = net.createServer();
+        probe.once('error', reject);
+        probe.listen(0, '127.0.0.1', () => {
+          const addr = probe.address();
+          const p = typeof addr === 'object' && addr ? addr.port : 0;
+          probe.close(() => resolve(p));
+        });
+      });
       serverProc = spawn(process.execPath, [cli, 'start', '--dir', dir, '--port', String(port)], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
-      let baseUrl = `http://127.0.0.1:${port}`;
-      for (let i = 0; i < 80; i++) {
-        await new Promise(r => setTimeout(r, 150));
+      let srvErr = '';
+      let srvOut = '';
+      serverProc.stderr?.on('data', d => { srvErr += String(d); });
+      serverProc.stdout?.on('data', d => { srvOut += String(d); });
+      const baseUrl = `http://127.0.0.1:${port}`;
+      let healthy = false;
+      for (let i = 0; i < 160; i++) {
+        if (serverProc.exitCode !== null) {
+          throw new Error(`CLI restart server exited early (code=${serverProc.exitCode}): ${srvErr.slice(-500)} ${srvOut.slice(-500)}`);
+        }
         try {
           const r = await fetch(`${baseUrl}/health`);
-          if (r.ok) break;
+          if (r.ok) { healthy = true; break; }
         } catch { /* retry */ }
+        await new Promise(r => setTimeout(r, 150));
       }
+      if (!healthy) throw new Error(`CLI restart server not healthy within 24s: ${srvErr.slice(-500)} ${srvOut.slice(-500)}`);
       const provs = await (await fetch(`${baseUrl}/v1/providers`)).json() as any;
       expect(provs.providers.length).toBe(1);
       expect(provs.providers[0].hasCredential).toBe(true);

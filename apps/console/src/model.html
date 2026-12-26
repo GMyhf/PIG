@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PIG · 四足机械小猪</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#17274a;font:15px "Segoe UI","Microsoft YaHei",system-ui,sans-serif;background:#f6f9fe;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100vh;height:100dvh}
+header,footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;padding:18px clamp(16px,4vw,68px);background:#fff}
+header{border-bottom:1px solid #dce7f2}
+h1{font-size:18px;margin:0;display:flex;align-items:center;gap:14px}
+b{font-weight:950;font-size:26px;letter-spacing:-1px;color:#5a39eb;padding-right:16px;border-right:1px solid #dce7f2}
+nav,section{display:flex;align-items:center;gap:8px}
+button,select{cursor:pointer;min-height:48px;padding:0 18px;border-radius:7px;border:1px solid #d4deec;background:white;color:inherit;font:inherit;font-weight:600}
+button:hover,select:hover{border-color:#8974ee}
+button[aria-pressed=true]{background:#e8f7f6;color:#007674;border-color:#76d2cd}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #24c4c9;outline-offset:3px}
+main{position:relative;overflow:hidden;background:radial-gradient(ellipse at 45% 45%,#fff 10%,#e0f4fa 64%,#dce4fa)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+small{left:50%;bottom:14px;position:absolute;transform:translateX(-50%);white-space:nowrap;font-size:13px;color:#506484;pointer-events:none}
+#status{position:absolute;top:45%;width:100%;text-align:center}
+footer{border-top:1px solid #dce7f2;padding-bottom:max(18px,env(safe-area-inset-bottom))}
+footer section{flex-wrap:wrap}
+#play{background:#633bf4;color:#fff;border:0;min-width:86px;clip-path:polygon(8px 0,calc(100% - 8px) 0,100% 8px,100% calc(100% - 8px),calc(100% - 8px) 100%,8px 100%,0 calc(100% - 8px),0 8px)}
+input{accent-color:#008d90;min-width:80px;flex:1;min-height:40px}
+output{font-size:13px;color:#536688;font-variant-numeric:tabular-nums;min-width:65px}
+@media(max-width:800px){
+  header,footer{gap:8px;padding:10px 14px}nav,footer section{width:100%}button,select{padding:0 10px;font-size:14px}nav button,section button,select{flex:1}#play{flex:0 0 66px;min-width:66px}h1{font-size:16px}b{font-size:20px}small{font-size:12px;bottom:8px}
+}
+@media(max-height:530px){h1,small{display:none}header,footer{padding:5px 10px}nav,footer section{width:auto}button,select{min-height:39px}}
+</style>
+</head>
+<body>
+<header><h1><b>PIG</b>四足机械小猪</h1>
+<nav aria-label="观察视角"><button data-view="0">正面</button><button data-view="35" aria-pressed="true">斜侧</button><button data-view="90">侧面</button><button data-view="180">背面</button></nav>
+</header>
+<main><div id="status">正在装配小猪…</div><small>拖动旋转 · 滚轮或双指缩放</small></main>
+<footer><section><button id="play">暂停</button><select aria-label="全部动作" id="clip"></select>
+<button data-clip="walk">走路</button><button data-clip="run">奔跑</button><button data-clip="roll">打滚</button></section>
+<input type="range" id="seek" min="0" max="1000" value="0" aria-label="动作进度"><output id="position"></output></footer>
+<script id="model" type="application/octet-stream">__PAYLOAD__</script>
+<script>__BUNDLE__</script>
+</body></html>

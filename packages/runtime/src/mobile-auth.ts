@@ -170,7 +170,7 @@ export class MobileAuthService {
   startPairing(opts?: { scopes?: string[]; ttlMs?: number; label?: string }): MobilePairingStartResult {
     const nowMs = Date.now();
     // Clean expired pairing rows (all expires_at values are ISO-8601 UTC strings of fixed width)
-    this.rawDb.prepare('DELETE FROM mobile_pairings WHERE expires_at < ?').run(new Date(nowMs).toISOString());
+    this.rawDb.prepare('DELETE FROM mobile_pairings WHERE expires_at <= ?').run(new Date(nowMs).toISOString());
 
     // Generate non-repeating 6-digit SAS among currently active pairings
     const activeSasRows = this.rawDb

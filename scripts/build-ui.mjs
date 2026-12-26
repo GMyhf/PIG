@@ -5,12 +5,16 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildPigViewer } from './build-pig-viewer.mjs';
 
 const root = process.cwd();
 const srcDir = path.join(root, 'apps/console/src');
 const spriteDir = path.join(root, 'design/assets/pig-sprites');
 
 const entries = [];
+const viewer = await buildPigViewer();
+entries.push({ key: 'assets/quadruped.html', contentType: 'text/html; charset=utf-8',
+  body: Buffer.from(viewer).toString('base64'), base64: true });
 function addText(key, filePath, contentType) {
   const body = fs.readFileSync(filePath, 'utf8');
   entries.push({ key, contentType, body, base64: false });
@@ -29,6 +33,7 @@ addText('pet.js', path.join(srcDir, 'pet.js'), 'application/javascript; charset=
 addText('wordmark.js', path.join(srcDir, 'wordmark.js'), 'application/javascript; charset=utf-8');
 addText('sw.js', path.join(srcDir, 'sw.js'), 'application/javascript; charset=utf-8');
 
+addImage('assets/mecha.png', path.join(root, 'design/assets/pig3d/mecha.png'));
 const sprites = [
   'mecha_front.png', 'mecha_peek.png', 'mecha_table.png', 'mecha_sleep.png', 'mecha_hug.png',
   'mochi1.png', 'mochi2.png', 'mochi4.png',

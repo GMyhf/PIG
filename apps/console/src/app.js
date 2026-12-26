@@ -87,7 +87,7 @@ function toast(msg, type = 'ok') {
 }
 
 // Mount decorative wordmark (solid color swash italic, no gradient fill)
-if ($('#brand-wordmark')) $('#brand-wordmark').innerHTML = pigWordmarkSVG('pig-wordmark');
+if ($('#brand-wordmark')) $('#brand-wordmark').textContent = 'PIG';
 if ($('#splash-wordmark')) $('#splash-wordmark').innerHTML = pigWordmarkSVG('pig-wordmark-lg');
 
 // ---------- Theme & font ----------
@@ -180,7 +180,28 @@ function switchTab(tab) {
   if (typeof syncCorePolling === 'function') syncCorePolling();
   loadTabData(tab);
 }
-$$('.nav-item').forEach(el => el.onclick = () => switchTab(el.dataset.tab));
+const navPaths = {
+  overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  cores: 'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+  scenarios: 'M3 7h14l-4-4m4 4-4 4M21 17H7l4-4m-4 4 4 4',
+  plugins: 'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5m-9 5v10',
+  mesh: 'M9 3h6v5H9z M2 16h6v5H2z M16 16h6v5h-6z M5 16v-4h14v4m-7-4V8',
+  chat: 'M3 4h18v13H9l-6 4z M8 9h8m-8 4h5',
+  approvals: 'M12 2l8 3v7q0 6-8 10-8-4-8-10V5z M8 12l3 3 5-6',
+  memory: 'M5 3h14v18H5z M9 3v18m3-13h4m-4 4h3',
+  routine: 'M3 5h18v16H3z M3 10h18M8 2v6m8-6v6m-9 7h4',
+  settings: 'M3 6h10m4 0h4M3 12h4m4 0h10M3 18h10m4 0h4 M13 4h4v4h-4z M7 10h4v4H7z M13 16h4v4h-4z',
+};
+$$('.nav-item').forEach(el => {
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.querySelector('.nav-left').insertAdjacentHTML('afterbegin',
+    '<svg viewBox="0 0 24 24" aria-hidden="true" stroke-linejoin="round" stroke-linecap="round"><path d="' + navPaths[el.dataset.tab] + '"/></svg>');
+  el.onclick = () => switchTab(el.dataset.tab);
+  el.onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+  };
+});
 $$('[data-goto]').forEach(el => el.onclick = () => switchTab(el.dataset.goto));
 
 function loadTabData(tab) {
@@ -205,24 +226,32 @@ async function loadOverview() {
     const energy = o.energy || {};
     const pct = energy.batteryPercent?.value ?? energy.socPercent;
     const mode = labelOf(o.connectivity?.mode || o.connectivity?.connectivityMode || 'online', '在线');
+    $('#guide-heading').textContent = o.panicActive ? '已暂停外部操作' : '今天想做点什么？';
+    $('#guide-desc').textContent = o.pendingApprovalsCount
+      ? '有 ' + o.pendingApprovalsCount + ' 项操作等你确认。'
+      : '目前没有待审批的操作。可以和我聊天，或查看今天的日程。';
+    $('.node-indicator').classList.add('connected');
     const cards = [
-      { label: '网络连接状态', val: mode, hint: `节点 ${String(o.nodeId).slice(0, 12)}` },
-      { label: '外部模型服务', val: o.providersCount ? `${o.providersCount} 个已接入` : '未配置', hint: '所有对话走外部模型，不内置本地大模型', pill: o.providersCount ? 'ok' : 'warn' },
-      { label: '待我审批', val: `${o.pendingApprovalsCount} 项`, hint: '高影响操作在等你点头', pill: o.pendingApprovalsCount ? 'warn' : 'ok', goto: 'approvals' },
-      { label: '长期记忆', val: `${o.memoryCount ?? 0} 条`, hint: '区分亲口事实与推测假设' },
-      { label: '可用能力', val: `${o.capabilitiesCount} 项`, hint: '本地工具与远端网格节点能力' },
-      { label: '垂类模型', val: `${o.modelsInstalledCount} 款就绪`, hint: '语音转写与语义向量，手动下载' },
-      { label: '定时规则', val: `${o.routineCount} 条`, hint: '夜间静默不打扰' },
-      { label: '急停保护', val: o.panicActive ? '已开启急停' : '正常运行', hint: o.panicActive ? '外部操作已冻结' : '无冻结状态', pill: o.panicActive ? 'err' : 'ok' },
+      { label: '网络连接状态', goto: 'mesh', val: mode, hint: `节点 ${String(o.nodeId).slice(0, 12)}` },
+      { label: '外部模型服务', goto: 'settings', val: o.providersCount ? `${o.providersCount} 个已接入` : '未配置', hint: '管理对话模型与连接', pill: o.providersCount ? 'ok' : 'warn' },
+      { label: '待我审批', val: `${o.pendingApprovalsCount} 项`, hint: '查看请求和处理记录', pill: o.pendingApprovalsCount ? 'warn' : 'ok', goto: 'approvals' },
+      { label: '长期记忆', goto: 'memory', val: `${o.memoryCount ?? 0} 条`, hint: '查看或搜索已保存的记忆' },
+      { label: '可用能力', goto: 'cores', val: `${o.capabilitiesCount} 项`, hint: '本机工具与远程节点' },
+      { label: '垂类模型', goto: 'settings', val: `${o.modelsInstalledCount} 款就绪`, hint: '语音转写与语义检索' },
+      { label: '定时规则', goto: 'routine', val: `${o.routineCount} 条`, hint: '查看自动化日程' },
+      { label: '急停保护', goto: 'settings', val: o.panicActive ? '已开启急停' : '正常运行', hint: o.panicActive ? '外部操作已冻结' : '无冻结状态', pill: o.panicActive ? 'err' : 'ok' },
     ];
-    $('#stat-cards').innerHTML = cards.map(c => `<div class="card stat-card" ${c.goto ? `data-open-tab="${c.goto}" style="cursor:pointer"` : ''}>
-      <div class="stat-label">${esc(c.label)}</div><div class="stat-value">${esc(c.val)}</div><div class="stat-hint">${esc(c.hint)}</div></div>`).join('');
+    $('#stat-cards').innerHTML = cards.map(c =>
+      '<button type="button" class="card stat-card" data-open-tab="' + c.goto + '">' +
+      '<span class="stat-label">' + esc(c.label) + '</span>' +
+      '<span class="stat-value ' + (c.pill || '') + '">' + esc(c.val) + '</span>' +
+      '<span class="stat-hint">' + esc(c.hint) + '</span></button>').join('');
     $$('[data-open-tab]').forEach(el => el.onclick = () => switchTab(el.dataset.openTab));
 
     const stText = pct !== undefined && pct !== null ? `${pct}%` : '外接供电';
     $('#energy-pill').textContent = energy.powerSource === 'battery' ? '电池供电' : '外接电源';
     $('#energy-pill').className = 'pill ' + (energy.powerSource === 'battery' && Number(pct) < 20 ? 'warn' : 'ok');
-    $('#energy-detail').innerHTML = `电量 <b>${esc(stText)}</b> · ${energy.powerSource === 'battery' ? '电池' : '外接电源'} · ${esc(energy.chargingState === 'full' ? '已充满' : energy.chargingState === 'charging' ? '充电中' : '放电中')}<br/>热状态：正常 · 状态良好`;
+    $('#energy-detail').innerHTML = `电量 <b>${esc(stText)}</b> · ${energy.powerSource === 'battery' ? '电池' : '外接电源'} · ${esc(energy.chargingState === 'full' ? '已充满' : energy.chargingState === 'charging' ? '充电中' : energy.powerSource === 'battery' ? '放电中' : '已接通')}`;
 
     const badge = $('#nav-approval-badge');
     badge.textContent = String(o.pendingApprovalsCount);
@@ -237,6 +266,7 @@ async function loadOverview() {
       ? `<table><tr><th>序号</th><th>操作内容</th><th>处理结果</th></tr>${rows.map(r => `<tr><td>${esc(r.seq)}</td><td>${esc(humanCapabilityName(r.action))}</td><td><span class="pill ${String(r.decision).includes('allow') || String(r.decision).includes('consumed') ? 'ok' : String(r.decision) === 'forbid' ? 'err' : 'warn'}">${esc(labelOf(r.decision))}</span></td></tr>`).join('')}</table>`
       : '<div class="empty">暂无权限操作记录</div>';
   } catch (e) {
+    $('.node-indicator').classList.remove('connected');
     $('#sb-node-status').textContent = '连接中断';
     toast('暂时连不上本地核心服务，请确认服务已启动', 'err');
   }
@@ -741,10 +771,10 @@ async function loadSettings() {
     $('#btn-toggle-panic').textContent = s.panicActive ? '解除急停保护' : '触发急停保护';
     const skin = s.ui?.skin || 'mecha';
     $('#ui-skin').value = skin;
-    $('#settings-skin-preview').src = skin === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha_front.png';
+    $('#settings-skin-preview').src = skin === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha.png';
   } catch { /* ignore */ }
 }
-$('#ui-skin').onchange = () => { $('#settings-skin-preview').src = $('#ui-skin').value === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha_front.png'; };
+$('#ui-skin').onchange = () => { $('#settings-skin-preview').src = $('#ui-skin').value === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha.png'; };
 $('#btn-save-privacy').onclick = async () => {
   await api('/v1/settings', 'POST', { dataFlow: $('#set-dataflow').value });
   toast('隐私设置已保存');
@@ -2740,7 +2770,7 @@ $('#scenario-workbench')?.addEventListener('click', async e => {
     sampleBtn.disabled = true;
     try {
       let dataUrl;
-      try { const resp = await fetch('/ui/assets/mecha_front.png'); if (!resp.ok) throw new Error('asset'); dataUrl = await blobToDataUrl(await resp.blob()); }
+      try { const resp = await fetch('/ui/assets/mecha.png'); if (!resp.ok) throw new Error('asset'); dataUrl = await blobToDataUrl(await resp.blob()); }
       catch { dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='; }
       scenarioState.sampleImageDataUrl = dataUrl;
       if ($('#scenario-image-preview')) $('#scenario-image-preview').innerHTML = `<img src="${esc(dataUrl)}" style="max-height:110px;border-radius:10px;border:1px solid var(--border)" alt="示例图预览" /><div class="viz-muted" style="margin-top:4px">已载入本地示例资产（非外部用户图片）。</div>`;
@@ -2831,7 +2861,7 @@ if (!IS_SHOT) {
       if (e.type === 'mesh.changed' && currentTab === 'mesh') loadTopology(false);
       else if (e.type === 'pet.skin') {
         $('#ui-skin').value = d.skin;
-        $('#settings-skin-preview').src = d.skin === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha_front.png';
+        $('#settings-skin-preview').src = d.skin === 'mochi' ? '/ui/assets/mochi1.png' : '/ui/assets/mecha.png';
       } else if (e.type === 'notification.popup' || e.type === 'pet.bubble') {
         refreshApprovalBadge();
       }

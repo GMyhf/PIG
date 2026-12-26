@@ -39,7 +39,7 @@ let lastApprSig = '';
 function applySkin() {
   const s = $('#pet-sprite');
   if (skin === 'mochi') { s.src = '/ui/assets/mochi1.png'; $('#pig-wrap').classList.add('mochi'); $('#pb-tag').textContent = '白团子小猪'; $('#perch-img').src = '/ui/assets/mochi2.png'; }
-  else { s.src = '/ui/assets/mecha_front.png'; $('#pig-wrap').classList.remove('mochi'); $('#pb-tag').textContent = '机械猪球'; $('#perch-img').src = '/ui/assets/mecha_peek.png'; }
+  else { s.src = '/ui/assets/mecha.png'; $('#pig-wrap').classList.remove('mochi'); $('#pb-tag').textContent = '机械小猪'; $('#perch-img').src = '/ui/assets/mecha.png'; }
 }
 
 function setMode(m) {

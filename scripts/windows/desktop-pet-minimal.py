@@ -3,12 +3,12 @@
 PIG 极简透明桌面猪（3D 骨骼装甲猪序列帧 + 最简交互）。
 - 形象：基于「圆滚滚 3D 小猪」改造的装甲猪 —— 只有四条腿、身体削平切面 + 头顶/背/肩/臀/腿环/胸灯装甲板，
   Blender 骨架（body / 四腿 / 双耳 / 尾巴）绑定后渲染成透明底序列帧，桌面端按状态播放。
-- 动作：待机呼吸眨眼、倾听、专注思考、开心蹦跳、打滚（单击）、趴睡（45s 无任务）、伸懒腰醒来、报错、走路（拖动时）。
+- 动作：待机呼吸眨眼、倾听、专注思考、开心蹦跳、打滚、趴睡（45s 无任务）、伸懒腰醒来、报错、走路（拖动时）。
 - 体型小巧，纯逐像素分层窗口，零阴影矩形、零白底，透明处点击穿透。
 - 交互：
-  * 双击猪 -> 输入胶囊（打开后 600ms 防误触期，之后只能 Enter/Esc/点 × 圆钮或点到离猪很远的地方才关）；
+  * 双击猪打开切角输入框，点击文字区才聚焦，失焦收起并保留草稿。
   * 回复/反馈 -> 带三角尖的对话气泡（无“猪伙伴”字样）浮出，展示一段时间后淡出消失；
-  * 右键猪 -> 圆环任务圈：换肤 + 后端 Unit/插件动态注册的动作（默认含“语音通话”占位圆，随插件注册自动增加）；
+  * 右键猪打开换肤、控制台和语音通话快捷菜单。
   * 小猪身上电源圆钮 -> 点出“确认退出？ ✓/✕”确认泡，点 ✓ 才关闭；
   * 无任务自动休息（约 45s 无活动进入趴睡飘 z），睡眠时单击敲击猪会播放伸懒腰唤醒动画并冒“醒啦！”气泡；
   * 智能边界避让：默认气泡/输入框在猪上方居中；只有靠近屏幕上边界时转到下方，靠近左边界向右偏、靠近右边界向左偏（三角尖始终指向猪）。
@@ -21,6 +21,7 @@ import os
 import math
 from math import sin, cos
 import random
+import re
 import subprocess
 import threading
 import time
@@ -28,6 +29,7 @@ import urllib.request
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+REPO_ROOT = Path(os.environ.get('PIG_REPO_ROOT') or str(Path(__file__).resolve().parents[2]))
 from pigbot_rig import PigBotRig
 from pig3d_player import Pig3DPlayer
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps, ImageChops
@@ -64,6 +66,7 @@ CS_DBLCLKS = 0x0008
 GWL_EXSTYLE = -20
 SWP_NOSIZE = 0x0001
 SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
 SWP_NOMOVE = 0x0002
 ULW_ALPHA = 0x02
 AC_SRC_OVER = 0x00
@@ -140,6 +143,12 @@ for name, argtypes, restype in [
     ('GetCursorPos', [ctypes.c_void_p], wt.BOOL),
     ('GetKeyState', [ctypes.c_int], ctypes.c_short),
     ('GetAsyncKeyState', [ctypes.c_int], ctypes.c_short),
+    ('GetWindowLongPtrW', [wt.HWND, ctypes.c_int], LPARAM),
+    ('SetWindowLongPtrW', [wt.HWND, ctypes.c_int, LPARAM], LPARAM),
+    ('GetForegroundWindow', [], wt.HWND),
+    ('GetWindowThreadProcessId', [wt.HWND, ctypes.POINTER(wt.DWORD)], wt.DWORD),
+    ('AttachThreadInput', [wt.DWORD, wt.DWORD, wt.BOOL], wt.BOOL),
+    ('GetFocus', [], wt.HWND),
     ('SetFocus', [wt.HWND], wt.HWND),
     ('SetActiveWindow', [wt.HWND], wt.HWND),
     ('SetForegroundWindow', [wt.HWND], wt.BOOL),
@@ -461,7 +470,7 @@ class MinimalDesktopPet:
         self.confirm_exit = False
 
         # 3D 装甲猪序列帧播放器（Blender 骨骼渲染）；帧缺失时回退旧 2D 分层 Rig
-        self.frames_root = Path('D:/Work/PIG/design/assets/pig3d/frames')
+        self.frames_root = Path(os.environ.get('PIG_FRAMES_DIR') or str(REPO_ROOT.joinpath('design', 'assets', 'pig3d', 'frames')))
         self.skin_dirs = {'mecha': 'a_fold', 'mochi': 'b_fold'}   # 垂耳 3D 皮肤目录（未渲完自动回退 perk）
         self._legacy_skin_dirs = {'mecha': 'a_perk', 'mochi': 'b_perk'}
         self.player = None
@@ -527,11 +536,18 @@ class MinimalDesktopPet:
     def _init_player(self):
         lw, lh = int(390 * self.us), int(350 * self.us)   # 容得下多方向奔跑与环绕数据块包围盒
         try:
-            self.player = Pig3DPlayer(self._skin_dir(), lw, lh, pad=max(4, int(4 * self.us)))
+            source = self._skin_dir()
+            stamp = (source / 'ready.txt').stat().st_mtime_ns
+            player = Pig3DPlayer(source, lw, lh, pad=max(4, int(4 * self.us)))
+            self.player = player
             self.rig = None
-        except Exception:
+            self._ready_stamp = stamp
+        except Exception as error:
+            print(f'Pig3D load failed: {error}', file=sys.stderr, flush=True)
+            if self.player and self.player.dir == self._skin_dir():
+                return  # Leave the working player intact during a failed reload.
             self.player = None
-            self.rig = PigBotRig(Path('D:/Work/PIG/design/assets/pigbot-v2/cut'), us=self.us)
+            self.rig = PigBotRig(Path(str(REPO_ROOT.joinpath('design','assets','pigbot-v2','cut'))), us=self.us)
             try: self._load_other_sprites(self.sprite_dir)
             except Exception: pass
         self._anim_req = None
@@ -556,7 +572,7 @@ class MinimalDesktopPet:
                 im = Image.open(p / 'idle' / '000.png').convert('RGBA')
                 ib = m.get('idle_bbox') or m['union_bbox']
                 im = im.crop(tuple(ib))
-                im.thumbnail((int(64 * self.us), int(64 * self.us)), Image.Resampling.LANCZOS)
+                im.thumbnail((int(170 * self.us), int(170 * self.us)), Image.Resampling.LANCZOS)
                 self.thumbs[key] = im
             except Exception:
                 self.thumbs[key] = None
@@ -794,8 +810,8 @@ class MinimalDesktopPet:
             t = t[:-1]
         return t + '…'
 
-    def _draw_menu_icon_circle(self, kind_id, R):
-        """纯图标圆形按钮（2x 超采样绘制再 LANCZOS 缩小，边缘平滑无锯齿，无文字标签）。"""
+    def _draw_menu_icon(self, kind_id, R):
+        """纯图标切角按钮（2x 超采样绘制再 LANCZOS 缩小，边缘平滑无锯齿，无文字标签）。"""
         ss = 2
         pad = int(8 * self.us)
         side = int((2 * R + pad * 2)) * ss
@@ -803,34 +819,17 @@ class MinimalDesktopPet:
         d = ImageDraw.Draw(img)
         cx = cy = side / 2.0
         rr = R * ss
-        # 柔和外发光 + 深紫玻璃圆
-        glow = Image.new('RGBA', (side, side), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(glow)
-        gd.ellipse([cx - rr - 3, cy - rr - 3, cx + rr + 3, cy + rr + 3], fill=(132, 102, 255, 120))
-        img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(radius=max(2, int(3 * self.us)))))
-        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=(38, 28, 76, 248), outline=(196, 178, 255, 248), width=max(2, int(2.2 * self.us)) * ss)
-        # 顶部高光弧
-        d.arc([cx - rr * 0.82, cy - rr * 0.86, cx + rr * 0.82, cy + rr * 0.72], start=200, end=340, fill=(255, 255, 255, 85), width=max(2, int(1.5 * self.us)) * ss)
-
+        colors = {'skin_icon': (240, 251, 255), 'menu_panel': (101, 60, 244), 'voice_call': (0, 160, 173)}
+        border = (100, 63, 248, 255) if kind_id == 'skin_icon' else (255, 255, 255, 255)
+        draw_chamfer(d, (cx - rr, cy - rr, cx + rr, cy + rr), rr * .34,
+                     fill=colors[kind_id] + (255,), outline=border, width=max(3, int(2 * self.us * ss)))
         if kind_id == 'skin_icon':
             other = 'mochi' if self.skin == 'mecha' else 'mecha'
             th = self.thumbs.get(other) or self.thumbs.get(self.skin)
             inner_r = int(rr * 0.76)
             if th is not None:
-                im2 = th.convert('RGBA').copy()
-                im2.thumbnail((inner_r * 2, inner_r * 2), Image.Resampling.LANCZOS)
-                # 圆形裁剪头像
-                bg = Image.new('RGBA', (inner_r * 2, inner_r * 2), (110, 86, 190, 255))
-                im2 = th.convert('RGBA').copy()
-                # 填满内圆（按短边铺满裁切而非缩小留白，头像更饱满）
-                scale = max((inner_r * 2) / max(1, im2.width), (inner_r * 2) / max(1, im2.height))
-                nw, nh = max(2, int(im2.width * scale)), max(2, int(im2.height * scale))
-                im2 = im2.resize((nw, nh), Image.Resampling.LANCZOS)
-                bg.alpha_composite(im2, ((bg.width - nw) // 2, (bg.height - nh) // 2))
-                m = Image.new('L', bg.size, 0)
-                ImageDraw.Draw(m).ellipse([0, 0, bg.width - 1, bg.height - 1], fill=255)
-                bg.putalpha(m)
-                img.alpha_composite(bg, (int(cx - inner_r), int(cy - inner_r)))
+                im2 = ImageOps.contain(th, (inner_r * 2, inner_r * 2), Image.Resampling.LANCZOS)
+                img.alpha_composite(im2, (int(cx - im2.width / 2), int(cy - im2.height / 2)))
             else:
                 sr = int(rr * 0.42)
                 d.ellipse([cx - sr, cy - sr * 0.75, cx + sr, cy + sr * 0.85], fill=(245, 166, 184, 255))
@@ -968,23 +967,12 @@ class MinimalDesktopPet:
             int(self.cur_x) - 120, int(self.cur_y) - 120, 240, 240,
             None, None, hinst, None,
         )
+        if not self.hwnd:
+            raise ctypes.WinError()
         user32.SetTimer(self.hwnd, 1, 33, None)
-        self._close_old_overlays()
-        user32.ShowWindow(self.hwnd, 5)
+        user32.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
         try: shell32.DragAcceptFiles(self.hwnd, True)
         except Exception: pass
-
-    def _close_old_overlays(self):
-        titles = ('PIG 透明桌面猪球', 'PIG 猪伙伴 · 浮窗', 'PIG 猪球 · 悬浮伙伴', 'PIG 极简透明猪')
-        @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, ctypes.c_void_p)
-        def cb(h, lp):
-            if h != self.hwnd:
-                buf = ctypes.create_unicode_buffer(256)
-                user32.GetWindowTextW(h, buf, 256)
-                if buf.value in titles:
-                    user32.PostMessageW(h, WM_CLOSE, 0, 0)
-            return True
-        user32.EnumWindows(cb, None)
 
     # ---------------- 智能边界方向计算 ----------------
     def _edge_direction(self):
@@ -1072,8 +1060,7 @@ class MinimalDesktopPet:
     def _draw_pig_layer(self):
         """固定尺寸猪图层。3D 路径：播放 Blender 渲染的骨骼动作帧；2D 回退路径：旧分层 Rig。"""
         if self.player is not None:
-            lw = int(360 * self.us)
-            lh = int(330 * self.us)
+            lw, lh = self.player.layer_w, self.player.layer_h
             layer = Image.new('RGBA', (lw, lh), (0, 0, 0, 0))
             cx = lw // 2
             self._sync_anim()
@@ -1150,7 +1137,7 @@ class MinimalDesktopPet:
         horiz_shift = (int(85 * self.us) * dir_x) if dir_x != 0 else 0
         stack_edge_y = (ear_tip_y_rel - self.S(6)) if dir_y == -1 else (foot_bot_y_rel + self.S(6))
 
-        # ---------------- 1) 大号输入胶囊 + 可删除的图片/文件附件条 ----------------
+        # ---------------- 1) 切角输入框 + 可删除的图片/文件附件条 ----------------
         self._input_box_rel = None
         self._input_geom_rel = None
         self._input_card_rel = None
@@ -1208,7 +1195,7 @@ class MinimalDesktopPet:
 
             ty_draw = int(text_h * S2 * 0.12)
             if not text and not comp:
-                td.text((int(-scroll * S2), ty_draw), '说点什么…（支持贴图）', font=f_in2, fill=(124, 108, 178, 255))
+                td.text((int(-scroll * S2), ty_draw), '和小猪聊聊…' if self.input_focus else '点击输入文字或粘贴图片', font=f_in2, fill=(83, 88, 121, 255))
             else:
                 before_s, after_s = text[:cp], text[cp:]
                 td.text((int(-scroll * S2), ty_draw), before_s, font=f_in2, fill=(26, 20, 58, 255))
@@ -1225,8 +1212,7 @@ class MinimalDesktopPet:
                 if -2 <= cx_draw <= text_w * S2 + 2:
                     td.line([(cx_draw, int(text_h * S2 * 0.16)), (cx_draw, int(text_h * S2 * 0.86))],
                             fill=(110, 48, 255, 255), width=max(2, int(1.3 * self.us * S2)))
-            timg_small = timg.resize((text_w, text_h), Image.Resampling.LANCZOS)
-            box2.alpha_composite(timg_small.resize((text_w * S2, text_h * S2), Image.Resampling.NEAREST) if False else timg, (int(bl + tx_in * S2), int(bt + ty_in * S2)))
+            box2.alpha_composite(timg, (int(bl + tx_in * S2), int(bt + ty_in * S2)))
 
             # 左侧 + 附件按钮：切角小方块，鲜亮青色底 + 白色加号（非圆角）
             ab = 34 * self.us * S2
@@ -1265,8 +1251,8 @@ class MinimalDesktopPet:
             box_x_root, box_y_root = int(ix - bl // S2), int(iy - bt // S2)
             items.append((box, box_x_root, box_y_root))
             self._input_box_rel = (ix, iy, ix + iw, iy + ih)
-            self._input_card_rel = (ix - self.S(4), iy - self.S(4), int(xcx + cb_size / S2) + self.S(4), iy + ih + self.S(4))
-            hot_rel.append(('input_box', ix + int(44 * self.us), iy, ix + iw - int(70 * self.us), iy + ih, 'input_focus'))
+            self._input_card_rel = (ix - self.S(4), iy - self.S(4), box_x_root + int((xcx + cb_size / 2) / S2) + self.S(4), iy + ih + self.S(4))
+            hot_rel.append(('input_box', ix + tx_in, iy + ty_in, ix + tx_in + text_w, iy + ty_in + text_h, 'input_focus'))
             hot_rel.append(('add_image', int(ax0 // S2 + box_x_root), int(ay0 // S2 + box_y_root), int((ax0 + ab) // S2 + box_x_root), int((ay0 + ab) // S2 + box_y_root), 'add_image'))
             hot_rel.append(('send_circle', int(sx0 // S2 + box_x_root), int(sy0 // S2 + box_y_root), int((sx0 + sb) // S2 + box_x_root), int((sy0 + sb) // S2 + box_y_root), 'send'))
             close_cx_root = box_x_root + int(xcx / S2)
@@ -1346,7 +1332,7 @@ class MinimalDesktopPet:
                 ang = math.radians(ang_deg)
                 cx_c = int(round(hub_cx + math.cos(ang) * orbit_r))
                 cy_c = int(round(hub_cy + math.sin(ang) * orbit_r))
-                c_img = self._draw_menu_icon_circle(mid, rr)
+                c_img = self._draw_menu_icon(mid, rr)
                 items.append((c_img, int(round(cx_c - c_img.width / 2.0)), int(round(cy_c - c_img.height / 2.0))))
                 it = {'id': mid, 'kind': mkind, 'icon': mkind}
                 hot_rel.append(('circle', int(cx_c - rr), int(cy_c - rr), int(cx_c + rr), int(cy_c + rr), it))
@@ -1576,16 +1562,16 @@ class MinimalDesktopPet:
             m_items = [('复制 (Ctrl+C)', 'ctx_copy'), ('粘贴 / 贴图 (Ctrl+V)', 'ctx_paste'),
                        ('添加图片/文件…', 'ctx_add'), ('全选 (Ctrl+A)', 'ctx_all')]
             f_m_meas = self.font(11.5, True)
-            mw = int(max(f_m_meas.getlength(lbl) for lbl, _ in m_items) + 34 * self.us)
-            ih_m = int(28 * self.us)
-            mh = len(m_items) * ih_m + int(10 * self.us)
+            mw = math.ceil(max(f_m_meas.getlength(lbl) for lbl, _ in m_items)) + self.S(28)
+            ih_m = self.S(23)
+            mh = len(m_items) * ih_m + self.S(10)
             pad_m = int(6 * self.us)
             mimg = Image.new('RGBA', (mw + pad_m * 2, mh + pad_m * 2), (0, 0, 0, 0))
             mbl, mbt = pad_m, pad_m
             md = ImageDraw.Draw(mimg)
             draw_chamfer(md, (mbl, mbt, mbl + mw, mbt + mh), self.S(7),
                          fill=(253, 252, 255, 253), outline=(110, 48, 255, 255), width=max(2, int(2 * self.us)))
-            f_m = self.font(11.5, True)
+            f_m = f_m_meas
             for mi, (label, code) in enumerate(m_items):
                 ry_m = mbt + self.S(5) + mi * ih_m
                 # 浅色行底 + 鲜亮青色左饰条（切角）
@@ -1597,6 +1583,9 @@ class MinimalDesktopPet:
                 md.text((mbl + self.S(14), ry_m + (ih_m - self.S(3) - (bb[3] - bb[1])) / 2 - bb[1]),
                         label, font=f_m, fill=(32, 24, 72, 255))
             mx0_r, my0_r = int(self._ctx_menu['x']), int(self._ctx_menu['y'])
+            mx0_r = max(pad_m - int(self.cur_x), min(mx0_r, user32.GetSystemMetrics(0) - int(self.cur_x) - mw - pad_m))
+            if self.cur_y + my0_r + mh > user32.GetSystemMetrics(1) - pad_m:
+                my0_r = max(pad_m - int(self.cur_y), my0_r - mh)
             items.append((mimg, mx0_r - pad_m, my0_r - pad_m))
             for mi, (label, code) in enumerate(m_items):
                 ry_m_root = my0_r + self.S(5) + mi * ih_m
@@ -1716,15 +1705,8 @@ class MinimalDesktopPet:
         if not self.hwnd: return
         img = self._compose()
         w, h = img.size
-        arr = np.array(img).astype(np.float32)
-        a = arr[:, :, 3:4] / 255.0
-        arr[:, :, :3] *= a
-        bgra = np.zeros((h, w, 4), dtype=np.uint8)
-        bgra[:, :, 0] = np.clip(np.rint(arr[:, :, 2]), 0, 255).astype(np.uint8)
-        bgra[:, :, 1] = np.clip(np.rint(arr[:, :, 1]), 0, 255).astype(np.uint8)
-        bgra[:, :, 2] = np.clip(np.rint(arr[:, :, 0]), 0, 255).astype(np.uint8)
-        bgra[:, :, 3] = np.clip(np.rint(arr[:, :, 3]), 0, 255).astype(np.uint8)
-        raw = bgra.tobytes()
+        # Win32 uses premultiplied BGRA. Pillow handles both steps in native code.
+        raw = img.convert('RGBa').tobytes('raw', 'BGRa')
 
         win_x, win_y = int(self.cur_x) - self._off_x, int(self.cur_y) - self._off_y
         sdc = user32.GetDC(None)
@@ -1735,16 +1717,19 @@ class MinimalDesktopPet:
         bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32
         bits = ctypes.c_void_p()
         hbmp = gdi32.CreateDIBSection(mdc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0)
+        submitted = False
         if hbmp and bits.value:
             ctypes.memmove(bits.value, raw, len(raw))
             old = gdi32.SelectObject(mdc, hbmp)
             dp, sp, sz = POINT(win_x, win_y), POINT(0, 0), SIZE(w, h)
             bf = BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
-            user32.UpdateLayeredWindow(self.hwnd, sdc, ctypes.byref(dp), ctypes.byref(sz), mdc, ctypes.byref(sp), 0, ctypes.byref(bf), ULW_ALPHA)
+            submitted = user32.UpdateLayeredWindow(self.hwnd, sdc, ctypes.byref(dp), ctypes.byref(sz), mdc, ctypes.byref(sp), 0, ctypes.byref(bf), ULW_ALPHA)
             self._win_origin_x, self._win_origin_y = win_x, win_y
             self._win_w, self._win_h = w, h
             gdi32.SelectObject(mdc, old); gdi32.DeleteObject(hbmp)
         gdi32.DeleteDC(mdc); user32.ReleaseDC(None, sdc)
+        if not submitted and not hasattr(self, '_last_render_done_t'):
+            raise RuntimeError('Failed to submit first desktop frame')
         self._last_render_done_t = time.time()
         self._alpha_map = np.array(img.getchannel('A'))
         if self.attachment == 'input' and self._input_geom and self.input_focus and user32.GetFocus() == self.hwnd:
@@ -1774,7 +1759,7 @@ class MinimalDesktopPet:
 
     # ---------------- Actions ----------------
     def _activate_input_focus(self):
-        """仅当用户明确点击输入框/双击猪要打字时调用：在保持 WS_EX_NOACTIVATE 的前提下安全获得键盘与 IME 焦点。"""
+        """点击文字区后临时移除 WS_EX_NOACTIVATE，获得键盘与 IME 焦点。"""
         self.input_focus = True
         ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
         if ex & WS_EX_NOACTIVATE:
@@ -1787,26 +1772,28 @@ class MinimalDesktopPet:
             cur_tid = kernel32.GetCurrentThreadId()
             fg = user32.GetForegroundWindow()
             fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else cur_tid
-            user32.AttachThreadInput(cur_tid, fg_tid, True)
-            user32.SetForegroundWindow(self.hwnd)
-            user32.SetFocus(self.hwnd)
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
+            linked = fg_tid != cur_tid and user32.AttachThreadInput(cur_tid, fg_tid, True)
+            try:
+                user32.SetForegroundWindow(self.hwnd)
+                user32.SetFocus(self.hwnd)
+            finally:
+                if linked:
+                    user32.AttachThreadInput(cur_tid, fg_tid, False)
         except Exception:
             user32.SetFocus(self.hwnd)
         self.render()
         self._position_ime()
 
-    def _open_input(self, preserve_attachments=False, grab_focus=True, force_new=False):
+    def _open_input(self, preserve_attachments=True, grab_focus=False, force_new=False):
         self._poke_anim_until = 0.0
         self.state_until = 0.0
-        already_open = (self.attachment == 'input')
         self.attachment = 'input'
         self._ctx_menu = None
         self._radial_expanded = False
         # 已经打开的输入框重新唤起时绝不清空用户已输入内容或附件（除非用户明确 force_new）
-        if not preserve_attachments and (not already_open or force_new):
+        if force_new or not preserve_attachments:
             self.input_attachments = []
-        if not already_open or force_new:
+        if force_new:
             self.input_text = ''
             self.cursor_pos = 0
             self.sel_start = 0
@@ -1850,14 +1837,17 @@ class MinimalDesktopPet:
         if restore_focus:
             prev = getattr(self, '_prev_fg_hwnd', None)
             self._prev_fg_hwnd = None
-            if prev and prev != self.hwnd:
+            if prev and prev != self.hwnd and user32.GetForegroundWindow() in (None, 0, self.hwnd):
                 try:
                     if user32.IsWindow(prev):
                         cur_tid = kernel32.GetCurrentThreadId()
                         p_tid = user32.GetWindowThreadProcessId(prev, None)
-                        user32.AttachThreadInput(cur_tid, p_tid, True)
-                        user32.SetForegroundWindow(prev)
-                        user32.AttachThreadInput(cur_tid, p_tid, False)
+                        linked = p_tid != cur_tid and user32.AttachThreadInput(cur_tid, p_tid, True)
+                        try:
+                            user32.SetForegroundWindow(prev)
+                        finally:
+                            if linked:
+                                user32.AttachThreadInput(cur_tid, p_tid, False)
                 except Exception:
                     pass
 
@@ -1866,14 +1856,15 @@ class MinimalDesktopPet:
         atts = list(self.input_attachments)
         images = [a['dataUri'] for a in atts if a.get('type') == 'image' and a.get('dataUri')]
         files = [{'name': a.get('name', '文件'), 'text': str(a.get('text', ''))[:4000]} for a in atts if a.get('type') == 'file']
+        self._close_input(restore_focus=True)
         self.input_text = ''
+        self._undo_stack = []
         self.input_attachments = []
         self._ctx_menu = None
         self.cursor_pos = 0
         self.sel_start = 0
         self.composing = ''
         self._text_scroll = 0.0
-        self._close_input(restore_focus=True)
         self.last_activity_t = time.time()
         if not txt and not images and not files:
             return
@@ -2084,7 +2075,7 @@ class MinimalDesktopPet:
             except Exception:
                 continue
         if added:
-            self.input_focus = True
+            self.input_focus = user32.GetFocus() == self.hwnd
             user32.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)
         return added
 
@@ -2092,7 +2083,7 @@ class MinimalDesktopPet:
         try:
             flt = '图片 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\x00*.png;*.jpg;*.jpeg;*.webp;*.bmp\x00所有文件 (*.*)\x00*.*\x00\x00'
             buf = ctypes.create_unicode_buffer(8192)
-            init_dir = r'D:\Work\PIG\data\captures' if os.path.isdir(r'D:\Work\PIG\data\captures') else r'D:\Work\PIG'
+            init_dir = str(REPO_ROOT.joinpath('data','captures')) if os.path.isdir(str(REPO_ROOT.joinpath('data','captures'))) else str(REPO_ROOT)
             ofn = OPENFILENAMEW()
             ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
             ofn.hwndOwner = self.hwnd
@@ -2133,7 +2124,7 @@ class MinimalDesktopPet:
                 if len(self.input_attachments) < 8:
                     ts = int(time.time() * 1000)
                     self.input_attachments.append(self._make_image_attachment(cb, f'粘贴图片_{ts}.png'))
-                    self.input_focus = True
+                    self.input_focus = user32.GetFocus() == self.hwnd
                     self.render(); self._position_ime()
                     return 'image'
             elif isinstance(cb, list) and cb:
@@ -2253,7 +2244,9 @@ class MinimalDesktopPet:
                 self.voice_status = '正在听你说话…'
                 self.pet_state = 'listen'
                 user32.PostMessageW(self.hwnd, WM_APP_REFRESH, 0, 0)
-                wav_path = str(Path(r'D:\Work\PIG\dataoice') / f'mic_{int(time.time() * 1000)}.wav')
+                wav_dir = REPO_ROOT.joinpath('data', 'voice')
+                wav_dir.mkdir(parents=True, exist_ok=True)
+                wav_path = str(wav_dir / f'mic_{int(time.time() * 1000)}.wav')
                 ok, err = self._record_wav_mci(wav_path, seconds=4.5)
                 if self._voice_stop_flag or not self.voice_active:
                     break
@@ -2285,7 +2278,8 @@ class MinimalDesktopPet:
                     tts_b64 = r.get('audioBase64')
                     if tts_b64:
                         try:
-                            tts_wav = str(Path(r'D:\Work\PIG\data\voice') / f'tts_reply_{int(time.time() * 1000)}.wav')
+                            tts_wav = str(REPO_ROOT.joinpath('data', 'voice', f'tts_reply_{int(time.time() * 1000)}.wav'))
+                            Path(tts_wav).parent.mkdir(parents=True, exist_ok=True)
                             Path(tts_wav).write_bytes(base64.b64decode(tts_b64))
                             # 同步阻塞播放（放完再听下一句，防止麦克风录到小猪自己的声音）
                             SND_FILENAME_SYNC = 0x00020000
@@ -2825,7 +2819,7 @@ class MinimalDesktopPet:
                 white.paste(shot, (0, 0), mask)
                 if max(white.size) > 1280:
                     white.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
-                out_dir = Path('D:/Work/PIG/data/captures')
+                out_dir = Path(str(REPO_ROOT.joinpath('data','captures')))
                 out_dir.mkdir(parents=True, exist_ok=True)
                 ts = int(time.time() * 1000)
                 white.save(out_dir / f'lasso_{ts}.jpg', quality=90)
@@ -2873,8 +2867,8 @@ class MinimalDesktopPet:
                 if on_ctrl:
                     user32.SetCapture(hwnd)
                     return 0
-                if self._input_box_canvas:
-                    bx0, by0, bx1, by1 = self._input_box_canvas
+                if self._input_geom:
+                    bx0, by0, bx1, by1, _ = self._input_geom
                     if bx0 - 4 <= lx <= bx1 + 4 and by0 - 6 <= ly <= by1 + 6:
                         self._ctx_menu = None
                         self._drag_active = False
@@ -2889,7 +2883,6 @@ class MinimalDesktopPet:
                 in_card = bool(card and card[0] - 6 <= lx <= card[2] + 6 and card[1] - 6 <= ly <= card[3] + 6)
                 if in_card and not on_pig_now:
                     self._ctx_menu = None
-                    self.input_focus = True
                     self.render()
                     return 0
                 # 关键修复：点击输入框外部（含小猪身体）→ 收起输入框（保留文字不丢），并继续走正常拖拽/点击逻辑，绝不锁死小猪！
@@ -2909,7 +2902,6 @@ class MinimalDesktopPet:
 
             # 无附件（或刚收起输入框）：拖动小猪身体 = 纯移动位置；按住 Ctrl 拖动 = 圈选轨迹
             ctrl_lasso = bool(user32.GetAsyncKeyState(VK_CONTROL) & 0x8000)
-            self._lasso_mode_active = bool(ctrl_lasso and not on_pig_now)
             # 在猪身上默认就是纯拖动位移，绝不把正常拖猪当圈选弹卡（按住 Ctrl 在猪上圈选则显式允许）
             self._lasso_mode_active = ctrl_lasso
             self._drag_start_screen = (self._win_origin_x + lx, self._win_origin_y + ly)
@@ -3085,7 +3077,7 @@ class MinimalDesktopPet:
                     self._send_input()
                     return 0
                 if k == 'input_close' or cb == 'input_close':
-                    self.input_text = ''; self.input_attachments = []; self.cursor_pos = 0; self.sel_start = 0; self._close_input()
+                    self._close_input()
                     return 0
                 if k == 'input_box' or cb == 'input_focus':
                     self._ctx_menu = None
@@ -3139,8 +3131,8 @@ class MinimalDesktopPet:
         if msg == WM_LBUTTONDBLCLK:
             lx = ctypes.c_short(lparam & 0xFFFF).value
             ly = ctypes.c_short((lparam >> 16) & 0xFFFF).value
-            if self.attachment == 'input' and self._input_box_canvas:
-                bx0, by0, bx1, by1 = self._input_box_canvas
+            if self.attachment == 'input' and self._input_geom:
+                bx0, by0, bx1, by1, _ = self._input_geom
                 if bx0 - 4 <= lx <= bx1 + 4 and by0 - 6 <= ly <= by1 + 6:
                     self._select_word_at(self._x_to_pos(lx))
                     self.render(); self._position_ime()
@@ -3172,6 +3164,18 @@ class MinimalDesktopPet:
             now = time.time()
             dt = min(0.1, now - self._last_frame_t)
             self._last_frame_t = now
+            # Pick up a completed replacement without interrupting input or a drag.
+            if self.player and not self.attachment and not self._drag_active and now >= getattr(self, '_next_skin_check', 0):
+                self._next_skin_check = now + 5
+                try:
+                    stamp = (self.player.dir / 'ready.txt').stat().st_mtime_ns
+                    if stamp != self._ready_stamp:
+                        self._init_player()
+                        self._load_skin_thumbs()
+                        if self.player and self._ready_stamp == stamp:
+                            print(f'PIG reloaded {self.player.dir.name} stamp={stamp}', flush=True)
+                except FileNotFoundError:
+                    pass  # publishing may be between directory renames
 
             # 拖动中：节流画圈选轨迹线（合并多次移动为一帧，绝不阻塞消息处理），并按 ~15fps 更新走路动作
             if self._is_dragging:
@@ -3240,7 +3244,7 @@ class MinimalDesktopPet:
                 elif wparam == VK_ESCAPE:
                     if self._ctx_menu:
                         self._ctx_menu = None; self.render(); return 0
-                    self.input_text = ''; self.input_attachments = []; self.cursor_pos = 0; self.sel_start = 0; self.composing = ''; self._close_input(); return 0
+                    self._close_input(); return 0
                 elif wparam == VK_BACK:
                     if self._has_sel():
                         self._replace_sel('')
@@ -3427,12 +3431,13 @@ class MinimalDesktopPet:
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--backend', default='http://127.0.0.1:17890')
-    ap.add_argument('--sprite-dir', default='D:/Work/PIG/design/assets/pig-sprites')
-    ap.add_argument('--rig-dir', default='D:/Work/PIG/design/assets/pig-parts-ai/rig2')
+    ap.add_argument('--sprite-dir', default=str(REPO_ROOT.joinpath('design','assets','pig-sprites')))
+    ap.add_argument('--rig-dir', default=str(REPO_ROOT.joinpath('design','assets','pig-parts-ai','rig2')))
     ap.add_argument('--x', type=int, default=None)
     ap.add_argument('--y', type=int, default=None)
     ap.add_argument('--debug-state', default=None)
     ap.add_argument('--sleep-after', type=float, default=45.0)
     args = ap.parse_args()
     app = MinimalDesktopPet(args.backend, Path(args.sprite_dir), Path(args.rig_dir), args.x, args.y, args.debug_state, args.sleep_after)
+    print(f'PIG ready pid={os.getpid()} hwnd={app.hwnd} skin={app.skin} 3d={app.player is not None} stamp={getattr(app, "_ready_stamp", None)}', flush=True)
     app.run()

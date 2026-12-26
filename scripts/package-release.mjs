@@ -26,6 +26,26 @@ fs.copyFileSync(path.join(root, 'dist-bundle/unit-host-child.mjs'), path.join(gr
 fs.mkdirSync(path.join(greenDir, 'scripts/windows'), { recursive: true });
 const psSrc = path.join(root, 'scripts/windows/start-pig-desktop.ps1');
 if (fs.existsSync(psSrc)) fs.copyFileSync(psSrc, path.join(greenDir, 'scripts/windows/start-pig-desktop.ps1'));
+// Bundle native Python 3D desktop pet runtime + published quadruped a_fold frames so desktop pet works out of the zip
+for (const pyName of ['desktop-pet-minimal.py', 'pig3d_player.py', 'pigbot_rig.py', 'pigbot_face.py']) {
+  const src = path.join(root, 'scripts/windows', pyName);
+  if (fs.existsSync(src)) fs.copyFileSync(src, path.join(greenDir, 'scripts/windows', pyName));
+}
+{
+  const srcSet = path.join(root, 'design/assets/pig3d/frames/a_fold');
+  const dstSet = path.join(greenDir, 'design/assets/pig3d/frames/a_fold');
+  fs.mkdirSync(dstSet, { recursive: true });
+  for (const entry of fs.readdirSync(srcSet)) {
+    const sfp = path.join(srcSet, entry);
+    if (fs.statSync(sfp).isDirectory()) {
+      fs.cpSync(sfp, path.join(dstSet, entry), { recursive: true });
+    } else if (entry === 'frames_meta.json' || entry === 'ready.txt') {
+      fs.copyFileSync(sfp, path.join(dstSet, entry));
+    }
+  }
+}
+const cutSrc = path.join(root, 'design/assets/pigbot-v2/cut');
+if (fs.existsSync(cutSrc)) fs.cpSync(cutSrc, path.join(greenDir, 'design/assets/pigbot-v2/cut'), { recursive: true });
 fs.writeFileSync(path.join(greenDir, 'start-desktop.cmd'), [
   '@echo off',
   'chcp 65001 >nul',
@@ -119,6 +139,31 @@ try {
     const r = spawnSync(process.execPath, [extractedCli, ...args], { cwd: runCwd, encoding: 'utf8', timeout: 120_000 });
     smokeResults.push({ cmd: args.join(' '), code: r.status, ok: r.status === 0, preview: (r.stdout || r.stderr).slice(0, 240) });
     if (r.status !== 0) ok = false;
+  }
+  // Verify embedded /model 3D viewer HTTP endpoint from the extracted green zip in a clean directory
+  const net = await import('node:net');
+  const port = await new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1', () => { const pt = probe.address().port; probe.close(() => resolve(pt)); });
+  });
+  const srv = (await import('node:child_process')).spawn(process.execPath, [extractedCli, 'start', '--dir', path.join(verifyTmp, 'viewer-data'), '--port', String(port)], { cwd: runCwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let viewerOk = false;
+    for (let i = 0; i < 80; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/model`);
+        if (r.status === 200) {
+          const t = await r.text();
+          viewerOk = t.toLowerCase().includes('<!doctype html>') && t.length > 1000000 && !t.includes('__PAYLOAD__');
+          break;
+        }
+      } catch { /* retry */ }
+    }
+    smokeResults.push({ cmd: 'http GET /model (embedded quadruped viewer)', code: viewerOk ? 0 : 1, ok: viewerOk, preview: viewerOk ? '200 OK embedded viewer served from green zip' : 'viewer check failed' });
+    if (!viewerOk) ok = false;
+  } finally {
+    try { srv.kill('SIGKILL'); } catch { /* ignore */ }
   }
 } finally {
   try { fs.rmSync(verifyTmp, { recursive: true, force: true }); } catch { /* ignore */ }

@@ -101,3 +101,9 @@ body.mode-panel .ball-layer { display: none; }
   .float-window { min-height: 82vh; max-height: calc(100vh - 70px); border-radius: 20px; }
   .msg-scroll { max-height: calc(100vh - 240px); }
 }
+
+.perch-wrap img[src$="/mecha.png"] { height: 114px; margin-bottom: -18px; object-fit: contain; }
+.input-bar input, .send-btn { border-radius: 0; clip-path: polygon(8px 0,calc(100% - 8px) 0,100% 8px,100% calc(100% - 8px),calc(100% - 8px) 100%,8px 100%,0 calc(100% - 8px),0 8px); min-height: 48px; }
+.input-bar input { min-width: 0; background: #fff; border-color: #9d91e8; }
+.input-bar input:focus { box-shadow: inset 0 0 0 2px #6d40ed; }
+.send-btn { width: 48px; flex-shrink: 0; background: #643df0; }
