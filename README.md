@@ -1,4 +1,6 @@
-# PIG — Personal Intelligence Grid（非视觉核心系统实现）
+# PIG — Personal Intelligence Grid（PIG 猪伙伴个人智能网格）
+
+> GitHub 仓库与发行下载：[github.com/Very12345/PIG](https://github.com/Very12345/PIG) · [Releases（含 Windows 绿色发行包、Android Debug APK 与四足机甲猪模型资产）](https://github.com/Very12345/PIG/releases)
 
 本仓库包含 PIG 依据 `docs/PIG-总体架构-v1.3.md` 与 44 条架构决策记录（ADR-0001~0044）实现的 **TypeScript / Node.js 非视觉核心软件系统**（Monorepo，共 28 个工作区包）。
 
