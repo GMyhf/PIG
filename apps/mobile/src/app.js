@@ -113,6 +113,7 @@
     threads: Array.isArray(cache0.threads) ? cache0.threads : [],
     threadId: localStorage.getItem(LS.threadId) || '',
     threadTitle: '新会话',
+    uiSkin: 'mecha',
     messages: [],
     attachments: [],
     chatSending: false,
@@ -705,15 +706,97 @@
     el('chat-input').focus();
   }
 
+  function loadPcPetSkin() {
+    try {
+      api('/v1/pet/state', { timeoutMs: 4000 }).then(function (d) {
+        if (d && (d.skin === 'mochi' || d.skin === 'mecha')) {
+          var changed = state.uiSkin !== d.skin;
+          state.uiSkin = d.skin;
+          if (changed && state.tab === 'chat' && !state.messages.length) renderMessages();
+        }
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
+  function getPigSpriteImage() {
+    var skinKey = state.uiSkin === 'mochi' ? 'mochi' : 'mecha';
+    window.__pigSpriteImgs = window.__pigSpriteImgs || {};
+    if (!window.__pigSpriteImgs[skinKey]) {
+      var im = new Image();
+      im.src = skinKey === 'mochi' ? './pet-sprite-mocha.png' : './pet-sprite-mecha.png';
+      window.__pigSpriteImgs[skinKey] = im;
+    }
+    return window.__pigSpriteImgs[skinKey];
+  }
+
+  function drawMobilePigFrame() {
+    var cv = document.getElementById('mobile-pig-canvas');
+    if (!cv || !cv.getContext) return;
+    var im = getPigSpriteImage();
+    if (!im.complete || !im.naturalWidth) return;
+    var frame = Math.floor(Date.now() / 95) % 16;
+    var sx = (frame % 4) * 192;
+    var sy = Math.floor(frame / 4) * 192;
+    var ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(im, sx, sy, 192, 192, 0, 0, 192, 192);
+  }
+
+  function ensureMobilePigTimer() {
+    if (window.__pigHeroTimer) return;
+    window.__pigHeroTimer = setInterval(drawMobilePigFrame, 95);
+  }
+
+  var lastPigInteractMs = 0;
+  var pigBubbleTimer = null;
+  function interactWithMobilePig() {
+    var now = Date.now();
+    // 防抖：双击触发的两次 click 只执行一次互动，绝不打开又关掉
+    if (now - lastPigInteractMs < 380) return;
+    lastPigInteractMs = now;
+    var ta = el('chat-input');
+    if (ta) {
+      try { ta.focus({ preventScroll: true }); } catch (_) { try { ta.focus(); } catch (__) {} }
+      setTimeout(function () {
+        try { ta.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        try { ta.focus(); } catch (_) {}
+      }, 120);
+    }
+    var lines = state.uiSkin === 'mochi'
+      ? ['嗷呜～看到你啦！想聊什么直接说～', '我是白团子小猪，双击有效哦！键盘给你开好啦', '软乎乎地来陪你聊天啦，说吧～']
+      : ['我在呢！双击有效～想聊什么直接输入吧', '收到你的召唤啦！说吧，我听着呢', '键盘已就位，和小猪开始聊天吧！'];
+    var b = el('pig-local-bubble');
+    if (b) {
+      b.textContent = lines[Math.floor(Math.random() * lines.length)];
+      b.classList.remove('hidden');
+      clearTimeout(pigBubbleTimer);
+      pigBubbleTimer = setTimeout(function () { try { b.classList.add('hidden'); } catch (_) {} }, 3600);
+    }
+  }
+
+  function bindMobilePigStage() {
+    var st = el('mobile-pig-stage');
+    if (st) {
+      st.onclick = function (e) { e.preventDefault(); interactWithMobilePig(); };
+      st.ondblclick = function (e) { e.preventDefault(); e.stopPropagation(); interactWithMobilePig(); };
+    }
+    ensureMobilePigTimer();
+    drawMobilePigFrame();
+  }
+
   function renderMessages() {
     var box = el('chat-messages');
     if (!box) return;
     if (!state.messages.length && !state.chatSending) {
+      var title = state.uiSkin === 'mochi' ? '你好，我是白团子小猪' : '你好，我是机械小猪';
       box.innerHTML = '<div class="mecha-greeting">' +
-        '<a class="inspect-pig" href="/ui/assets/quadruped.html" target="_blank" rel="noopener" aria-label="查看四足机械小猪 3D 模型"><img src="./mecha.png" alt="机械小猪" /></a>' +
-        '<h2>你好，我是机械小猪</h2><p>想聊点什么？也可以拍张照片给我看。</p>' +
+        '<button type="button" class="mobile-pig-stage" id="mobile-pig-stage" aria-label="双击或点我和小猪对话"><canvas id="mobile-pig-canvas" width="192" height="192"></canvas></button>' +
+        '<div class="pig-tap-hint">双击或点我就能聊天 · 与电脑上的小猪同一只</div>' +
+        '<div class="pig-local-bubble hidden" id="pig-local-bubble"></div>' +
+        '<h2>' + title + '</h2><p>想聊点什么？也可以拍张照片给我看。</p>' +
         '<div class="prompt-options"><button type="button">规划今天的日程</button>' +
-        '<button type="button">帮我整理思路</button></div></div>';
+        '<button type="button">帮我整理思路</button></div>' +
+        '<div class="inspect-pig-wrap"><a class="inspect-pig" href="/ui/assets/quadruped.html" target="_blank" rel="noopener">查看小猪 3D 模型 ↗</a></div></div>';
       box.querySelectorAll('.prompt-options button').forEach(function (button) {
         button.onclick = function () {
           var input = el('chat-input');
@@ -722,6 +805,7 @@
           input.focus();
         };
       });
+      bindMobilePigStage();
       return;
     }
     var html = state.messages.map(function (m) {
@@ -2211,6 +2295,8 @@
 
   // ---------------- Boot ----------------
   function boot() {
+    setTimeout(loadPcPetSkin, 600);
+    setInterval(loadPcPetSkin, 20000);
     bindStaticChrome();
     el('pair-device-name').value = defaultDeviceName();
     el('pair-base-url').value = state.baseUrl || location.origin;

@@ -1,10 +1,13 @@
 /* PIG Mobile PWA Service Worker — caches ONLY /mobile static shell, never POST or API/auth responses. */
-const CACHE_NAME = 'pig-mobile-shell-quad1';
+const CACHE_NAME = 'pig-mobile-shell-quad2';
 const SHELL_URLS = [
   './',
-  './styles.css?v=quad1',
-  './app.js?v=quad1',
+  './styles.css?v=quad2',
+  './app.js?v=quad2',
   './mecha.png',
+  './mocha.png',
+  './pet-sprite-mecha.png',
+  './pet-sprite-mocha.png',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

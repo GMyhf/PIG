@@ -36,6 +36,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 双击小猪弹出的原生对话窗口 -->
+        <activity
+            android:name=".PetChatActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.Dialog"
+            android:windowSoftInputMode="adjustResize|stateAlwaysVisible"
+            android:launchMode="singleTop" />
+
         <!-- 保活前台服务 -->
         <service
             android:name=".PigKeepAliveService"

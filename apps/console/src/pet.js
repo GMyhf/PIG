@@ -38,7 +38,7 @@ let lastApprSig = '';
 
 function applySkin() {
   const s = $('#pet-sprite');
-  if (skin === 'mochi') { s.src = '/ui/assets/mochi1.png'; $('#pig-wrap').classList.add('mochi'); $('#pb-tag').textContent = '白团子小猪'; $('#perch-img').src = '/ui/assets/mochi2.png'; }
+  if (skin === 'mochi') { s.src = '/ui/assets/mocha.png'; $('#pig-wrap').classList.add('mochi'); $('#pb-tag').textContent = '白团子小猪'; $('#perch-img').src = '/ui/assets/mocha.png'; }
   else { s.src = '/ui/assets/mecha.png'; $('#pig-wrap').classList.remove('mochi'); $('#pb-tag').textContent = '机械小猪'; $('#perch-img').src = '/ui/assets/mecha.png'; }
 }
 
@@ -206,12 +206,19 @@ function switchView(v) {
 $$('.wt').forEach(b => b.onclick = () => switchView(b.dataset.wt));
 
 // Ball interactions
-$('#pig-wrap').onclick = () => {
-  if (lastApprovalsCache.length) { setMode('panel'); switchView('approvals'); }
-  else { setMode('panel'); switchView('chat'); }
-};
+function openPetChatFromPig() {
+  if (lastApprovalsCache.length) { setMode('panel'); switchView('approvals'); return; }
+  setMode('panel'); switchView('chat');
+  setTimeout(() => {
+    const inp = $('#pet-input');
+    if (inp) { try { inp.focus({ preventScroll: true }); } catch (_) { try { inp.focus(); } catch (__) {} } }
+  }, 60);
+}
+$('#pig-wrap').onclick = (e) => { if (e) e.preventDefault(); openPetChatFromPig(); };
+$('#pig-wrap').ondblclick = (e) => { e.preventDefault(); openPetChatFromPig(); };
 $('#pet-bubble').onclick = () => { setMode('panel'); switchView('chat'); };
 $('#btn-to-ball').onclick = () => setMode('ball');
+api('/v1/pet/state').then(s => { if (s && (s.skin === 'mochi' || s.skin === 'mecha') && s.skin !== skin) { skin = s.skin; applySkin(); } }).catch(() => {});
 $('#btn-skin').onclick = async () => {
   skin = skin === 'mecha' ? 'mochi' : 'mecha';
   applySkin();
