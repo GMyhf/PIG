@@ -1,5 +1,5 @@
 export { ProviderCore } from './core.js';
-export type { ProviderCoreOptions } from './core.js';
+export type { ProviderCoreOptions, ProviderUsageRow, ProviderCandidate, CollectCandidatesOptions } from './core.js';
 export {
   ProviderConfigSchema,
   DeploymentSchema,

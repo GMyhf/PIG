@@ -46,16 +46,27 @@ function normalizeMetric(
   };
 }
 
-function mapPowerPcOutput(raw: Record<string, unknown>, nodeId?: string): PowerSnapshotInput {
+export function mapPowerPcOutput(raw: Record<string, unknown>, nodeId?: string): PowerSnapshotInput {
   const isWin = process.platform === 'win32';
   const sourceTag = isWin ? 'power-pc:cim' : 'power-pc:sysfs';
   const metaRaw = (raw.metadata && typeof raw.metadata === 'object' ? raw.metadata : {}) as Record<string, unknown>;
   const powerSource = typeof raw.powerSource === 'string' ? raw.powerSource : 'unknown';
   const batteryMetric = normalizeMetric(raw.batteryPercent as MetricLike, sourceTag);
+  const fallbackDetail = typeof metaRaw.fallbackDetail === 'string' ? metaRaw.fallbackDetail : '';
+  const isFailureFallback =
+    fallbackDetail === 'powershell_cim_failed' ||
+    fallbackDetail === 'powershell_empty_output' ||
+    fallbackDetail === 'powershell_no_power_status' ||
+    fallbackDetail === 'win32_cim_parse_error' ||
+    fallbackDetail === 'linux_sysfs_error' ||
+    fallbackDetail.startsWith('unsupported_platform_');
   const noBattery =
+    !isFailureFallback &&
+    (raw.noBattery === true ||
+      raw.batteryPresent === false ||
     metaRaw.fallbackDetail === 'win32_cim_no_battery' ||
-    metaRaw.fallbackDetail === 'linux_sysfs_no_battery' ||
-    (batteryMetric.value === null && powerSource === 'ac' && metaRaw.fallbackDetail !== 'powershell_cim_failed');
+      metaRaw.fallbackDetail === 'win32_no_battery_flag' ||
+      metaRaw.fallbackDetail === 'linux_sysfs_no_battery');
 
   const nowIso = new Date().toISOString();
   // Windows CIM Win32_Battery 不暴露实时功率瓦数 -> 明确 null + unknown + power-pc:cim，绝不伪装实测。
@@ -65,16 +76,27 @@ function mapPowerPcOutput(raw: Record<string, unknown>, nodeId?: string): PowerS
       ? { ...dischargeRaw, meta: { ...dischargeRaw.meta, source: `${sourceTag}:measured` } }
       : { value: null, meta: { quality: 'unknown' as const, source: sourceTag } };
 
+  const effectivePowerSource = noBattery
+    ? 'ac'
+    : isFailureFallback
+      ? 'unknown'
+      : powerSource;
+  const effectiveSoc =
+    batteryMetric.value !== null && batteryMetric.meta.quality !== 'unknown'
+      ? (typeof raw.socPercent === 'number' && Number.isFinite(raw.socPercent) ? raw.socPercent : batteryMetric.value)
+      : null;
   const out: Record<string, unknown> = {
     ...raw,
     ...(nodeId ? { nodeId } : {}),
-    source: sourceTag,
+    source: isFailureFallback ? 'power-pc:unknown' : sourceTag,
+    socPercent: effectiveSoc,
+    powerSource: effectivePowerSource,
     batteryPercent: batteryMetric,
     availableEnergyWh: normalizeMetric(raw.availableEnergyWh as MetricLike, sourceTag),
     usableFullCapacityWh: normalizeMetric(raw.usableFullCapacityWh as MetricLike, sourceTag),
     dischargeWatts,
     estimatedRuntimeSec: normalizeMetric(raw.estimatedRuntimeSec as MetricLike, sourceTag),
-    batteryPresent: !noBattery,
+    ...(noBattery ? { batteryPresent: false } : batteryMetric.value !== null ? { batteryPresent: true } : {}),
     metadata: {
       ...metaRaw,
       powerPcSource: typeof raw.source === 'string' ? raw.source : undefined,
@@ -85,10 +107,17 @@ function mapPowerPcOutput(raw: Record<string, unknown>, nodeId?: string): PowerS
   };
   if (noBattery) {
     out.batteryPercent = { value: null, meta: { quality: 'unknown', source: 'power-pc:no_battery' } };
-    if (powerSource === 'ac' || powerSource === 'unknown') {
-      out.powerSource = 'ac';
-      out.netDischarging = false;
-    }
+    out.powerSource = 'ac';
+    out.netDischarging = false;
+    out.chargingState = 'full';
+    out.adapterOrInputQuality = 'adequate';
+    out.capacityLevel = 'full';
+  }
+  if (isFailureFallback) {
+    out.chargingState = 'unknown';
+    out.isCharging = false;
+    out.adapterOrInputQuality = 'unknown';
+    out.capacityLevel = 'unknown';
   }
   if (typeof out.collectedAt !== 'string' || !out.collectedAt) out.collectedAt = nowIso;
   if (typeof out.expiresAt !== 'string' || !out.expiresAt) {

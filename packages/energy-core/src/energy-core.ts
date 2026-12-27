@@ -55,6 +55,7 @@ export interface EnergySettlementResult {
 export interface BudgetState {
   acPower: boolean;
   battery_unknown?: boolean;
+  stale?: boolean;
   E_now: number | null;
   E_reserve: number;
   E_committed: number;
@@ -76,6 +77,48 @@ export interface EnergyConstraintResult {
   thermalStatus: string;
 }
 
+export interface EnergyConstraintOptions {
+  taskEnergyWh?: number;
+  energyWh?: number;
+  computeClass?: ComputeClass | string;
+  expectedDurationSec?: number;
+  taskDurationSec?: number;
+  durationS?: number;
+  allowEmergencyReserve?: boolean;
+  interactive?: boolean;
+  userInteractive?: boolean;
+  taskPriority?: string;
+  userForced?: boolean;
+  forceAuthorized?: boolean;
+  userAuthorized?: boolean;
+  explicitUserOverride?: boolean;
+  assurance?: boolean;
+  guaranteed?: boolean;
+  allowStale?: boolean;
+}
+
+export interface ReserveEnergyInput {
+  taskId: string;
+  energyWh?: number;
+  taskEnergyWh?: number;
+  estimate?: { energyWh: { conservative: number; expected?: number } };
+  computeClass?: ComputeClass;
+  expectedDurationSec?: number;
+  ttlMs?: number;
+  validUntil?: number | string;
+  reservationId?: string;
+  allowStale?: boolean;
+}
+
+export interface DischargeRecalibrateInfo {
+  recalibrate: true;
+  /** Remaining energy required by the task estimate, in Wh (not runtime seconds). */
+  adjustedEremainingEst: number;
+  remainingTaskWh?: number;
+  reserveWh?: number;
+  deficitWh?: number;
+  remainingRuntimeSec?: number;
+}
 interface HistoryRow {
   key: string;
   samples: number;
@@ -153,11 +196,27 @@ const MIGRATIONS = [
   },
 ];
 
-function isAcPowerSource(s: PowerSnapshot): boolean {
-  if (s.powerSource === 'ac' || s.powerSource === 'usb' || s.powerSource === 'dock') return true;
-  if ((s.chargingState === 'charging' || s.chargingState === 'full') && !s.netDischarging && s.powerSource !== 'battery') {
+export function isAcPowerSource(s: PowerSnapshot): boolean {
+  if (s.netDischarging === true || s.adapterOrInputQuality === 'limited') return false;
+  // USB must explicitly report adequate input quality to count as non-battery AC budget.
+  if (s.powerSource === 'usb') return s.adapterOrInputQuality === 'adequate';
+  if (s.powerSource === 'ac' || s.powerSource === 'dock') return true;
+  if (
+    (s.chargingState === 'charging' || s.chargingState === 'full') &&
+    s.powerSource !== 'battery' &&
+    s.powerSource !== 'unknown' &&
+    s.powerSource !== 'wireless'
+  ) {
     return true;
   }
+  return false;
+}
+
+/** Emergency Reserve only yields to explicit interactive work or explicit user-authorized force. */
+export function isEmergencyReserveBypassAllowed(opts: EnergyConstraintOptions): boolean {
+  if (opts.interactive === true || opts.userInteractive === true || opts.taskPriority === 'interactive') return true;
+  if (opts.userForced === true || opts.forceAuthorized === true || opts.explicitUserOverride === true) return true;
+  if (opts.allowEmergencyReserve === true && opts.userAuthorized === true) return true;
   return false;
 }
 
@@ -172,14 +231,19 @@ export class EnergyCore {
   private baselineWatts: number;
   private dischargeHighStreak = 0;
   private lastEstimatedWatts?: number;
-  private readonly onRecalibrate?: (info: { recalibrate: true; adjustedEremainingEst: number }) => void;
+  private onRecalibrate?: (info: DischargeRecalibrateInfo) => void;
+  private defaultComputeClass?: ComputeClass;
+  private lastEstimatedRuntimeSec = 60;
+  private lastEstimatedConservativeWh?: number;
+  private refreshInFlight?: Promise<PowerSnapshot>;
 
   constructor(opts: {
     nodeId: string;
     db?: SqliteDb;
     reservePercent?: number;
     defaultFullCapacityWh?: number;
-    onRecalibrate?: (info: { recalibrate: true; adjustedEremainingEst: number }) => void;
+    defaultComputeClass?: ComputeClass;
+    onRecalibrate?: (info: DischargeRecalibrateInfo) => void;
   }) {
     if (!opts || typeof opts.nodeId !== 'string' || !opts.nodeId) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'EnergyCore requires nodeId');
@@ -199,17 +263,29 @@ export class EnergyCore {
         : 60;
     this.baselineWatts = 20;
     this.onRecalibrate = opts.onRecalibrate;
+    this.defaultComputeClass = opts.defaultComputeClass;
     this.db.migrate(MIGRATIONS);
   }
 
   /** Incremental runtime tuning; defaults preserve historical values (0.2 / 60Wh). */
-  configure(opts: { reservePercent?: number; defaultFullCapacityWh?: number } = {}): void {
+  configure(opts: {
+    reservePercent?: number;
+    defaultFullCapacityWh?: number;
+    defaultComputeClass?: ComputeClass;
+    onRecalibrate?: (info: DischargeRecalibrateInfo) => void;
+  } = {}): void {
     if (typeof opts.reservePercent === 'number' && Number.isFinite(opts.reservePercent)) {
       this.reservePercent = opts.reservePercent;
     }
     if (typeof opts.defaultFullCapacityWh === 'number' && Number.isFinite(opts.defaultFullCapacityWh) && opts.defaultFullCapacityWh > 0) {
       this.defaultFullCapacityWh = opts.defaultFullCapacityWh;
     }
+    if (opts.defaultComputeClass) this.defaultComputeClass = opts.defaultComputeClass;
+    if (opts.onRecalibrate) this.onRecalibrate = opts.onRecalibrate;
+  }
+
+  setOnRecalibrate(fn?: (info: DischargeRecalibrateInfo) => void): void {
+    this.onRecalibrate = fn;
   }
 
   close(): void {
@@ -247,6 +323,10 @@ export class EnergyCore {
     return Number.isFinite(exp) && exp <= Date.now();
   }
 
+  private isSnapshotStale(s: PowerSnapshot): boolean {
+    return s.stale === true || this.isExpired(s);
+  }
+
   getPowerSnapshot(): PowerSnapshot | Promise<PowerSnapshot> {
     const stored = this.readStoredSnapshot();
     if (!stored) {
@@ -254,7 +334,7 @@ export class EnergyCore {
       return makeDefaultDesktopSnapshot(this.nodeId);
     }
     if (this.isExpired(stored)) {
-      if (this.sampler) return this.refreshSnapshot();
+      if (this.sampler) return this.refreshSnapshot().catch(() => ({ ...stored, stale: true }));
       return { ...stored, stale: true };
     }
     return { ...stored, stale: false };
@@ -267,12 +347,36 @@ export class EnergyCore {
   }
 
   async refreshSnapshot(): Promise<PowerSnapshot> {
+    if (this.refreshInFlight) return this.refreshInFlight;
     if (this.sampler) {
-      const sampled = await this.sampler();
-      const saved = this.setSnapshot(sampled);
-      return { ...saved, stale: false };
+      const pending = (async () => {
+        const sampled = await this.sampler!();
+        const saved = this.setSnapshot(sampled);
+        return { ...saved, stale: false };
+      })();
+      this.refreshInFlight = pending;
+      try {
+        return await pending;
+      } finally {
+        if (this.refreshInFlight === pending) this.refreshInFlight = undefined;
+      }
     }
     return this.getPowerSnapshotSync();
+  }
+
+  /** Async budget state that refreshes stale/expired snapshots via the configured sampler when available. */
+  async getBudgetStateAsync(snapshot?: unknown): Promise<BudgetState> {
+    let snap: PowerSnapshot = snapshot
+      ? normalizePowerSnapshot(snapshot, this.nodeId, this.defaultFullCapacityWh)
+      : this.getPowerSnapshotSync();
+    if (this.isSnapshotStale(snap) && this.sampler) {
+      try {
+        snap = await this.refreshSnapshot();
+      } catch {
+        snap = { ...snap, stale: true };
+      }
+    }
+    return this.getBudgetState(snap);
   }
 
   private getPowerSnapshotSync(): PowerSnapshot {
@@ -325,6 +429,8 @@ export class EnergyCore {
 
     this.lastEstimatedWatts = expectedWatts;
     this.baselineWatts = expectedWatts;
+    this.lastEstimatedRuntimeSec = expectedRuntimeSec * varianceFactor;
+    this.lastEstimatedConservativeWh = (expectedWh * varianceFactor);
 
     return {
       runtimeSec: {
@@ -421,6 +527,7 @@ export class EnergyCore {
       ? normalizePowerSnapshot(snapshot, this.nodeId, this.defaultFullCapacityWh)
       : this.getPowerSnapshotSync();
     const ac = isAcPowerSource(snap);
+    const stale = this.isSnapshotStale(snap);
     const committed = this.sumCommitted();
     const mode = this.getMode();
     const saverActive = mode === 'Battery Saver' || snap.batterySaverOn === true;
@@ -430,6 +537,7 @@ export class EnergyCore {
     if (ac) {
       return {
         acPower: true,
+        stale,
         E_now: snap.availableEnergyWh.value,
         E_reserve: 0,
         E_committed: committed,
@@ -443,23 +551,19 @@ export class EnergyCore {
       };
     }
 
-    const rawFullCap = snap.usableFullCapacityWh.value ?? this.defaultFullCapacityWh;
-    const ratio = snap.health.fullChargeDesignRatio;
-    // Apply health design ratio (fullCharge/designCapacity) to shrink usable full capacity.
-    const fullCap = typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 ? rawFullCap * ratio : rawFullCap;
+    // usableFullCapacityWh is already health-adjusted by the sampler (e.g. sysfs energy_full); do not multiply ratio again.
+    const fullCap = snap.usableFullCapacityWh.value ?? this.defaultFullCapacityWh;
     const reserve = fullCap * effectiveReservePercent;
     let eNow = snap.availableEnergyWh.value;
-    if (eNow === null && snap.batteryPercent.value !== null) {
+    if (eNow === null && snap.batteryPercent.value !== null && snap.batteryPercent.meta.quality !== 'unknown') {
       eNow = (snap.batteryPercent.value / 100) * fullCap;
-    } else if (eNow !== null && typeof ratio === 'number' && ratio > 0) {
-      // Remaining energy cannot exceed the health-adjusted usable full capacity.
-      eNow = Math.min(eNow, fullCap);
     }
 
     if (eNow === null) {
       return {
         acPower: false,
         battery_unknown: true,
+        stale,
         currencyNote: 'battery_unknown',
         E_now: null,
         E_reserve: reserve,
@@ -477,6 +581,7 @@ export class EnergyCore {
     const allocatable = Math.max(0, eNow - reserve - committed);
     return {
       acPower: false,
+      stale,
       E_now: eNow,
       E_reserve: reserve,
       E_committed: committed,
@@ -490,16 +595,44 @@ export class EnergyCore {
     };
   }
 
-  reserveEnergy(input: {
-    taskId: string;
-    energyWh: number;
-    ttlMs?: number;
-    reservationId?: string;
-  }): EnergyReservation {
-    if (!input || typeof input.taskId !== 'string' || !input.taskId || !(input.energyWh >= 0) || !Number.isFinite(input.energyWh)) {
-      throw new PigException('PIG_INVALID_ARGUMENT', 'reserveEnergy requires taskId and non-negative energyWh');
+  private resolveReserveWh(input: ReserveEnergyInput): number {
+    if (typeof input.energyWh === 'number') return input.energyWh;
+    if (typeof input.taskEnergyWh === 'number') return input.taskEnergyWh;
+    if (typeof input.estimate?.energyWh?.conservative === 'number') return input.estimate.energyWh.conservative;
+    if (input.computeClass) {
+      return this.estimateTaskEnergy({
+        computeClass: input.computeClass,
+        ...(input.expectedDurationSec !== undefined ? { expectedDurationSec: input.expectedDurationSec } : {}),
+      }).energyWh.conservative;
     }
-    const ttlMs = typeof input.ttlMs === 'number' && input.ttlMs > 0 ? input.ttlMs : 10 * 60 * 1000;
+    return NaN;
+  }
+
+  private resolveValidUntil(nowMs: number, ttlMs?: number, validUntil?: number | string): number {
+    if (typeof validUntil === 'number' && Number.isFinite(validUntil) && validUntil > 0) return validUntil;
+    if (typeof validUntil === 'string' && validUntil.trim()) {
+      const parsed = Date.parse(validUntil);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    const ttl = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : 10 * 60 * 1000;
+    return nowMs + ttl;
+  }
+
+  /** Async reservation path refreshes expired power snapshots via sampler before reserving. */
+  async reserveEnergyAsync(input: ReserveEnergyInput): Promise<EnergyReservation> {
+    const snap = this.getPowerSnapshotSync();
+    if (this.isSnapshotStale(snap) && this.sampler) {
+      await this.refreshSnapshot();
+    }
+    return this.reserveEnergy(input);
+  }
+
+  reserveEnergy(input: ReserveEnergyInput): EnergyReservation {
+    const energyWh = this.resolveReserveWh(input ?? ({} as ReserveEnergyInput));
+    if (!input || typeof input.taskId !== 'string' || !input.taskId || !(energyWh >= 0) || !Number.isFinite(energyWh)) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'reserveEnergy requires taskId and non-negative energyWh (or computeClass/estimate conservative)');
+    }
+    const defaultTtlMs = typeof input.ttlMs === 'number' && input.ttlMs > 0 ? input.ttlMs : 10 * 60 * 1000;
     return this.db.tx(() => {
       const nowMs = Date.now();
       // Idempotent replay: return existing reservation without double counting E_committed.
@@ -511,7 +644,7 @@ export class EnergyCore {
           | { reservation_id: string; task_id: string; energy_wh: number; state: 'active' | 'released' | 'expired'; valid_until: number }
           | undefined;
         if (existing) {
-          if (existing.task_id !== input.taskId || Number(existing.energy_wh) !== input.energyWh) {
+          if (existing.task_id !== input.taskId || Number(existing.energy_wh) !== energyWh) {
             throw new PigException('PIG_CONFLICT', `reservationId ${input.reservationId} already exists with different parameters`, {
               retryable: false,
             });
@@ -528,16 +661,27 @@ export class EnergyCore {
         }
       }
 
+      const currentSnap = this.getPowerSnapshotSync();
+      if (this.isSnapshotStale(currentSnap) && input.allowStale !== true) {
+        throw new PigException('PIG_ENERGY_CONSTRAINT', 'Energy reservation rejected: stale_power_snapshot (refresh snapshot first)', {
+          retryable: true,
+          details: { reason: 'stale_power_snapshot', stale_power_snapshot: true },
+        });
+      }
+
       // Recompute budget inside the transaction (BEGIN IMMEDIATE serializes concurrent writers).
       const budget = this.getBudgetState();
-      if (!budget.acPower && (input.energyWh > budget.E_allocatable || (budget.battery_unknown && input.energyWh > 0))) {
+      if (!budget.acPower && (energyWh > budget.E_allocatable || budget.battery_unknown === true)) {
         throw new PigException(
           'PIG_ENERGY_CONSTRAINT',
-          `Energy reservation rejected: requested ${input.energyWh}Wh > E_allocatable ${budget.E_allocatable}Wh`,
+          budget.battery_unknown
+            ? 'Energy reservation rejected: battery energy unknown (battery_unknown)'
+            : `Energy reservation rejected: requested ${energyWh}Wh > E_allocatable ${budget.E_allocatable}Wh`,
           {
             retryable: true,
             details: {
-              requestedWh: input.energyWh,
+              reason: budget.battery_unknown ? 'battery_unknown' : 'energy_budget_exceeded',
+              requestedWh: energyWh,
               E_allocatable: budget.E_allocatable,
               E_committed: budget.E_committed,
               E_now: budget.E_now,
@@ -547,21 +691,94 @@ export class EnergyCore {
         );
       }
 
-      const validUntil = nowMs + ttlMs;
+      const validUntil = this.resolveValidUntil(nowMs, defaultTtlMs, input.validUntil);
       const reservationId = input.reservationId || `res_${randomUUID()}`;
       this.db.raw.prepare(
           "INSERT INTO energy_reservations (reservation_id, task_id, energy_wh, state, valid_until, created_at, released_at) VALUES (?, ?, ?, 'active', ?, ?, NULL)",
         )
-        .run(reservationId, input.taskId, input.energyWh, validUntil, new Date(nowMs).toISOString());
+        .run(reservationId, input.taskId, energyWh, validUntil, new Date(nowMs).toISOString());
       return {
         reservationId,
         taskId: input.taskId,
-        energyWh: input.energyWh,
+        energyWh,
         validUntilTaskStart: validUntil,
         state: 'active' as const,
         validUntil,
       };
     });
+  }
+
+  /** Extend (or restore) an active/running reservation so long tasks never silently drop out of E_committed. */
+  renewReservation(
+    reservationId: string,
+    ttlMs = 10 * 60 * 1000,
+    opts?: { validUntil?: number | string; energyWh?: number },
+  ): EnergyReservation {
+    if (typeof reservationId !== 'string' || !reservationId) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'renewReservation requires reservationId');
+    }
+    return this.db.tx(() => {
+      const row = this.db.raw.prepare(
+          'SELECT reservation_id, task_id, energy_wh, state, valid_until FROM energy_reservations WHERE reservation_id = ?',
+        )
+        .get(reservationId) as
+        | { reservation_id: string; task_id: string; energy_wh: number; state: string; valid_until: number }
+        | undefined;
+      if (!row) throw new PigException('PIG_NOT_FOUND', `Reservation ${reservationId} not found`, { retryable: false });
+      if (row.state === 'released') {
+        throw new PigException('PIG_CONFLICT', `Reservation ${reservationId} was already released`, { retryable: false });
+      }
+      const nowMs = Date.now();
+      const ttl = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : 10 * 60 * 1000;
+      const newEnergyWh = typeof opts?.energyWh === 'number' && Number.isFinite(opts.energyWh) && opts.energyWh >= 0
+        ? opts.energyWh
+        : Number(row.energy_wh);
+      const baseUntil = Math.max(nowMs, Number(row.valid_until));
+      const explicitUntil = opts?.validUntil !== undefined
+        ? this.resolveValidUntil(nowMs, ttl, opts.validUntil)
+        : undefined;
+      const validUntil = explicitUntil !== undefined ? Math.max(explicitUntil, nowMs + 1000) : baseUntil + ttl;
+      const oldCounted = row.state === 'active' && Number(row.valid_until) > nowMs;
+
+      const budget = this.getBudgetState();
+      const wasCountedAllowance = oldCounted ? Number(row.energy_wh) : 0;
+      if (!budget.acPower && (budget.battery_unknown === true || newEnergyWh > budget.E_allocatable + wasCountedAllowance)) {
+        throw new PigException('PIG_ENERGY_CONSTRAINT', 'Reservation renewal exceeds battery energy budget', {
+          retryable: true,
+          details: { reason: 'energy_budget_exceeded', requestedWh: newEnergyWh, E_allocatable: budget.E_allocatable },
+        });
+      }
+      this.db.raw.prepare(
+          "UPDATE energy_reservations SET state = 'active', valid_until = ?, energy_wh = ?, released_at = NULL WHERE reservation_id = ?",
+        )
+        .run(validUntil, newEnergyWh, reservationId);
+      return {
+        reservationId,
+        taskId: row.task_id,
+        energyWh: newEnergyWh,
+        validUntilTaskStart: validUntil,
+        state: 'active' as const,
+        validUntil,
+      };
+    });
+  }
+
+  /** Renew every still-active reservation belonging to a task (e.g. from Workflow lease heartbeat). */
+  renewTaskReservation(taskId: string, ttlMs = 10 * 60 * 1000): number {
+    const rows = this.db.raw.prepare(
+        "SELECT reservation_id FROM energy_reservations WHERE task_id = ? AND state = 'active'",
+      )
+      .all(taskId) as Array<{ reservation_id: string }>;
+    let count = 0;
+    for (const r of rows) {
+      try {
+        this.renewReservation(r.reservation_id, ttlMs);
+        count++;
+      } catch {
+        // best-effort per reservation
+      }
+    }
+    return count;
   }
 
   settleReservation(
@@ -700,35 +917,97 @@ export class EnergyCore {
     }
   }
 
-  getEnergyConstraint(
-    opts: { taskEnergyWh?: number; allowEmergencyReserve?: boolean; taskDurationSec?: number } = {},
-  ): EnergyConstraintResult {
+  private resolveConstraintEnergy(opts: EnergyConstraintOptions): {
+    taskEnergyWh?: number;
+    taskDurationSec?: number;
+    estimatedRuntimeSec?: number;
+  } {
+    const computeClass = (opts.computeClass as ComputeClass | undefined) ?? this.defaultComputeClass;
+    const durationHint = opts.taskDurationSec ?? opts.durationS ?? opts.expectedDurationSec;
+    let taskEnergyWh = typeof opts.taskEnergyWh === 'number'
+      ? opts.taskEnergyWh
+      : typeof opts.energyWh === 'number'
+        ? opts.energyWh
+        : undefined;
+    let estimatedRuntimeSec: number | undefined;
+    if (taskEnergyWh === undefined && computeClass) {
+      const est = this.estimateTaskEnergy({
+        computeClass,
+        ...(typeof durationHint === 'number' ? { expectedDurationSec: durationHint } : {}),
+      });
+      taskEnergyWh = est.energyWh.conservative;
+      estimatedRuntimeSec = est.runtimeSec.conservative;
+    }
+    const taskDurationSec = typeof opts.taskDurationSec === 'number'
+      ? opts.taskDurationSec
+      : typeof opts.durationS === 'number'
+        ? opts.durationS
+        : estimatedRuntimeSec;
+    return {
+      ...(taskEnergyWh !== undefined ? { taskEnergyWh } : {}),
+      ...(taskDurationSec !== undefined ? { taskDurationSec } : {}),
+      ...(estimatedRuntimeSec !== undefined ? { estimatedRuntimeSec } : {}),
+    };
+  }
+
+  /** Async constraint check: refreshes expired/stale snapshot via sampler before evaluating budget. */
+  async getEnergyConstraintAsync(opts: EnergyConstraintOptions = {}): Promise<EnergyConstraintResult> {
+    const snap = this.getPowerSnapshotSync();
+    if (this.isSnapshotStale(snap) && this.sampler) {
+      try {
+        await this.refreshSnapshot();
+      } catch {
+        // getEnergyConstraint below will still enforce stale_power_snapshot on assurance work.
+      }
+    }
+    return this.getEnergyConstraint(opts);
+  }
+
+  getEnergyConstraint(opts: EnergyConstraintOptions = {}): EnergyConstraintResult {
     const snap = this.getPowerSnapshotSync();
     const thermalStatus = snap.thermal.status;
     const hardConstraints: string[] = [];
     const ac = isAcPowerSource(snap);
     const mode = this.getMode();
+    const stale = this.isSnapshotStale(snap);
+    const { taskEnergyWh, taskDurationSec } = this.resolveConstraintEnergy(opts);
+
+    if (stale && this.sampler) {
+      // Fire-and-forget refresh for subsequent sync callers; async callers use getEnergyConstraintAsync.
+      void this.refreshSnapshot().catch(() => {});
+    }
 
     if (thermalStatus === 'critical') {
       hardConstraints.push('thermal_critical');
     }
 
-    const emergencyProtected =
-      !opts.allowEmergencyReserve &&
-      (mode === 'Emergency Reserve' || (snap.capacityLevel === 'critical' && !ac));
+    const emergencyProtected = mode === 'Emergency Reserve' || (snap.capacityLevel === 'critical' && !ac);
     if (emergencyProtected) {
-      hardConstraints.push('emergency_reserve_protected');
+      const criticalCapacity = snap.capacityLevel === 'critical' && !ac && mode !== 'Emergency Reserve';
+      const bypass = !criticalCapacity && isEmergencyReserveBypassAllowed(opts);
+      if (!bypass) hardConstraints.push('emergency_reserve_protected');
     }
 
-    if (!ac) {
+    const isAssurance =
+      opts.assurance !== false &&
+      (opts.assurance === true ||
+        opts.guaranteed === true ||
+        typeof taskEnergyWh === 'number' ||
+        typeof taskDurationSec === 'number' ||
+        Boolean(opts.computeClass));
+    if (stale && opts.allowStale !== true && isAssurance) {
+      hardConstraints.push('stale_power_snapshot');
+    }
+
+    if (!ac && !hardConstraints.includes('stale_power_snapshot')) {
       const budget = this.getBudgetState(snap);
       const energyExceeded =
-        (typeof opts.taskEnergyWh === 'number' && opts.taskEnergyWh > budget.E_allocatable) ||
-        budget.battery_unknown === true && typeof opts.taskEnergyWh === 'number';
+        (typeof taskEnergyWh === 'number' && taskEnergyWh > budget.E_allocatable) ||
+        (budget.battery_unknown === true && typeof taskEnergyWh === 'number' && taskEnergyWh > 0);
       const runtimeExceeded =
-        typeof opts.taskDurationSec === 'number' &&
+        typeof taskDurationSec === 'number' &&
         snap.estimatedRuntimeSec.value !== null &&
-        opts.taskDurationSec > snap.estimatedRuntimeSec.value;
+        taskDurationSec > snap.estimatedRuntimeSec.value;
       if (energyExceeded || runtimeExceeded) {
         hardConstraints.push('energy_budget_exceeded');
       }
@@ -744,24 +1023,8 @@ export class EnergyCore {
     };
   }
 
-  assertEnergyAllowed(opts: {
-    energyWh?: number;
-    computeClass?: string;
-    durationS?: number;
-    allowEmergencyReserve?: boolean;
-  } = {}): EnergyConstraintResult {
-    let taskEnergyWh = opts.energyWh;
-    if (typeof taskEnergyWh !== 'number' && opts.computeClass) {
-      taskEnergyWh = this.estimateTaskEnergy({
-        computeClass: opts.computeClass as ComputeClass,
-        ...(opts.durationS !== undefined ? { expectedDurationSec: opts.durationS } : {}),
-      }).energyWh.conservative;
-    }
-    const res = this.getEnergyConstraint({
-      ...(typeof taskEnergyWh === 'number' ? { taskEnergyWh } : {}),
-      ...(typeof opts.durationS === 'number' ? { taskDurationSec: opts.durationS } : {}),
-      ...(opts.allowEmergencyReserve !== undefined ? { allowEmergencyReserve: opts.allowEmergencyReserve } : {}),
-    });
+  assertEnergyAllowed(opts: EnergyConstraintOptions = {}): EnergyConstraintResult {
+    const res = this.getEnergyConstraint(opts);
     if (!res.allowed) {
       throw new PigException(
         'PIG_ENERGY_CONSTRAINT',
@@ -774,7 +1037,33 @@ export class EnergyCore {
             hardConstraints: res.hardConstraints,
             thermalStatus: res.thermalStatus,
             ...(opts.computeClass ? { computeClass: opts.computeClass } : {}),
-            ...(typeof opts.energyWh === 'number' ? { energyWh: opts.energyWh } : {}),
+            ...(typeof (opts.energyWh ?? opts.taskEnergyWh) === 'number'
+              ? { energyWh: opts.energyWh ?? opts.taskEnergyWh }
+              : {}),
+          },
+        },
+      );
+    }
+    return res;
+  }
+
+  async assertEnergyAllowedAsync(opts: EnergyConstraintOptions = {}): Promise<EnergyConstraintResult> {
+    const res = await this.getEnergyConstraintAsync(opts);
+    if (!res.allowed) {
+      throw new PigException(
+        'PIG_ENERGY_CONSTRAINT',
+        `Energy constraint rejected: ${res.reasons.join(', ') || res.reason || 'energy_budget_exceeded'}`,
+        {
+          retryable: true,
+          details: {
+            reason: res.reason,
+            reasons: res.reasons,
+            hardConstraints: res.hardConstraints,
+            thermalStatus: res.thermalStatus,
+            ...(opts.computeClass ? { computeClass: opts.computeClass } : {}),
+            ...(typeof (opts.energyWh ?? opts.taskEnergyWh) === 'number'
+              ? { energyWh: opts.energyWh ?? opts.taskEnergyWh }
+              : {}),
           },
         },
       );
@@ -804,11 +1093,16 @@ export class EnergyCore {
       .run('mode', parsed.data);
   }
 
-  observeDischargeRate(actualWatts: number): {
+  observeDischargeRate(
+    actualWatts: number,
+    opts?: { remainingRuntimeSec?: number; onRecalibrate?: (info: DischargeRecalibrateInfo) => void },
+  ): {
     recalibrate: boolean;
     adjustedEremainingEst: number;
     estimatedWatts: number;
     consecutiveHighCycles: number;
+    remainingTaskWh?: number;
+    deficitWh?: number;
   } {
     if (typeof actualWatts !== 'number' || !(actualWatts >= 0) || !Number.isFinite(actualWatts)) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'observeDischargeRate requires non-negative finite watts');
@@ -816,6 +1110,7 @@ export class EnergyCore {
     const storedDischarge = this.getPowerSnapshotSync().dischargeWatts.value;
     const refWatts =
       this.lastEstimatedWatts ?? (storedDischarge !== null && storedDischarge > 0 ? storedDischarge : actualWatts);
+    const preRefWatts = Math.max(refWatts, 0.1);
     let recalibrate = false;
     if (actualWatts > 1.5 * refWatts) {
       this.dischargeHighStreak += 1;
@@ -834,19 +1129,38 @@ export class EnergyCore {
 
     const snap = this.getPowerSnapshotSync();
     const budget = this.getBudgetState(snap);
-    const remainingWh = budget.E_now;
-    const rateWatts = Math.max(actualWatts, 0.1);
-    const adjustedRuntimeSec = remainingWh !== null ? (remainingWh * 3600) / rateWatts : (snap.estimatedRuntimeSec.value ?? 0);
-    const info = { recalibrate: true as const, adjustedEremainingEst: adjustedRuntimeSec };
+    // Remaining task energy in Wh (scales baseline conservative Wh by observed-vs-expected power drift).
+    const remainingRuntimeSec =
+      typeof opts?.remainingRuntimeSec === 'number' && opts.remainingRuntimeSec > 0
+        ? opts.remainingRuntimeSec
+        : this.lastEstimatedRuntimeSec;
+    const baseTaskWh = this.lastEstimatedConservativeWh ?? (refWatts * remainingRuntimeSec) / 3600;
+    const adjustedTaskWh =
+      this.lastEstimatedConservativeWh !== undefined
+        ? baseTaskWh * (actualWatts / preRefWatts)
+        : (actualWatts * remainingRuntimeSec) / 3600;
+    const remainingAfterReserveWh = Math.max(0, (budget.E_now ?? 0) - budget.E_reserve);
+    const deficitWh = budget.acPower ? 0 : Math.max(0, adjustedTaskWh - remainingAfterReserveWh);
+    const info: DischargeRecalibrateInfo = {
+      recalibrate: true,
+      adjustedEremainingEst: adjustedTaskWh,
+      remainingTaskWh: adjustedTaskWh,
+      reserveWh: budget.E_reserve,
+      deficitWh,
+      remainingRuntimeSec,
+    };
     if (recalibrate) {
       this.onRecalibrate?.(info);
+      opts?.onRecalibrate?.(info);
     }
 
     return {
       recalibrate,
-      adjustedEremainingEst: adjustedRuntimeSec,
+      adjustedEremainingEst: adjustedTaskWh,
       estimatedWatts: recalibrate ? actualWatts : refWatts,
       consecutiveHighCycles: this.dischargeHighStreak,
+      remainingTaskWh: adjustedTaskWh,
+      deficitWh,
     };
   }
 }

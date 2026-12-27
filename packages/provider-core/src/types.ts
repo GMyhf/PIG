@@ -53,6 +53,7 @@ export interface ProviderTarget {
   modelId: string;
   deployment: Deployment;
   origin: string;
+  baseUrl?: string;
   contextWindowTokens: number;
   available: boolean;
   reason?: string;
@@ -70,7 +71,15 @@ export interface CompleteRequest {
   modelId?: string;
   messages: Array<{
     role: string;
-    content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
+    content:
+      | string
+      | Array<{
+          type: string;
+          text?: string;
+          image_url?: { url: string } | string;
+          source?: Record<string, unknown>;
+          [key: string]: unknown;
+        }>;
   }>;
   temperature?: number;
   maxTokens?: number;
@@ -132,7 +141,25 @@ function stripIpv6Brackets(host: string): string {
   return host.replace(/^\[/, '').replace(/\]$/, '').toLowerCase();
 }
 
-export function resolveDeploymentInfo(cfg: { baseUrl: string; deployment?: Deployment; isOwnedEndpoint?: boolean }): DeploymentInfo {
+export interface OwnedEndpointTrustOptions {
+  isTrustedPeer?: (baseUrl: string) => boolean;
+  ownedEndpoints?: Iterable<string> | Set<string>;
+}
+
+function normalizeEndpointKey(u: string): { origin: string; base: string } {
+  const base = u.trim().replace(/\/+$/, '');
+  try {
+    const url = new URL(base);
+    return { origin: url.origin, base };
+  } catch {
+    return { origin: base, base };
+  }
+}
+
+export function resolveDeploymentInfo(
+  cfg: { baseUrl: string; deployment?: Deployment; isOwnedEndpoint?: boolean },
+  trust?: OwnedEndpointTrustOptions,
+): DeploymentInfo {
   let host = '';
   let origin = cfg.baseUrl;
   try {
@@ -157,10 +184,32 @@ export function resolveDeploymentInfo(cfg: { baseUrl: string; deployment?: Deplo
   const deployment: Deployment =
     cfg.deployment ?? (isLoopback ? 'local' : isLan ? 'lan' : 'cloud');
 
-  const isOwnedNode =
-    cfg.isOwnedEndpoint !== undefined
-      ? cfg.isOwnedEndpoint
-      : deployment === 'local' && isLoopback;
+  const loopbackLocalOwned = deployment === 'local' && isLoopback;
+  let isOwnedNode: boolean;
+  if (typeof trust?.isTrustedPeer === 'function') {
+    // Injected trust verifier is authoritative for non-loopback endpoints and self-reported flags.
+    let peerTrusted = false;
+    try {
+      peerTrusted = Boolean(trust.isTrustedPeer(cfg.baseUrl));
+    } catch {
+      peerTrusted = false;
+    }
+    isOwnedNode = loopbackLocalOwned || peerTrusted;
+  } else if (trust?.ownedEndpoints) {
+    const { origin: normOrigin, base: normBase } = normalizeEndpointKey(cfg.baseUrl);
+    const ownedOrigins = new Set<string>();
+    for (const item of trust.ownedEndpoints) {
+      const keys = normalizeEndpointKey(String(item));
+      ownedOrigins.add(keys.origin);
+      ownedOrigins.add(keys.base);
+    }
+    isOwnedNode = loopbackLocalOwned || ownedOrigins.has(normOrigin) || ownedOrigins.has(normBase);
+  } else {
+    // Without trust callback: loopback/local is owned; self-reported isOwnedEndpoint may mark LAN (never public cloud).
+    isOwnedNode =
+      loopbackLocalOwned ||
+      (cfg.isOwnedEndpoint === true && deployment !== 'cloud' && deployment !== 'external_web');
+  }
 
   return { deployment, isOwnedNode, origin };
 }

@@ -479,13 +479,14 @@ describe('跨 Core 集成：Policy + Permit + Workflow + Provider + Vault + Calc
       powerSource: 'battery',
       chargingState: 'discharging',
       netDischarging: true,
-      batteryPercent: { value: 12, meta: { quality: 'measured', source: 'test-sensor' } },
-      availableEnergyWh: { value: 6, meta: { quality: 'estimated', source: 'test-sensor' } },
+      // 24% SOC: low enough to prefer remote AC, while still leaving positive E_allocatable (12 - 10 = 2Wh) for a light task.
+      batteryPercent: { value: 24, meta: { quality: 'measured', source: 'test-sensor' } },
+      availableEnergyWh: { value: 12, meta: { quality: 'estimated', source: 'test-sensor' } },
       usableFullCapacityWh: { value: 50, meta: { quality: 'measured', source: 'test-sensor' } },
       dischargeWatts: { value: 32, meta: { quality: 'measured', source: 'test-sensor' } },
       capacityLevel: 'low',
       adapterOrInputQuality: 'adequate',
-      batterySaverOn: true,
+      batterySaverOn: false,
       thermal: { status: 'nominal', tempC: 39, quality: 'measured' },
       source: 'test-battery',
     });
