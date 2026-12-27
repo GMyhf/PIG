@@ -77,3 +77,13 @@
   - 新步骤状态 `'uncertain'` 持久存在 `wf_steps.status`（任务状态仍为 `paused_input_required`）；SSE/inspector 展示需认识 `uncertain`。
 - AgentCore：新选项 `maxToolCalls`、`defaultTools`、`listAvailableTools`、`filterToolsByPolicy`（Wave 2 可接 Policy 过滤可见工具）；`delegate(input, internalOpts)` 内部指定 caller 走第 2 参（`input.caller` 与外部 `input.depth` 不再采信，外部传不一致 depth 直接拒绝）；`closeSession(sessionId)`；`resumeAgentTask` 必须显式 `userDecision`（`ui-api.ts` 审批 resume 调用处确保传 `userDecision`）。
 - RoutineCore：新选项 `dataCore`（Wave 2 传 `this.data`）、`proactiveEnabled`（属性可直接赋值——Wave 2 `/v1/settings` 改 `routine.proactiveEnabled` **不要 `stopTimer()`**！）、`environmentContext`/`environmentProvider`、`onProactiveTrigger`；新方法 `updateEnvironmentContext`、`exportRulesForSync`/`importRulesFromSync`。已修 `proactive_cooldown` 未来时间戳负差压制 bug。
+
+## W1-3 `fix/w1-plugin`（commit b983ae4，已合入 integration）
+- 插件 `entry`、能力脚本、模型均只在**每个插件独立的子进程** `plugin-host-child.mjs` 中 `import()` 运行；`plugin-sandbox-host.ts` 管理子进程生命周期、超时 SIGKILL、disable 终止在途 AbortController 与 model.dispose；管理器实现 `disposeModels()`（NodeRuntime.performStop 已调用它，停机即可清理）。
+- 子进程 `ctx` 清单（全 RPC 代理，不透出 vault/policy 活对象）：
+  - `pluginId/pluginDir/nodeId/capabilityId/signal`；`ctx.getConfig()` 同步快照；`ctx.setConfig(patch)`；`ctx.putSecret(value,label?)` → `plugin:<pluginId>:<safeLabel>`；`ctx.getSecret(ref)` 仅允许本插件逻辑 ref / 本插件 secret 配置 credentialRef / label 属本插件前缀的底层 ref，其余抛 `PIG_FORBIDDEN`。
+  - `ctx.services` 白名单方法：`provider.complete`、`memory.query`、`dataCore.{createObject,newVersion,search,getMeta,getObjectMeta,readObject,resolveRef,listVersions,getVersion}`、`chat.chat`、`routine.{listRules,getRules,addRoutine}`、`gateway.invoke`、`workflow.{createTask,executeTask,getTask}`，以及顶层 `fetch`（SSRF 防护）和注入的 `transcribeWav/asrTranscribe/ttsSynthesize/chatComplete`。
+  - **权限要求**：`provider.complete` 需 manifest 有 network/llm 权限；`dataCore` 写需 manifest `data:write`（Wave 2 P2 核对 6 个官方插件 manifest 权限声明齐全，尤其 web-clipper）；`memory.query` 需 memory 权限。`dataCore.createObject` 在脚本侧**务必 `await`**（脚本 async，走 IPC 快路径；只有不 await 的老同步脚本用法会走 loopback HTTP syncBridge + spawnSync 兼容桥）。
+  - 能力注册冲突保护：非本插件已有同名能力拒绝（`PIG_CAPABILITY_CONFLICT`），disable/teardown 只注销 `pluginId` 匹配记录。`version` 严格校验、未批安装写 `.pending/<version>` 不改现役目录、批准后 `approvePendingInstall` 或 `enable({approvePending:true})`、版本 ≤3。
+- **打包注意**：`plugin-host-child.mjs` 需同时复制到 `packages/runtime/dist/` 与绿色包/`dist-bundle` 的 `cli.mjs` 同级目录；若 `plugin-ecosystem` 的 `resolvePluginHostChildScript` 未查 `dist-bundle` 同级路径，S2 打包时补上同级回退。
+- **HTTP `/v1/plugins/install` 安全收口**（非 P2 范围，主代理在 integration 直接处理）：客户端 body 自报 `approvedBy` 不应直接等价于人批权限差集；非回环 approvePending 需 admin/本机确认。
