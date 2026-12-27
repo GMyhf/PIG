@@ -28,12 +28,31 @@ export function sha256Hex(input: string | Buffer | Uint8Array): string {
 
 export function collectSpecPermissions(spec: any): string[] {
   const set = new Set<string>();
-  const addList = (list: unknown) => {
+  const addList = (list: unknown, categoryPrefix?: string) => {
     if (Array.isArray(list)) {
-      for (const item of list) if (typeof item === 'string' && item) set.add(item);
+      for (const item of list) {
+        if (typeof item === 'string' && item) {
+          set.add(item);
+        } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const o = item as Record<string, unknown>;
+          const label = (typeof o.host === 'string' && o.host) || (typeof o.namespace === 'string' && o.namespace) || (typeof o.name === 'string' && o.name) || canonicalJsonStringify(o);
+          set.add(categoryPrefix ? `${categoryPrefix}:${label}` : String(label));
+        }
+      }
     }
   };
-  addList(spec?.permissions);
+  const collectPermissionsField = (p: unknown) => {
+    if (Array.isArray(p)) {
+      addList(p);
+    } else if (p && typeof p === 'object') {
+      for (const [category, val] of Object.entries(p as Record<string, unknown>)) {
+        if (Array.isArray(val)) addList(val, category);
+        else if (typeof val === 'string' && val) set.add(`${category}:${val}`);
+        else if (typeof val === 'boolean') set.add(`${category}:${val}`);
+      }
+    }
+  };
+  collectPermissionsField(spec?.permissions);
   addList(spec?.requiredPermissions);
   addList(spec?.requiredPermissionsSummary);
   if (Array.isArray(spec?.operations)) {
@@ -45,9 +64,45 @@ export function collectSpecPermissions(spec: any): string[] {
   return Array.from(set).sort();
 }
 
+function normalizeBaseUrl(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const trimmed = v.trim();
+  try {
+    const u = new URL(trimmed);
+    const pathPart = u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, '');
+    return `${u.protocol.toLowerCase()}//${u.host.toLowerCase()}${pathPart}${u.search || ''}`;
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+function extractAllowedHostsForDigest(spec: any): string[] {
+  const hosts = new Set<string>();
+  const addHost = (h: unknown) => {
+    if (typeof h !== 'string' || !h.trim()) return;
+    const raw = h.trim().toLowerCase();
+    try {
+      const u = new URL(raw.includes('://') ? raw : `https://${raw}`);
+      if (u.hostname) hosts.add(u.hostname);
+    } catch {
+      hosts.add(raw.split(':')[0].split('/')[0]);
+    }
+  };
+  for (const key of ['allowedHosts', 'networkAllowlist', 'allowedDomains']) {
+    const v = spec?.[key];
+    if (Array.isArray(v)) for (const item of v) addHost(typeof item === 'string' ? item : item?.host);
+  }
+  const netPerms = spec?.permissions?.network;
+  if (Array.isArray(netPerms)) for (const item of netPerms) addHost(typeof item === 'string' ? item : item?.host);
+  return Array.from(hosts).sort();
+}
+
 export function computePermissionsDigest(spec: any): string {
-  const permissions = collectSpecPermissions(spec);
-  const operations = (Array.isArray(spec?.operations) ? spec.operations : [])
+  const s = spec ?? {};
+  const permissions = collectSpecPermissions(s);
+  const objectPermissions =
+    s.permissions && typeof s.permissions === 'object' && !Array.isArray(s.permissions) ? s.permissions : undefined;
+  const operations = (Array.isArray(s.operations) ? s.operations : [])
     .map((op: any) => ({
       opId: String(op?.opId ?? ''),
       riskClass: String(op?.riskClass ?? ''),
@@ -56,7 +111,9 @@ export function computePermissionsDigest(spec: any): string {
         : [],
     }))
     .sort((a: { opId: string }, b: { opId: string }) => a.opId.localeCompare(b.opId));
-  return sha256Hex(canonicalJsonStringify({ permissions, operations }));
+  const baseUrl = normalizeBaseUrl(s.baseUrl ?? s.endpoint ?? s.network?.baseUrl);
+  const allowedHosts = extractAllowedHostsForDigest(s);
+  return sha256Hex(canonicalJsonStringify({ permissions, ...(objectPermissions ? { objectPermissions } : {}), operations, baseUrl, allowedHosts }));
 }
 
 const VALID_KINDS = new Set(['api', 'browser', 'cli', 'os', 'file', 'notification', 'device']);

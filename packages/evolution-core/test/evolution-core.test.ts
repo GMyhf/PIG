@@ -191,7 +191,7 @@ describe('EvolutionCore proposal lifecycle & sandbox test gate (no node:vm)', ()
       }
     }
 
-    const rb = evo.rollback('evo-conn');
+    const rb = await evo.rollback('evo-conn');
     expect(rb.ok).toBe(true);
     expect(rb.autoUpdateHold).toBe(true);
     expect(rb.rolledBackTo).not.toBeNull();
@@ -247,11 +247,19 @@ describe('EvolutionCore L1/L2/L3 self-healing, OAuth single-flight & Skill draft
     expect(rb1.autoUpdateHold).toBe(true);
     expect(evo.getAutoUpdateHold('c-rate')).toBe(true);
 
-    // Consecutive crashes >= 3 even before sample count 10
+    // Consecutive crashes >= 3 even before sample count 10 (only explicit crashed / crash codes count)
     const evo2 = new EvolutionCore({ db, dataDir });
-    expect(evo2.recordConnectorOutcome({ connectorId: 'c-crash', opId: 'fetch', ok: false }).action).toBe('continue');
-    expect(evo2.recordConnectorOutcome({ connectorId: 'c-crash', opId: 'fetch', ok: false }).action).toBe('continue');
-    const crashRb = evo2.recordConnectorOutcome({ connectorId: 'c-crash', opId: 'fetch', ok: false });
+    // Plain business failures do NOT increment consecutive_crashes or trigger crash rollback:
+    for (let i = 0; i < 3; i++) {
+      expect(evo2.recordConnectorOutcome({ connectorId: 'c-plain-fail', opId: 'fetch', ok: false, errorCode: 'UPSTREAM_CHANGED' }).action).toBe('continue');
+    }
+    const plainRow = db.raw.prepare('SELECT consecutive_crashes, failures FROM evo_metrics WHERE connector_id = ? AND op_id = ?').get('c-plain-fail', 'fetch') as any;
+    expect(plainRow.consecutive_crashes).toBe(0);
+    expect(plainRow.failures).toBe(3);
+
+    expect(evo2.recordConnectorOutcome({ connectorId: 'c-crash', opId: 'fetch', ok: false, crashed: true, errorCode: 'TIER_P_CRASHED' }).action).toBe('continue');
+    expect(evo2.recordConnectorOutcome({ connectorId: 'c-crash', opId: 'fetch', ok: false, crashed: true, errorCode: 'TIER_P_CRASHED' }).action).toBe('continue');
+    const crashRb = evo2.recordConnectorOutcome({ connectorId: 'c-crash', opId: 'fetch', ok: false, crashed: true, errorCode: 'TIER_P_CRASHED' });
     expect(crashRb.action).toBe('rolled_back');
     expect(crashRb.autoUpdateHold).toBe(true);
 

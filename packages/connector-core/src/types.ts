@@ -46,10 +46,12 @@ export const AuthSpecSchema = z
 
 export const RateLimitSchema = z
   .object({
-    limit: z.number().positive().optional(),
-    maxRequests: z.number().positive().optional(),
-    requests: z.number().positive().optional(),
+    maxCalls: z.number().int().nonnegative().optional(),
+    limit: z.number().nonnegative().optional(),
+    maxRequests: z.number().nonnegative().optional(),
+    requests: z.number().nonnegative().optional(),
     windowMs: z.number().positive(),
+    burst: z.number().int().positive().optional(),
   })
   .passthrough();
 
@@ -69,18 +71,46 @@ export const OperationSpecSchema = z
   })
   .passthrough();
 
+export const PollIntervalSchema = z.union([
+  z.number().positive(),
+  z
+    .object({
+      min: z.number().positive(),
+      max: z.number().positive(),
+      default: z.number().positive(),
+    })
+    .superRefine((val, ctx) => {
+      if (val.min > val.max) {
+        ctx.addIssue({ code: 'custom', message: 'pollIntervalMs.min 不能大于 max', path: ['min'] });
+      }
+      if (val.default < val.min || val.default > val.max) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'pollIntervalMs.default 必须满足 min <= default <= max',
+          path: ['default'],
+        });
+      }
+    }),
+]);
+
 export const EventSpecSchema = z
   .object({
     eventSourceId: z.string(),
     eventType: z.string(),
     payloadSchema: z.any().optional(),
     delivery: z.enum(['poll', 'push_callback', 'subscription']),
-    pollIntervalMs: z.number().positive().optional(),
+    pollIntervalMs: PollIntervalSchema.optional(),
     resumeSupport: z.enum(['cursor', 'since_time', 'none']).default('none'),
     requiredPermissions: z.array(z.string()).default([]),
     networkDependency: NetworkDependencySchema.default('online_optional'),
   })
-  .passthrough();
+  .passthrough()
+  .superRefine((val, ctx) => {
+    const p = val.pollIntervalMs;
+    if (p && typeof p === 'object' && (p.min > p.max || p.default < p.min || p.default > p.max)) {
+      ctx.addIssue({ code: 'custom', message: 'pollIntervalMs 必须满足 min <= default <= max', path: ['pollIntervalMs'] });
+    }
+  });
 
 export const ErrorTaxonomyEntrySchema = z
   .object({
@@ -137,6 +167,8 @@ export type ConnectorResult =
         retryAfterMs?: number;
         messageSafe: string;
         detailRef?: string;
+        crashed?: boolean;
+        uncertainOutcome?: boolean;
       };
     };
 
