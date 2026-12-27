@@ -167,6 +167,21 @@ const BUILTIN_ROLES: Array<Omit<AgentRole, 'createdAt'>> = [
   },
 ];
 
+const EXTERNAL_TAINT_TOOL_PREFIXES = ['web.', 'mail.', 'rss.', 'connector.'];
+const EXTERNAL_TAINT_TOOL_EXACT = new Set(['search.query']);
+const EXTERNAL_SOURCE_MODES = new Set([
+  'live_api',
+  'remote_url',
+  'web',
+  'remote',
+  'external',
+  'online_live',
+  'live',
+  'web_search',
+  'rss_feed',
+  'email',
+]);
+
 interface PendingTool {
   toolName: string;
   toolInput: any;
@@ -372,6 +387,11 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
         name: 'agent_sessions_max_tool_calls',
         sql: `ALTER TABLE agent_sessions ADD COLUMN max_tool_calls INTEGER;`,
       },
+      {
+        version: 6104,
+        name: 'agent_sessions_taint_sources',
+        sql: `ALTER TABLE agent_sessions ADD COLUMN taint_sources_json TEXT NOT NULL DEFAULT '[]';`,
+      },
     ]);
     this.registerBuiltinRoles();
   }
@@ -508,6 +528,7 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
       consecutiveErrors: Number(row.consecutive_errors ?? 0),
       lastReason: row.last_reason ?? null,
       deferredReason: row.deferred_reason ?? null,
+      taintSources: safeJsonParseLocal(row.taint_sources_json, [] as string[]) ?? [],
     };
     this.db.raw
       .prepare(
@@ -812,6 +833,14 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
          VALUES (?, ?, ?, ?, ?, ?, 'running', NULL, ?)`,
       )
       .run(delegationId, parentRow ? input.parentSessionId! : null, childSessionId, roleId, goal, depth, now);
+    if (parentRow) {
+      const inheritedTaint = this.getTaintSources(String(parentRow.session_id));
+      if (inheritedTaint.length > 0) {
+        this.db.raw
+          .prepare('UPDATE agent_sessions SET taint_sources_json = ? WHERE session_id = ?')
+          .run(JSON.stringify(inheritedTaint), childSessionId);
+      }
+    }
     this.publishEvent('ai.pig.agent.delegation.started', childSessionId, {
       delegationId,
       parentSessionId: input.parentSessionId ?? null,
@@ -1049,6 +1078,7 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
             caller: opts?.caller ?? (row.caller_json ? JSON.parse(String(row.caller_json)) : undefined),
             signal: opts?.signal,
             permitTicket: opts?.permitTicket,
+            ...this.buildTaintInvokeFields(sessionId),
           });
           this.recordToolSuccess(sessionId, pending.toolName, result);
           this.clearPendingTool(sessionId);
@@ -1145,7 +1175,66 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
     return `<untrusted_tool_result tool="${toolName}">\n${truncated}\n</untrusted_tool_result>`;
   }
 
+  /** 判断工具结果是否携带外部不可信内容；命中则返回污点来源标签，否则返回 null。 */
+  private detectExternalToolTaint(toolName: string, result: unknown): string | null {
+    if (result && typeof result === 'object') {
+      const r = result as Record<string, any>;
+      if (r.meta?.untrustedContent === true) return `${toolName}:meta.untrustedContent`;
+      if (r.untrustedContent === true || r.output?.untrustedContent === true) return `${toolName}:untrustedContent`;
+      const trust = r.trust ?? r.meta?.trust ?? r.trustLevel ?? r.meta?.trustLevel;
+      if (trust === 'untrusted') return `${toolName}:trust=untrusted`;
+      const sourceMode = String(r.sourceMode ?? r.meta?.sourceMode ?? r.output?.sourceMode ?? '').toLowerCase();
+      if (sourceMode && EXTERNAL_SOURCE_MODES.has(sourceMode)) return `${toolName}:sourceMode=${sourceMode}`;
+    }
+    if (EXTERNAL_TAINT_TOOL_PREFIXES.some((p) => toolName.startsWith(p)) || EXTERNAL_TAINT_TOOL_EXACT.has(toolName)) {
+      return `${toolName}:external_tool`;
+    }
+    const raw = safeJson(result);
+    if (raw.includes('<untrusted_external_data>')) return `${toolName}:untrusted_external_data_tag`;
+    if (toolName === 'memory.query' && /"(?:sourceKind|sourceType|origin)"\s*:\s*"(?:external|web|imported)"/i.test(raw)) {
+      return `${toolName}:external_imported_memory`;
+    }
+    return null;
+  }
+
+  private getTaintSources(sessionId: string): string[] {
+    try {
+      const row = this.getRow(sessionId);
+      const parsed = safeJsonParseLocal(row.taint_sources_json, [] as string[]);
+      return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private markSessionTainted(sessionId: string, source: string): void {
+    const cur = this.getTaintSources(sessionId);
+    if (cur.includes(source)) return;
+    const next = [...cur, source].slice(-32);
+    this.db.raw
+      .prepare('UPDATE agent_sessions SET taint_sources_json = ? WHERE session_id = ?')
+      .run(JSON.stringify(next), sessionId);
+  }
+
+  /** 会话存在外部内容污点时，为 Gateway 调用构造污点上下文（Policy detectUntrustedTaint 识别路径）。 */
+  private buildTaintInvokeFields(sessionId: string): { paramsContainUntrusted: true; context: Record<string, unknown> } | Record<string, never> {
+    const taintSources = this.getTaintSources(sessionId);
+    if (taintSources.length === 0) return {};
+    return {
+      paramsContainUntrusted: true,
+      context: {
+        paramsContainUntrusted: true,
+        tainted: true,
+        taint: 'untrusted',
+        trustLevel: 'untrusted',
+        taintSources,
+      },
+    };
+  }
+
   private recordToolSuccess(sessionId: string, toolName: string, result: unknown): void {
+    const taintSource = this.detectExternalToolTaint(toolName, result);
+    if (taintSource) this.markSessionTainted(sessionId, taintSource);
     this.appendMessage(sessionId, 'user', this.formatObservation(toolName, safeJson(result)));
     this.db.raw
       .prepare(
@@ -1494,6 +1583,7 @@ ALTER TABLE agent_sessions ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0;
           const result = await this.gateway.invoke(toolName, decision.toolInput ?? {}, {
             caller: opts.caller ?? (row.caller_json ? JSON.parse(String(row.caller_json)) : undefined),
             signal: opts.signal,
+            ...this.buildTaintInvokeFields(sessionId),
           });
           this.recordToolSuccess(sessionId, toolName, result);
         } catch (err: any) {
