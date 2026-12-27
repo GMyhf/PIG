@@ -9,6 +9,10 @@ export const TaskComputeProfileSchema = z.object({
   requiredCapabilities: z.array(z.string()),
   estimatedMemoryMb: z.number().int().positive(),
   estimatedDurationSec: z.object({ min: z.number(), expected: z.number(), max: z.number() }),
+  /** Calc computeProfile 兼容别名（与 estimatedMemoryMb 同值）。 */
+  memoryMb: z.number().int().positive().optional(),
+  /** Calc computeProfile 兼容字段（数值秒，等于 estimatedDurationSec.expected）。 */
+  expectedDurationSec: z.number().positive().optional(),
   offlineRequirement: z.enum(['must_offline', 'offline_preferred', 'online_required']),
   sensitivityLevel: z.number().int().min(0).max(3),
   dataFlow: z.union([
@@ -49,6 +53,7 @@ export interface DecomposeTaskInput {
   contextSummary?: string;
   availableCapabilities?: string[];
   allowLlm?: boolean;
+  dataFlow?: string;
 }
 
 export interface DecomposeTaskResult {
@@ -102,13 +107,30 @@ export function topologicalStepOrder(steps: Array<{ id: string; dependsOn: strin
 
 export class AnalysisCore {
   private provider?: any;
-  constructor(opts: { provider?: any } = {}) {
+  private dataFlowDefault?: string;
+  private lastTaskComputeProfile: TaskComputeProfile | null = null;
+  constructor(opts: { provider?: any; dataFlow?: string } = {}) {
     this.provider = opts.provider;
+    this.dataFlowDefault = opts.dataFlow;
   }
 
-  async analyzeRequirement(text: string, opts?: { preferLocalOnly?: boolean; allowLlm?: boolean }): Promise<TaskComputeProfile> {
+  setProvider(provider: any): void { this.provider = provider; }
+
+  /** 最近一次真实 decomposeTask/analyzeRequirement 任务画像（供 Core Inspector 查询，非固定样例）。 */
+  getLastTaskComputeProfile(): TaskComputeProfile | null {
+    return this.lastTaskComputeProfile ? { ...this.lastTaskComputeProfile } : null;
+  }
+
+  private rememberProfile<T extends { computeProfile: TaskComputeProfile } | TaskComputeProfile>(result: T): T {
+    const p = (result as { computeProfile?: TaskComputeProfile })?.computeProfile ?? (result as TaskComputeProfile);
+    if (p && typeof p === 'object' && p.computeClass) this.lastTaskComputeProfile = { ...p };
+    return result;
+  }
+
+  async analyzeRequirement(text: string, opts?: { preferLocalOnly?: boolean; allowLlm?: boolean; dataFlow?: string }): Promise<TaskComputeProfile> {
     if (opts?.allowLlm !== false && this.provider?.complete) {
       try {
+        const df = opts?.dataFlow ?? this.dataFlowDefault;
         const res = await Promise.race([
           this.provider.complete({
             messages: [
@@ -116,20 +138,37 @@ export class AnalysisCore {
               { role: 'user', content: text },
             ],
             maxTokens: 500,
+            ...(df !== undefined ? { dataFlow: df } : {}),
           }),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('analysis timeout')), 8000)),
         ]);
         const raw = String(res?.content || '');
         const m = raw.match(/\{[\s\S]*\}/);
         if (m) {
-          const parsed = TaskComputeProfileSchema.safeParse({ ...JSON.parse(m[0]), dataFlow: 'owned_nodes_only', source: 'llm' });
-          if (parsed.success) return parsed.data;
+          const rawObj = JSON.parse(m[0]);
+          const durationObj = rawObj.estimatedDurationSec;
+          const expSec = typeof durationObj === 'object' && durationObj !== null
+            ? Number(durationObj.expected ?? durationObj.min ?? 30)
+            : Number(durationObj ?? rawObj.expectedDurationSec ?? 30);
+          const parsed = TaskComputeProfileSchema.safeParse({
+            ...rawObj,
+            estimatedMemoryMb: Number(rawObj.estimatedMemoryMb ?? rawObj.memoryMb ?? 512),
+            estimatedDurationSec: typeof durationObj === 'object' && durationObj !== null
+              ? durationObj
+              : { min: expSec, expected: expSec, max: Math.max(expSec, expSec * 2) },
+            memoryMb: Number(rawObj.memoryMb ?? rawObj.estimatedMemoryMb ?? 512),
+            expectedDurationSec: Number.isFinite(expSec) && expSec > 0 ? expSec : 30,
+            offlineRequirement: rawObj.offlineRequirement === 'online_required' ? 'offline_preferred' : (rawObj.offlineRequirement ?? 'offline_preferred'),
+            dataFlow: rawObj.dataFlow ?? 'owned_nodes_only',
+            source: 'llm',
+          });
+          if (parsed.success) return this.rememberProfile(parsed.data);
         }
       } catch {
         // 静默回退确定性规则
       }
     }
-    return this.deterministicProfile(text, opts);
+    return this.rememberProfile(this.deterministicProfile(text, opts));
   }
 
   deterministicProfile(text: string, opts?: { preferLocalOnly?: boolean }): TaskComputeProfile {
@@ -167,7 +206,9 @@ export class AnalysisCore {
       requiredCapabilities: Array.from(new Set(requiredCapabilities)),
       estimatedMemoryMb: memMap[computeClass],
       estimatedDurationSec: durationMap,
-      offlineRequirement: sensitive ? 'offline_preferred' : 'online_required',
+      memoryMb: memMap[computeClass],
+      expectedDurationSec: durationMap.expected,
+      offlineRequirement: 'offline_preferred',
       sensitivityLevel,
       dataFlow: 'owned_nodes_only',
       needsLlm: !requiredCapabilities.length || !/纯本地/.test(text),
@@ -194,6 +235,7 @@ export class AnalysisCore {
         const capHint = input.availableCapabilities?.length
           ? `可调用能力 capabilityId 列表：${input.availableCapabilities.join(', ')}。优先使用列表中的能力，不匹配时可省略 capabilityId。`
           : '未提供可用能力清单，可按常识给出可能的 capabilityId 或留空。';
+        const df = input.dataFlow ?? this.dataFlowDefault;
         const res = await Promise.race([
           this.provider.complete({
             messages: [
@@ -213,6 +255,7 @@ export class AnalysisCore {
             ],
             maxTokens: 1200,
             temperature: 0.1,
+            ...(df !== undefined ? { dataFlow: df } : {}),
           }),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('decompose timeout')), 20000)),
         ]);
@@ -249,13 +292,14 @@ export class AnalysisCore {
                   computeProfile: profile,
                 };
               });
-              return {
+              const llmResult: DecomposeTaskResult = {
                 goal: p.goal,
                 steps: normalized,
                 rationale: p.rationale || '由 LLM 前置拆解并通过 Schema 与 DAG 拓扑校验',
                 computeProfile: this.deterministicProfile(text),
                 source: 'llm',
               };
+              return this.rememberProfile(llmResult);
             }
           }
         }
@@ -263,7 +307,7 @@ export class AnalysisCore {
         // 静默回退确定性拆解
       }
     }
-    return fallback();
+    return this.rememberProfile(fallback());
   }
 
   /** 确定性多步拆解：按分号/然后/接着/并且/步骤编号/换行切分，识别串行依赖与并行独立项、审批与副作用。 */
