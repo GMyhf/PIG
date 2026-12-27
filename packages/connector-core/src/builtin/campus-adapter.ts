@@ -87,6 +87,166 @@ function extractToken(secret: unknown): string | null {
   return null;
 }
 
+/** 收集秘密对象内所有字符串叶子（用于响应回显扫描脱敏）。 */
+function collectSecretStringsLocal(secret: unknown): string[] {
+  const out = new Set<string>();
+  const visit = (v: unknown, depth: number): void => {
+    if (depth > 8 || v === null || v === undefined) return;
+    if (typeof v === 'string') {
+      if (v.length >= 4) out.add(v);
+    } else if (Array.isArray(v)) {
+      for (const x of v) visit(x, depth + 1);
+    } else if (typeof v === 'object') {
+      for (const val of Object.values(v as Record<string, unknown>)) visit(val, depth + 1);
+    }
+  };
+  visit(secret, 0);
+  return Array.from(out);
+}
+
+/** 扩展秘密形态：原值、token、base64 / base64url 编码及注入后的完整 Header 值。 */
+function buildSecretRedactionSet(secret: unknown, token: string | null, headers: Record<string, string>): string[] {
+  const set = new Set<string>(collectSecretStringsLocal(secret));
+  if (token) set.add(token);
+  for (const s of Array.from(set)) {
+    if (s.length > 4096) continue;
+    try {
+      const b64 = Buffer.from(s, 'utf8').toString('base64');
+      if (b64) set.add(b64);
+      const b64url = Buffer.from(s, 'utf8').toString('base64url');
+      if (b64url) set.add(b64url);
+    } catch {
+      // ignore encoding failure
+    }
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() !== 'accept' && v) set.add(v);
+  }
+  return Array.from(set).filter((s) => s && s.length >= 4);
+}
+
+const REDACTED_SECRET_PLACEHOLDER = '[REDACTED_SECRET]';
+
+function redactStringValue(text: string, secretStrings: string[], vault?: any): string {
+  if (!text) return text;
+  // 剥离 URL userinfo 凭据信息（user:pass@）
+  let out = text.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+)@/g, '$1[REDACTED]@');
+  const sorted = [...secretStrings].sort((a, b) => b.length - a.length);
+  if (vault && typeof vault.redactSecrets === 'function') {
+    try {
+      out = vault.redactSecrets(out, sorted);
+    } catch {
+      // fall through to local redaction
+    }
+  }
+  for (const s of sorted) {
+    if (s && out.includes(s)) out = out.split(s).join(REDACTED_SECRET_PLACEHOLDER);
+  }
+  return out;
+}
+
+function redactValueDeep<T>(value: T, secretStrings: string[], vault?: any): T {
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return redactStringValue(v, secretStrings, vault);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        out[redactStringValue(k, secretStrings, vault)] = walk(val);
+      }
+      return out;
+    }
+    return v;
+  };
+  return walk(value) as T;
+}
+
+const SENSITIVE_RESPONSE_HEADERS = new Set([
+  'set-cookie',
+  'cookie',
+  'authorization',
+  'proxy-authorization',
+  'www-authenticate',
+  'proxy-authenticate',
+]);
+
+function sanitizeResponseHeaders(headers: Headers, secretStrings: string[], vault?: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((val, key) => {
+    if (SENSITIVE_RESPONSE_HEADERS.has(key.toLowerCase())) return;
+    out[key] = redactStringValue(val, secretStrings, vault);
+  });
+  return out;
+}
+
+function hostMatchesRule(hostname: string, rawRule: unknown): boolean {
+  if (typeof rawRule !== 'string') return false;
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  let r = rawRule.trim().toLowerCase();
+  if (!r) return false;
+  r = r.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0].split('?')[0].split('#')[0];
+  r = r.replace(/^\*\./, '').replace(/^\.+/, '').replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  if (r.includes(':') && !r.includes(']')) r = r.split(':')[0]!;
+  if (!r) return false;
+  return h === r || h.endsWith(`.${r}`);
+}
+
+/** 非回环私网 / 链路本地 / 云元数据 IP（带凭据时禁止访问；元数据端点始终禁止）。 */
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h === '::1') return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^::ffff:127\./.test(h)) return true;
+  return false;
+}
+
+function isMetadataHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return (
+    h === '169.254.169.254' ||
+    h === '169.254.170.2' ||
+    h === '100.100.100.200' ||
+    h === 'metadata.google.internal' ||
+    h === 'metadata' ||
+    h.endsWith('.metadata.google.internal')
+  );
+}
+
+function isNonLoopbackPrivateOrMetadataIp(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isMetadataHost(h)) return true;
+  if (isLoopbackHost(h)) return false;
+  if (h.includes(':')) {
+    // IPv6: unspecified, ULA fc00::/7 (fc/fd), link-local fe80::/10, IPv4-mapped private
+    if (h === '::' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe8') || h.startsWith('fe9') || h.startsWith('fea') || h.startsWith('feb')) return true;
+    const mapped = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isNonLoopbackPrivateOrMetadataIp(mapped[1]!);
+    return false;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
+    const [a, b] = h.split('.').map(Number);
+    if (a === 0 || a === 10) return true;
+    if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true; // link-local
+    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && b !== undefined && (b === 18 || b === 19)) return true;
+  }
+  return false;
+}
+
+function safeSourceUrl(targetUrl: string, secretStrings: string[], vault?: any): string {
+  try {
+    const u = new URL(targetUrl);
+    u.username = '';
+    u.password = '';
+    return redactStringValue(u.toString(), secretStrings, vault);
+  } catch {
+    return redactStringValue(String(targetUrl ?? '').replace(/\/\/[^/\s@]+@/g, '//[REDACTED]@'), secretStrings, vault);
+  }
+}
+
 function extractItems(parsed: unknown): any[] {
   if (Array.isArray(parsed)) return parsed;
   if (parsed && typeof parsed === 'object') {
@@ -175,15 +335,62 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
     return filtered.slice(0, Math.max(1, Math.min(100, limit ?? 20)));
   };
 
-  function isHostAllowed(targetUrl: string): boolean {
-    const list = options.allowedHosts;
-    if (!Array.isArray(list) || list.length === 0) return true;
+  function checkTargetAllowed(
+    targetUrl: string,
+    needsCredential: boolean,
+  ): { ok: true } | { ok: false; code: string; message: string } {
+    let u: URL;
     try {
-      const u = new URL(targetUrl);
-      return list.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`));
+      u = new URL(targetUrl);
     } catch {
-      return false;
+      return { ok: false, code: 'INVALID_ARGUMENT', message: 'baseUrl 或请求 URL 格式无效' };
     }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return { ok: false, code: 'INVALID_ARGUMENT', message: '仅允许 http/https 协议的请求目标' };
+    }
+    if (isMetadataHost(u.hostname)) {
+      return { ok: false, code: 'FORBIDDEN', message: '禁止访问云元数据地址' };
+    }
+
+    const list = Array.isArray(options.allowedHosts) ? options.allowedHosts.filter((h) => typeof h === 'string' && h.trim()) : [];
+    const inAllowedHosts = list.some((h) => hostMatchesRule(u.hostname, h));
+    let baseUrlObj: URL | undefined;
+    try {
+      if (baseUrl) baseUrlObj = new URL(baseUrl);
+    } catch {
+      baseUrlObj = undefined;
+    }
+    const sameOriginAsBase = Boolean(baseUrlObj && (baseUrlObj!.protocol === 'http:' || baseUrlObj!.protocol === 'https:') && u.origin === baseUrlObj!.origin);
+
+    if (needsCredential) {
+      if (!baseUrlObj && list.length === 0) {
+        return {
+          ok: false,
+          code: 'FORBIDDEN',
+          message: '连接器需要注入凭据但未配置 baseUrl 或 allowedHosts 白名单，拒绝携带凭据请求',
+        };
+      }
+      if (!sameOriginAsBase && !inAllowedHosts) {
+        return {
+          ok: false,
+          code: 'FORBIDDEN',
+          message: '目标主机不在连接器 baseUrl 同源或 allowedHosts 白名单内，拒绝携带凭据访问',
+        };
+      }
+      if (isNonLoopbackPrivateOrMetadataIp(u.hostname)) {
+        return {
+          ok: false,
+          code: 'FORBIDDEN',
+          message: '凭据注入模式下禁止访问非回环私网或链路本地 IP 目标（SSRF 防护）',
+        };
+      }
+      return { ok: true };
+    }
+
+    if (list.length > 0 && !inAllowedHosts) {
+      return { ok: false, code: 'FORBIDDEN', message: '目标主机不在连接器 allowedHosts 白名单内' };
+    }
+    return { ok: true };
   }
 
   function getFixtureItems(): any[] {
@@ -205,6 +412,23 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
     spec,
     listCapabilityDescriptors: () => buildCapabilityDescriptors(spec as any),
     async execute(ctx, opId, input: any): Promise<ConnectorResult> {
+      const configuredCredRef =
+        typeof options.credentialRef === 'string' && options.credentialRef.trim()
+          ? options.credentialRef.trim()
+          : undefined;
+      if (input && typeof input === 'object' && input.credentialRef !== undefined && input.credentialRef !== null && input.credentialRef !== '') {
+        if (typeof input.credentialRef !== 'string' || input.credentialRef !== configuredCredRef) {
+          return {
+            ok: false,
+            error: {
+              code: 'PIG_FORBIDDEN',
+              retryable: false,
+              messageSafe: '未授权 input.credentialRef：只能使用连接器已配置的凭据槽 credentialRef',
+            },
+          };
+        }
+      }
+
       if (opId === 'search') {
         const query = String(input?.query ?? input?.q ?? (typeof input === 'string' ? input : '')).trim();
         const limit = typeof input?.limit === 'number' ? input.limit : 20;
@@ -235,7 +459,21 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
         };
       }
 
+      const credRef = configuredCredRef;
+      const vault = options.vault ?? ctx?.vault;
+      const credentialWanted = Boolean(credRef);
+
       if (!baseUrl) {
+        if (credentialWanted) {
+          return {
+            ok: false,
+            error: {
+              code: 'FORBIDDEN',
+              retryable: false,
+              messageSafe: '连接器配置了 credentialRef 但未配置 baseUrl 或 allowedHosts 白名单，拒绝注入凭据请求',
+            },
+          };
+        }
         let items = getFixtureItems();
         lastPulledItems = items;
         if (opId === 'fetch_latest') {
@@ -282,20 +520,21 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
         };
       }
 
-      if (!isHostAllowed(targetUrl)) {
+      const hostCheck = checkTargetAllowed(targetUrl, credentialWanted);
+      if (hostCheck.ok === false) {
         return {
           ok: false,
-          error: { code: 'FORBIDDEN', retryable: false, messageSafe: '目标主机不在连接器 allowedHosts 白名单内' },
+          error: { code: hostCheck.code, retryable: false, messageSafe: hostCheck.message },
         };
       }
 
       const headers: Record<string, string> = { Accept: 'application/json' };
-      const vault = options.vault ?? ctx?.vault;
-      const credRef = input?.credentialRef ?? options.credentialRef;
+      const secretStrings: string[] = [];
       if (credRef && vault && typeof vault.getSecret === 'function') {
         try {
           const secret = await vault.getSecret(credRef);
           const token = extractToken(secret);
+          for (const s of buildSecretRedactionSet(secret, token, {})) secretStrings.push(s);
           if (token) {
             if (options.headerName) {
               headers[options.headerName] = token;
@@ -304,6 +543,9 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
             } else {
               headers.Authorization = `Bearer ${token}`;
             }
+          }
+          for (const s of buildSecretRedactionSet(secret, token, headers)) {
+            if (!secretStrings.includes(s)) secretStrings.push(s);
           }
         } catch {
           return {
@@ -325,6 +567,7 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
           method: 'GET',
           headers,
           signal: controller.signal,
+          redirect: 'error',
         });
         clearTimeout(timeoutTimer);
 
@@ -345,12 +588,15 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
               ...(Number.isFinite(retryAfterSec) && retryAfterSec !== undefined
                 ? { retryAfterMs: retryAfterSec * 1000 }
                 : {}),
-              messageSafe:
+              messageSafe: redactStringValue(
                 code === 'AUTH_EXPIRED'
                   ? '上游认证已失效（401）'
                   : code === 'RATE_LIMITED'
                     ? '上游限流（429）'
                     : `上游接口返回非预期状态码（${res.status}）`,
+                secretStrings,
+                vault,
+              ),
             },
           };
         }
@@ -362,24 +608,31 @@ export function createCampusConnector(options: CampusConnectorOptions): Connecto
         } catch {
           return {
             ok: false,
-            error: { code: 'UPSTREAM_CHANGED', retryable: false, messageSafe: '上游响应不是合法 JSON，疑似页面结构变化' },
+            error: {
+              code: 'UPSTREAM_CHANGED',
+              retryable: false,
+              messageSafe: redactStringValue('上游响应不是合法 JSON，疑似页面结构变化', secretStrings, vault),
+            },
           };
         }
 
-        const items = extractItems(parsed);
+        const redactedParsed = redactValueDeep(parsed, secretStrings, vault);
+        const items = extractItems(redactedParsed);
         lastPulledItems = items;
+        const safeHeaders = sanitizeResponseHeaders(res.headers, secretStrings, vault);
         return {
           ok: true,
           output: {
             items,
             count: items.length,
-            raw: parsed,
+            raw: redactedParsed,
             platform,
+            headers: safeHeaders,
           },
           meta: {
             sourceMode: 'live_api',
             mode: 'live_api',
-            sourceUrl: targetUrl,
+            sourceUrl: safeSourceUrl(targetUrl, secretStrings, vault),
             externalParam,
             fetchedAt: new Date().toISOString(),
             untrustedContent: true,
