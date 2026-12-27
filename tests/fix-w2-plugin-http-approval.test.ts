@@ -11,6 +11,15 @@ afterEach(async () => {
   while (dirs.length) { try { fs.rmSync(dirs.pop()!, { recursive: true, force: true }); } catch {} }
 });
 
+function nonLoopbackIpv4(): string {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const n of list || []) {
+      if (n.family === 'IPv4' && !n.internal && n.address !== '127.0.0.1') return n.address;
+    }
+  }
+  return '127.0.0.1';
+}
+
 describe('plugin HTTP permission approval binding', () => {
   it('does not accept spoofed approvedBy from non-loopback clients to activate pending permissions', async () => {
     const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-plugin-http-'));
@@ -39,10 +48,9 @@ describe('plugin HTTP permission approval binding', () => {
     rts.push(rt);
     await rt.start();
     const srv = await rt.startHttpServer(0, '0.0.0.0');
-    const lanBase = `http://192.0.2.10:${srv.port}`;
+    const lanBase = `http://${nonLoopbackIpv4()}:${srv.port}`;
     const loopBase = `http://127.0.0.1:${srv.port}`;
 
-    // Pair a mobile device with plugins:manage (not admin) via loopback.
     const p: any = await (await fetch(`${loopBase}/v1/mobile/pair/start`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scopes: ['plugins:manage'] }),
     })).json();
@@ -51,16 +59,13 @@ describe('plugin HTTP permission approval binding', () => {
     })).json();
     const bearer = { authorization: `Bearer ${c.deviceToken}` };
 
-    // Non-loopback install with spoofed approvedBy='admin' and no approvePermissions consent must NOT auto-approve sensitive diff.
     const ins = await fetch(`${lanBase}/v1/plugins/install`, {
       method: 'POST', headers: { 'content-type': 'application/json', ...bearer },
       body: JSON.stringify({ dir: extDir, approvedBy: 'forged-admin', autoApprovePermissions: true }),
     });
     const insBody: any = await ins.json();
     expect(ins.status).toBeLessThan(500);
-    // Either pending approval required (requiresApproval) or installed only if manager treats permissions non-sensitive; must not use forged string.
     if (insBody.requiresApproval || insBody.status === 'requiresApproval' || insBody.ok === false) {
-      // Approve with explicit device consent via approve-pending endpoint using server-bound identity.
       const ap = await fetch(`${lanBase}/v1/plugins/approve-pending`, {
         method: 'POST', headers: { 'content-type': 'application/json', ...bearer },
         body: JSON.stringify({ pluginId: 'ext.httpperm' }),

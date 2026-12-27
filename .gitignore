@@ -58,3 +58,4 @@ platforms/harmonyos/local.properties
 platforms/android/local.properties
 platforms/android/.gradle/
 platforms/android/**/build/
+docs/impl/last-vitest-output.txt
