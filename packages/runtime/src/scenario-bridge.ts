@@ -3,7 +3,7 @@
  *
  * 与 scenarios.ts 的固定演示断言不同，本引擎：
  *  1. 每次基于实时 CapabilityRegistry 与 plugins/official/**\/pig-plugin.json（含 pluginEcosystem 目录）动态绑定能力；
- *  2. 首选官方插件能力缺失时，通过 pluginEcosystem.ensureEnabled(pluginId, { approvedBy: 'scenario-bridge' }) 自动安装启用并重新绑定；
+ *  2. 首选官方插件能力缺失时，通过 pluginEcosystem.ensureEnabled(pluginId) 默认权限策略自动安装启用并重新绑定（不伪造 approvedBy 代批；需审批时如实说明）；
  *  3. 每次执行走真实 WorkflowEngine.createTask + executeTask DAG（临时注册的 transform handler 内完成能力网关调用与多步映射，如实记录 trace）；
  *  4. 严格识别返回值中的 mock_fixture / sourceMode==='mock_fixture' / mock===true / isMock===true / simulated / configured:false，
  *     一旦命中或显式使用沙箱夹具，步骤标 mockOrFixture=true 且整体 bridgeMode 绝不返回 autonomous_full；
@@ -65,15 +65,18 @@ export interface ScenarioBridgePlan {
     sideEffectClass?: string;
   }>;
   rationale: string;
+  autoEnsurePendingApproval?: Array<{ pluginId: string; reason: string }>;
 }
 
 export interface ScenarioBridgeStepTrace {
   stepId: string;
   title: string;
   capabilityId?: string;
+  providerType?: string;
   status: string;
   deliveryClass?: string;
   pluginId?: string;
+  sideEffectClass?: string;
   durationMs?: number;
   outputSummary?: string;
   mockOrFixture?: boolean;
@@ -84,12 +87,18 @@ export interface ScenarioBridgeExecutionResult {
   runId: string;
   scenarioId: number;
   scenarioTitle: string;
+  title?: string;
+  suite?: 'matrix_scenarios';
   bridgeMode: 'autonomous_full' | 'bridged_with_sandbox_fixture';
+  bridgeModeNote?: string;
   status: 'succeeded' | 'partial' | 'failed' | 'paused_input_required';
   workflowTaskId?: string;
+  workflowStatus?: string;
   steps: ScenarioBridgeStepTrace[];
   summary: string;
   resultObjectRef?: string;
+  archiveFailed?: boolean;
+  archiveError?: string;
   missingExternalParams: string[];
   mockUsed: string[];
 }
@@ -132,6 +141,7 @@ interface ScenarioMeta {
 interface StepHandlerResult {
   value: any;
   capabilityId?: string;
+  providerType?: string;
   deliveryClass?: string;
   pluginId?: string;
   mockOrFixture?: boolean;
@@ -157,6 +167,8 @@ interface StepRunContext {
   plan: ScenarioBridgePlan;
   caller?: any;
   opts: { autoEnsurePlugins?: boolean; caller?: any; skipApprovalForLowRisk?: boolean };
+  nonFullReasons?: Set<string>;
+  bridgeNotes?: string[];
 }
 
 interface ActiveRunState {
@@ -173,6 +185,8 @@ interface ActiveRunState {
   mockSet: Set<string>;
   missingParams: Set<string>;
   paused: boolean;
+  nonFullReasons: Set<string>;
+  bridgeNotes: string[];
 }
 
 const SCENARIO_META: ScenarioMeta[] = [
@@ -269,7 +283,7 @@ const SCENARIO_META: ScenarioMeta[] = [
     description: '本地缓存通知按会话分组去重、应用白名单过滤与规则摘要（原文不出本机），经免打扰裁决后投送 Display 浮窗/收件箱。',
     requiredCores: ['Data', 'Display', 'Routine', 'Policy'],
     requiredCapabilities: ['display.sendNotification', 'routine.evaluateProactive', 'data.put_object'],
-    preferredPluginNamespaces: ['feishu.'], preferredPluginIdsHint: [],
+    preferredPluginNamespaces: ['notification.', 'display.'], preferredPluginIdsHint: [],
     pluginCaps: [],
     externalParamsNeeded: [],
     domainModel: 'NotificationItem(key,app,conversationId,text) + ConversationDigest + ProactiveDecision(channel,reason)',
@@ -293,7 +307,7 @@ const SCENARIO_META: ScenarioMeta[] = [
     requiredCapabilities: ['data.put_object', 'data.read_object', 'display.sendNotification'],
     preferredPluginNamespaces: [], preferredPluginIdsHint: [],
     pluginCaps: [],
-    externalParamsNeeded: [],
+    externalParamsNeeded: ['tablet_node_endpoint'],
     domainModel: 'DocumentObject + ObjectVersion(versionId,headVersionId) + DisplayPresentEvent(targetScreens,layoutProfile)',
     usesFixtureWhenNoExternal: false,
   },
@@ -543,7 +557,12 @@ export function detectMockOrFixtureIndicators(value: unknown): { isMock: boolean
     if (reasons.size >= 8 || visited++ > 2500 || depth > 8 || v === null || v === undefined) return;
     if (typeof v === 'string') {
       if (v === 'mock_fixture' || v.includes('mock_fixture')) reasons.add(`${keyHint || 'value'}=mock_fixture`);
+      else if (v === 'local_fixture') reasons.add(`${keyHint || 'value'}=local_fixture`);
       else if (v === 'simulated' || v.startsWith('simulated_')) reasons.add(`${keyHint || 'value'}=simulated`);
+      else if (v === 'simulated:true' || v.includes('simulated:true')) reasons.add(`${keyHint || 'value'}=simulated:true`);
+      else if (v === 'hash-fallback' || v.includes('pig-deterministic-hash-1024')) reasons.add(`${keyHint || 'value'}=hash-fallback`);
+      else if (v.includes('explicit-local-mock')) reasons.add(`${keyHint || 'value'}=explicit-local-mock`);
+      else if (v.includes('hash-fallback') && keyHint && /model|backend|provider|engine|sourceMode|capability|value/i.test(keyHint)) reasons.add(`${keyHint}=hash-fallback`);
       return;
     }
     if (typeof v !== 'object') return;
@@ -559,8 +578,10 @@ export function detectMockOrFixtureIndicators(value: unknown): { isMock: boolean
       else if (k === 'isMock' && val === true) reasons.add('isMock=true');
       else if (k === 'mockOrFixture' && val === true) reasons.add('mockOrFixture=true');
       else if (k === 'simulated' && Boolean(val)) reasons.add('simulated=true');
+      else if (k === 'hashFallback' && Boolean(val)) reasons.add('hashFallback=true');
+      else if (k === 'sampleAudioFixture' && Boolean(val)) reasons.add('sampleAudioFixture=true');
       else if (k === 'configured' && val === false) reasons.add('configured=false');
-      else if (k === 'sourceMode' && val === 'mock_fixture') reasons.add('sourceMode=mock_fixture');
+      else if (k === 'sourceMode' && (val === 'mock_fixture' || val === 'local_fixture')) reasons.add(`sourceMode=${String(val)}`);
       walk(val, depth + 1, k);
     }
   };
@@ -1108,6 +1129,7 @@ export class ScenarioBridgeEngine {
     const ensureNotes: string[] = [];
     const ensuredIds = new Set<string>();
     const autoEnsureFailedPlugins = new Set<string>();
+    const autoEnsurePendingApproval: Array<{ pluginId: string; reason: string }> = [];
 
     if (autoEnsure && typeof this.pluginEcosystem?.ensureEnabled === 'function') {
       for (const sp of suggestedPlugins) {
@@ -1119,13 +1141,18 @@ export class ScenarioBridgeEngine {
           || (meta.pluginCaps.length > 0 && info.capabilities.some((c) => meta.pluginCaps.includes(c)));
         if (!relevantMissing) continue;
         try {
-          const res = await this.pluginEcosystem.ensureEnabled(sp.pluginId, { approvedBy: 'scenario-bridge' });
-          if (res && res.ok === false) {
+          // 使用插件管理器默认权限策略（官方 bundled 包按官方策略放行；非白名单/权限差集交人批），绝不伪造 approvedBy 代批
+          const res = await this.pluginEcosystem.ensureEnabled(sp.pluginId);
+          const needsApproval = Boolean(res?.requiresApproval || res?.status === 'requires_approval' || res?.decision === 'require_approval');
+          if (needsApproval) {
+            autoEnsurePendingApproval.push({ pluginId: sp.pluginId, reason: String(res?.error || '权限差集或启用审批尚未获用户批准') });
+            ensureNotes.push(`插件 ${sp.pluginId} 需要用户权限审批，已保留待审批状态未代批。`);
+          } else if (res && res.ok === false) {
             autoEnsureFailedPlugins.add(sp.pluginId);
             ensureNotes.push(`自动启用 ${sp.pluginId} 未成功：${String(res.error || '未知原因')}`);
           } else {
             ensuredIds.add(sp.pluginId);
-            ensureNotes.push(`已自动调用 ensureEnabled(${sp.pluginId}, approvedBy='scenario-bridge')`);
+            ensureNotes.push(`已按默认权限策略调用 ensureEnabled(${sp.pluginId})`);
           }
         } catch (err: any) {
           autoEnsureFailedPlugins.add(sp.pluginId);
@@ -1197,6 +1224,7 @@ export class ScenarioBridgeEngine {
       externalParamsNeeded: [...meta.externalParamsNeeded],
       plannedSteps,
       rationale: rationaleParts.join(' '),
+      ...(autoEnsurePendingApproval.length ? { autoEnsurePendingApproval } : {}),
     };
   }
 
@@ -1234,10 +1262,22 @@ export class ScenarioBridgeEngine {
       stepId,
       title: def?.title ?? stepId,
       status: 'succeeded',
+      ...(def?.sideEffectClass ? { sideEffectClass: def.sideEffectClass } : {}),
+    };
+    const runCtx: StepRunContext = {
+      input: active.input,
+      outputs,
+      runId: active.runId,
+      plan: active.plan,
+      caller: active.caller,
+      opts: active.opts,
+      nonFullReasons: active.nonFullReasons,
+      bridgeNotes: active.bridgeNotes,
     };
     const finish = (entry: ScenarioBridgeStepTrace, value: any, extraStatus?: string, error?: string, summaryText?: string, mockOrFixture?: boolean) => {
       traceEntry.status = entry.status;
       if (entry.capabilityId !== undefined) traceEntry.capabilityId = entry.capabilityId;
+      if (entry.providerType !== undefined) traceEntry.providerType = entry.providerType;
       if (entry.deliveryClass !== undefined) traceEntry.deliveryClass = entry.deliveryClass;
       if (entry.pluginId !== undefined) traceEntry.pluginId = entry.pluginId;
       traceEntry.durationMs = Date.now() - started;
@@ -1246,38 +1286,45 @@ export class ScenarioBridgeEngine {
       if (entry.error) traceEntry.error = truncateText(entry.error, 300);
       active.stepsTrace.push(traceEntry);
       active.stepInternal.set(stepId, { value, status: extraStatus ?? traceEntry.status, error, summaryText, mockOrFixture: Boolean(mockOrFixture) });
-      return value;
     };
 
     if (!def) {
-      return finish({ ...traceEntry, status: 'failed', error: '未知桥接步骤', mockOrFixture: false }, { ok: false, error: 'unknown_step' });
+      finish({ ...traceEntry, status: 'failed', error: '未知桥接步骤', mockOrFixture: false }, { ok: false, error: 'unknown_step' });
+      return { ok: false, __bridgeStepFailed: true, __stepFailed: true, status: 'failed', stopWorkflow: true, code: 'PIG_INVALID_ARGUMENT', error: 'unknown_step' };
     }
 
     try {
-      const res = await def.run({ input: active.input, outputs, runId: active.runId, plan: active.plan, caller: active.caller, opts: active.opts });
-      const capId = res.capabilityId ?? def.capabilityId;
-      const rec = capId ? this.getCapRecord(capId) : undefined;
-      const dc = res.deliveryClass ?? (capId ? this.deliveryClassFor(capId, rec) : 'official_core');
-      const manifests = this.scanOfficialManifestsSync();
-      const manifestPlugin = capId ? [...manifests.values()].find((m) => m.capabilities.includes(capId))?.pluginId : undefined;
-      const pluginId = res.pluginId ?? (rec?.pluginId ? String(rec.pluginId) : manifestPlugin);
+      const res = await def.run(runCtx);
+      const rawCapId = res.capabilityId ?? def.capabilityId;
+      const isInternal = !rawCapId || String(rawCapId).startsWith('internal:');
+      const capId = isInternal ? (rawCapId ? String(rawCapId) : undefined) : String(rawCapId);
+      const rec = !isInternal && capId ? this.getCapRecord(capId) : undefined;
+      const dc = res.deliveryClass ?? (!isInternal && capId ? this.deliveryClassFor(capId, rec) : 'official_core');
+      const manifests = !isInternal ? this.scanOfficialManifestsSync() : new Map();
+      const manifestPlugin = !isInternal && capId ? [...manifests.values()].find((m: any) => m.capabilities.includes(capId))?.pluginId : undefined;
+      const pluginId = !isInternal ? (res.pluginId ?? (rec?.pluginId ? String(rec.pluginId) : manifestPlugin)) : undefined;
+      const providerType = res.providerType ?? (isInternal ? 'core_internal' : undefined);
       const value = res.value;
       const mockScan = detectMockOrFixtureIndicators(value);
       const isMock = Boolean(res.mockOrFixture) || mockScan.isMock || dc === 'test_fixture' || dc === 'mock_adapter' || (capId ? this.isKnownMockCapability(capId, dc) : false);
       const stepStatus = res.status ?? (res.error ? 'failed' : 'succeeded');
 
+      if (value && typeof value === 'object' && value.fallbackMode === 'provider_chat_substitute') {
+        active.nonFullReasons.add(`${stepId}:provider_chat_substitute`);
+      }
       if (isMock) {
-        active.mockSet.add(capId || stepId);
+        active.mockSet.add(!isInternal && capId ? capId : (res.mockLabels?.[0] || stepId));
         for (const lbl of res.mockLabels ?? []) active.mockSet.add(lbl);
         if (mockScan.reasons.length && !res.mockLabels?.length) active.mockSet.add(`${capId || stepId}(${mockScan.reasons[0]})`);
       }
 
       const cleanValue = stripNonSerializable(value);
       const status = stepStatus === 'paused_input_required' ? 'paused_input_required' : stepStatus;
-      return finish(
+      finish(
         {
           ...traceEntry,
           ...(capId ? { capabilityId: capId } : {}),
+          ...(providerType ? { providerType } : {}),
           status,
           deliveryClass: dc,
           ...(pluginId ? { pluginId } : {}),
@@ -1291,23 +1338,55 @@ export class ScenarioBridgeEngine {
         summarizeOutput(value),
         isMock,
       );
+
+      // W1-8 步骤信封：审批挂起与失败必须让 WorkflowEngine 真正暂停/失败并阻断下游，而不是当普通 transform 成功输出。
+      const baseObj: Record<string, any> = cleanValue && typeof cleanValue === 'object' && !Array.isArray(cleanValue) ? { ...cleanValue } : { value: cleanValue };
+      if (status === 'paused_input_required') {
+        active.paused = true;
+        return {
+          ...baseObj,
+          ok: false,
+          pausedForApproval: true,
+          status: 'paused_input_required',
+          error: String(res.error || cleanValue?.error || '步骤等待权限审批或输入'),
+          ...(cleanValue?.permissionRequest && typeof cleanValue.permissionRequest === 'object' ? { permissionRequest: cleanValue.permissionRequest } : {}),
+        };
+      }
+      if (status === 'failed') {
+        return {
+          ...baseObj,
+          ok: false,
+          __bridgeStepFailed: true,
+          __stepFailed: true,
+          status: 'failed',
+          stopWorkflow: true,
+          code: String(cleanValue?.code || 'PIG_STEP_FAILED'),
+          error: String(res.error || cleanValue?.error || '步骤执行失败'),
+        };
+      }
+      return cleanValue;
     } catch (err: any) {
       const info = extractErrorInfo(err);
       const approval = isApprovalError(info) || (err as any)?.__pausedForApproval === true;
+      const attemptedCap = (runCtx as any).lastInvokedCapId ? String((runCtx as any).lastInvokedCapId) : def.capabilityId;
       if (approval) {
         active.paused = true;
-        return finish(
-          { ...traceEntry, ...(def.capabilityId ? { capabilityId: def.capabilityId } : {}), status: 'paused_input_required', deliveryClass: 'official_core', mockOrFixture: false, error: info.message, outputSummary: `审批挂起：${info.message}` },
-          { ok: false, pausedForApproval: true, error: info.message },
-        );
+        finish({ ...traceEntry, ...(attemptedCap ? { capabilityId: attemptedCap } : {}), status: 'paused_input_required', deliveryClass: 'official_core', mockOrFixture: false, error: info.message, outputSummary: `审批挂起：${info.message}` }, { ok: false, pausedForApproval: true, error: info.message });
+        return {
+          ok: false,
+          pausedForApproval: true,
+          status: 'paused_input_required',
+          error: info.message,
+          ...(info.permissionRequest && typeof info.permissionRequest === 'object' ? { permissionRequest: info.permissionRequest } : {}),
+        };
       }
       const codeLabel = `${info.code}: ${info.message}`;
-      return finish(
-        { ...traceEntry, ...(def.capabilityId ? { capabilityId: def.capabilityId } : {}), status: 'failed', deliveryClass: 'official_core', mockOrFixture: false, error: codeLabel, outputSummary: codeLabel },
+      finish({ ...traceEntry, ...(attemptedCap ? { capabilityId: attemptedCap } : {}), status: 'failed', deliveryClass: 'official_core', mockOrFixture: false, error: codeLabel, outputSummary: codeLabel },
         { ok: false, __bridgeStepFailed: true, error: info.message, code: info.code },
         'failed',
         codeLabel,
       );
+      return { ok: false, __bridgeStepFailed: true, __stepFailed: true, status: 'failed', stopWorkflow: true, code: info.code, error: codeLabel };
     }
   }
 
@@ -1329,10 +1408,29 @@ export class ScenarioBridgeEngine {
     const stepDefMap = new Map(stepDefs.map((d) => [d.stepId, d]));
 
     const missingParams = new Set<string>();
+    const nonFullReasons = new Set<string>();
+    const bridgeNotes: string[] = [];
+    if (Array.isArray(plan.autoEnsurePendingApproval) && plan.autoEnsurePendingApproval.length > 0) {
+      bridgeNotes.push(`部分插件待权限审批未代批：${plan.autoEnsurePendingApproval.map((p) => p.pluginId).join('、')}。`);
+    }
     if (sid === 1 && !input.forumUrl && !input.url) missingParams.add('campus_forum_url_or_api');
     if ((sid === 3 || sid === 7) && !input.feedUrl && !input.rssXml && !input.urls) missingParams.add(meta.externalParamsNeeded[0] || 'live_lecture_feed_url');
-    if (sid === 10 && !input.liveMail && !input.fixtureDir) missingParams.add('live_imap_account_credentials_or_oauth');
+    if (sid === 10) {
+      const realImapConfigured = this.hasConfiguredRealMail();
+      if (!input.fixtureDir && !realImapConfigured) missingParams.add('live_imap_account_credentials_or_oauth');
+      missingParams.add('homework_site_api_or_session');
+      bridgeNotes.push('作业平台拉取与已提交核对接口未提供（homework_site_api_or_session 缺失），本场景不冒充完成作业平台闭环。');
+    }
     if (sid === 2 && !input.icsText && !input.scheduleText && !input.icsUrl) missingParams.add('real_jw_course_ics_export(已用本地课程导入闭环)');
+    if (sid === 4 && !(input.browserTabId && (input.browserConnectorVerified === true || input.browserSessionAuthorized === true))) {
+      missingParams.add('chatgpt_authorized_browser_tab');
+      nonFullReasons.add('S04:未接入 ADR-0013 授权浏览器 tab，使用 Provider 模型替代讨论（fallbackMode=provider_chat_substitute）');
+      bridgeNotes.push('S04 无已授权 ChatGPT 网页 tab/Browser Connector，普通 LLM 外脑问答不等同于 ChatGPT 网页版全链验收。');
+    }
+    if (sid === 11 && !input.tabletEndpointUrl && !input.tabletNodeUrl) {
+      missingParams.add('tablet_node_endpoint');
+      bridgeNotes.push('S11 未提供真实远端平板 endpoint，本机 UI 事件自读不计为平板 present 回执。');
+    }
 
     const active: ActiveRunState = {
       runId,
@@ -1348,6 +1446,8 @@ export class ScenarioBridgeEngine {
       mockSet: new Set(),
       missingParams,
       paused: false,
+      nonFullReasons,
+      bridgeNotes,
     };
 
     const transformName = this.ensureWorkflowTransform();
@@ -1362,7 +1462,7 @@ export class ScenarioBridgeEngine {
       params: { transform: transformName, bridgeRunToken: token, bridgeStepId: s.stepId },
       input: { scenarioId: sid, runId, bridgeStepId: s.stepId },
       dependsOn: [...s.dependsOn],
-      sideEffectClass: 'readonly',
+      sideEffectClass: s.sideEffectClass === 'local_write' ? 'local_write' : (s.sideEffectClass === 'external_side_effect' ? 'external_side_effect' : 'read_only'),
       retry: { maxAttempts: 1, backoffMs: 10 },
     }));
 
@@ -1389,26 +1489,26 @@ export class ScenarioBridgeEngine {
       if (isApprovalError(info)) active.paused = true;
       wfError = `${info.code}: ${info.message}`;
       this.activeRuns.delete(token);
-      if (active.stepsTrace.length < stepDefs.length) {
-        for (const def of stepDefs) {
-          if (!active.stepInternal.has(def.stepId)) {
-            active.stepsTrace.push({
-              stepId: def.stepId,
-              title: def.title,
-              ...(def.capabilityId ? { capabilityId: def.capabilityId } : {}),
-              status: 'skipped',
-              mockOrFixture: false,
-              outputSummary: `因工作流中止未执行：${wfError}`,
-            });
-          }
-        }
+    }
+    // 补齐未执行步骤的 skipped trace（Workflow 遇审批挂起/失败中止后，不假装下游跑过）
+    for (const def of stepDefs) {
+      if (!active.stepInternal.has(def.stepId)) {
+        active.stepsTrace.push({
+          stepId: def.stepId,
+          title: def.title,
+          status: 'skipped',
+          sideEffectClass: def.sideEffectClass,
+          mockOrFixture: false,
+          outputSummary: `因工作流中止（${wfStatus ?? wfError ?? '未完成'}）未执行`,
+        });
       }
     }
-
-    const bridgeMode: ScenarioBridgeExecutionResult['bridgeMode'] =
-      active.mockSet.size > 0 || active.stepsTrace.some((s) => s.mockOrFixture === true)
-        ? 'bridged_with_sandbox_fixture'
-        : 'autonomous_full';
+    try {
+      const tRow = wf.getTask?.(createTaskId);
+      if (tRow?.status && typeof tRow.status === 'string') wfStatus = tRow.status;
+    } catch { /* keep executeTask status */ }
+    const orderIdx = new Map(stepDefs.map((d, i) => [d.stepId, i]));
+    active.stepsTrace.sort((a, b) => (orderIdx.get(a.stepId) ?? 999) - (orderIdx.get(b.stepId) ?? 999));
 
     let status: ScenarioBridgeExecutionResult['status'];
     const statuses = active.stepsTrace.map((s) => s.status);
@@ -1421,10 +1521,10 @@ export class ScenarioBridgeEngine {
       status = 'paused_input_required';
     } else {
       const failedCount = statuses.filter((s) => s === 'failed').length;
-      const partialCount = statuses.filter((s) => s === 'partial' || s === 'skipped').length;
-      const succeededCount = statuses.filter((s) => s === 'succeeded').length;
-      if (failedCount === 0 && partialCount === 0 && wfStatus === 'succeeded' && !wfError) status = 'succeeded';
-      else if (succeededCount > 0 || active.stepsTrace.some((s) => s.mockOrFixture)) status = 'partial';
+      const partialOrSkippedCount = statuses.filter((s) => s === 'partial' || s === 'skipped').length;
+      if (failedCount > 0 || wfStatus === 'failed') status = 'failed';
+      else if (partialOrSkippedCount > 0) status = 'partial';
+      else if (wfStatus === 'succeeded' && !wfError) status = 'succeeded';
       else status = 'failed';
     }
     if (sid === 12 && statuses.includes('partial')) {
@@ -1435,11 +1535,23 @@ export class ScenarioBridgeEngine {
     // 清理可能残留的活跃 token
     this.activeRuns.delete(token);
 
+    let archiveFailed = false;
+    let archiveError: string | undefined;
+    const computeBridgeMode = (st: ScenarioBridgeExecutionResult['status']): ScenarioBridgeExecutionResult['bridgeMode'] => {
+      const hasMock = active.mockSet.size > 0 || active.stepsTrace.some((s) => s.mockOrFixture === true);
+      const hasNonFullStep = active.stepsTrace.some((s) => ['partial', 'skipped', 'failed', 'paused_input_required'].includes(s.status));
+      const full = st === 'succeeded'
+        && wfStatus === 'succeeded'
+        && !archiveFailed
+        && !hasMock
+        && !hasNonFullStep
+        && active.missingParams.size === 0
+        && active.nonFullReasons.size === 0;
+      return full ? 'autonomous_full' : 'bridged_with_sandbox_fixture';
+    };
+    const preArchiveBridgeMode = computeBridgeMode(status);
     const lastMeaningful = [...active.stepsTrace].reverse().find((s) => s.status === 'succeeded' || s.status === 'partial');
     const coreConclusion = lastMeaningful?.outputSummary ?? '无已完成核心步骤';
-    const mockNote = bridgeMode === 'bridged_with_sandbox_fixture'
-      ? `使用显式 mock/夹具来源：${[...active.mockSet].join('、')}（mockOrFixture=true，绝不冒充纯真实链路）。`
-      : '本次执行未检出 mock/fixture 标记，bridgeMode=autonomous_full。';
     const statusCn: Record<string, string> = {
       succeeded: '成功',
       partial: '部分完成',
@@ -1448,9 +1560,9 @@ export class ScenarioBridgeEngine {
     };
     let summary = truncateText(
       `场景${sid}《${meta.title}》Workflow DAG 执行${statusCn[status] ?? status}（Workflow 状态 ${wfStatus ?? wfError ?? '未知'}），` +
-      `桥接模式 ${bridgeMode}；步骤共 ${active.stepsTrace.length} 个（成功 ${statuses.filter((s) => s === 'succeeded').length}、` +
+      `桥接模式 ${preArchiveBridgeMode}；步骤共 ${active.stepsTrace.length} 个（成功 ${statuses.filter((s) => s === 'succeeded').length}、` +
       `部分/跳过 ${statuses.filter((s) => s === 'partial' || s === 'skipped').length}、失败 ${statuses.filter((s) => s === 'failed').length}）。` +
-      `核心输出：${coreConclusion}。${mockNote}`,
+      `核心输出：${coreConclusion}。`,
       1800,
     );
 
@@ -1463,10 +1575,11 @@ export class ScenarioBridgeEngine {
         `- runId: ${runId}`,
         `- workflowTaskId: ${workflowTaskId ?? ''}`,
         `- status: ${status}`,
-        `- bridgeMode: ${bridgeMode}`,
+        `- bridgeMode: ${preArchiveBridgeMode}`,
         `- bridgeReadiness(执行前计划): ${plan.bridgeReadiness}`,
         `- missingExternalParams: ${JSON.stringify([...active.missingParams])}`,
         `- mockUsed: ${JSON.stringify([...active.mockSet])}`,
+        ...(active.bridgeNotes.length ? [`- 边界说明: ${active.bridgeNotes.join('；')}`] : []),
         '',
         '## 摘要',
         summary,
@@ -1484,17 +1597,37 @@ export class ScenarioBridgeEngine {
           kind: 'document',
           mimeType: 'text/markdown',
           data: Buffer.from(md, 'utf8'),
-          tags: ['scenario-bridge', `scenario-${sid}`, bridgeMode, status],
-          attrs: { scenarioId: sid, bridgeMode, runStatus: status, runId },
+          tags: ['scenario-bridge', `scenario-${sid}`, preArchiveBridgeMode, status],
+          attrs: { scenarioId: sid, bridgeMode: preArchiveBridgeMode, runStatus: status, runId },
         },
         { type: 'user', id: 'scenario-bridge' },
       );
       resultObjectRef = makePinnedRef(String(created.namespace), String(created.objectId), String(created.headVersionId));
+      if (typeof resultObjectRef !== 'string' || !resultObjectRef.startsWith('pig://')) {
+        throw new Error(`归档返回了非法 ObjectRef: ${String(resultObjectRef)}`);
+      }
     } catch (err: any) {
       const info = extractErrorInfo(err);
-      workflowTaskId = workflowTaskId;
-      if (info.message) console.warn?.(`[scenario-bridge] DataCore 归档失败（非致命）：${info.code} ${info.message}`);
+      archiveFailed = true;
+      archiveError = `${info.code}: ${info.message}`;
+      resultObjectRef = undefined;
+      if (status === 'succeeded') status = 'partial';
+      summary = truncateText(`${summary} DataCore 归档失败（archiveFailed=true，报告未成功归档）：${archiveError}`, 1900);
     }
+
+    const bridgeMode = computeBridgeMode(status);
+    const noteParts: string[] = [];
+    if (bridgeMode === 'autonomous_full') noteParts.push('纯内部真实闭环完成：status=succeeded、无 mock/fixture/hash-fallback、无部分/跳过步骤且无必需外部参数缺失。');
+    else {
+      if (active.mockSet.size > 0 || active.stepsTrace.some((s) => s.mockOrFixture)) noteParts.push(`含显式 mock/fixture/模拟来源：${[...active.mockSet].join('、')}`);
+      if (status !== 'succeeded') noteParts.push(`业务汇总状态为 ${status}（非 succeeded）`);
+      if (wfStatus && wfStatus !== 'succeeded') noteParts.push(`Workflow 任务状态 ${wfStatus}`);
+      if (active.missingParams.size > 0) noteParts.push(`缺失外部参数：${[...active.missingParams].join('、')}`);
+      if (active.nonFullReasons.size > 0) noteParts.push([...active.nonFullReasons].join('；'));
+      if (archiveFailed) noteParts.push('DataCore 归档未成功');
+    }
+    if (active.bridgeNotes.length) noteParts.push(...active.bridgeNotes);
+    const bridgeModeNote = noteParts.join('；');
 
     // 独立 SQLite 持久化
     const createdAt = new Date().toISOString();
@@ -1520,12 +1653,17 @@ export class ScenarioBridgeEngine {
       runId,
       scenarioId: sid,
       scenarioTitle: meta.title,
+      title: meta.title,
+      suite: 'matrix_scenarios',
       bridgeMode,
+      bridgeModeNote,
       status,
       ...(workflowTaskId ? { workflowTaskId } : {}),
+      ...(wfStatus ? { workflowStatus: wfStatus } : {}),
       steps: active.stepsTrace,
       summary,
       ...(resultObjectRef ? { resultObjectRef } : {}),
+      ...(archiveFailed ? { archiveFailed: true, ...(archiveError ? { archiveError } : {}) } : {}),
       missingExternalParams: [...active.missingParams],
       mockUsed: [...active.mockSet],
     };
@@ -1566,26 +1704,39 @@ export class ScenarioBridgeEngine {
   // 内部工具：网关调用、模型调用、DataCore 写入
   // ---------------------------------------------------------------------------
 
-  private async invokeCap(capId: string, payload: any, ctx: StepRunContext, timeoutMs = 30_000): Promise<any> {
+  private async invokeCap(capId: string, payload: any, ctx: StepRunContext, timeoutMs = 30_000, extraOpts?: Record<string, any>): Promise<any> {
+    (ctx as any).lastInvokedCapId = capId;
     return this.runtime.gateway.invoke(capId, payload, {
       ...(ctx.caller ? { caller: ctx.caller } : { caller: { type: 'user', id: 'user_local' } }),
       timeoutMs,
       ...(ctx.opts.skipApprovalForLowRisk ? { riskClass: 'read_only' } : {}),
+      ...(extraOpts ?? {}),
     });
   }
 
-  private async tryLlm(ctx: StepRunContext, prompt: string | Array<{ role: string; content: any }>, opts?: { system?: string; maxTokens?: number }): Promise<{ content: string; raw: any; providerId?: string; modelId?: string }> {
+  private async tryLlm(
+    ctx: StepRunContext,
+    prompt: string | Array<{ role: string; content: any }>,
+    opts?: { system?: string; maxTokens?: number; dataFlow?: any; model?: string; modelId?: string; defaultOwnedOnly?: boolean },
+  ): Promise<{ content: string; raw: any; providerId?: string; modelId?: string; dataFlowUsed?: any }> {
     const messages = typeof prompt === 'string'
       ? [
           ...(opts?.system ? [{ role: 'system', content: opts.system }] : []),
           { role: 'user', content: prompt },
-        ]
+      ]
       : prompt;
+    const explicitDataFlow = opts?.dataFlow !== undefined ? opts.dataFlow : ctx.input.dataFlow;
+    const dataFlow = explicitDataFlow !== undefined
+      ? explicitDataFlow
+      : (ctx.input.allowCloudDataFlow === true ? undefined : (opts?.defaultOwnedOnly ? 'owned_nodes_only' : undefined));
+    const modelId = opts?.modelId ?? opts?.model;
     const res = await this.runtime.provider.complete({
       messages,
       temperature: 0.2,
       maxTokens: opts?.maxTokens ?? 700,
       timeoutMs: 20_000,
+      ...(dataFlow !== undefined ? { dataFlow } : {}),
+      ...(modelId ? { modelId } : {}),
     });
     const content = typeof res === 'string' ? res : String(res?.content ?? res?.text ?? '').trim();
     if (!content) {
@@ -1593,7 +1744,16 @@ export class ScenarioBridgeEngine {
       (err as any).code = 'PIG_UPSTREAM_ERROR';
       throw err;
     }
-    return { content, raw: res, providerId: res?.providerId, modelId: res?.modelId ?? res?.model };
+    return { content, raw: res, providerId: res?.providerId, modelId: res?.modelId ?? res?.model, ...(dataFlow !== undefined ? { dataFlowUsed: dataFlow } : {}) };
+  }
+
+  private hasConfiguredRealMail(): boolean {
+    try {
+      const cfg = this.pluginEcosystem?.getConfig?.('official.email');
+      return Boolean(cfg && String(cfg.host || '').trim() && String(cfg.user || '').trim());
+    } catch {
+      return false;
+    }
   }
 
   private createDataDoc(namespace: string, logicalPath: string, body: string | Buffer, mimeType = 'text/markdown', tags: string[] = [], attrs?: Record<string, string | number | boolean>): any {
@@ -1675,7 +1835,7 @@ export class ScenarioBridgeEngine {
                   return {
                     value: { posts: [], cachedHits: cached, fallbackOfflineCache: true, fetchError: `${info.code}: ${info.message}` },
                     status: 'partial',
-                    capabilityId: 'data.search',
+                    capabilityId: 'internal:data.search',
                     error: `${info.code}: ${info.message}`,
                   };
                 }
@@ -1721,9 +1881,10 @@ export class ScenarioBridgeEngine {
                   cachedSearchHitCount: Array.isArray(searchHits) ? searchHits.length : 0,
                   postCount: posts.length,
                   sourceMode: prev.sourceMode || 'fixture_source',
+                  internalMethods: ['data.createObject', 'data.search'],
                   note: upstreamMock ? '外部树洞真实 URL/登录态未提供，本结果基于脱敏 mock_fixture 完成拉取→摘要→归档→检索闭环。' : '来自配置的真实树洞数据源。',
                 },
-                capabilityId: this.stepCap(ctx.plan, 'snapshot_cache', 'data.put_object'),
+                capabilityId: 'internal:data.createObject',
                 mockOrFixture: upstreamMock || Boolean(prev.mockOrFixture),
                 mockLabels: upstreamMock ? ['campus-treehole-fixture-source'] : [],
                 status: posts.length > 0 || prev.fallbackOfflineCache ? 'succeeded' : 'partial',
@@ -1736,6 +1897,60 @@ export class ScenarioBridgeEngine {
       case 2: {
         const m0 = makeMeta('ensure_schedule');
         const m1 = makeMeta('query_pe_location');
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        const dayKeyLocal = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
+        const dayStartUtc = (ms: number) => { const d = new Date(ms); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
+        const parseIcsLocalExtras = (text: string) => {
+          const out: Array<{ summary: string; location: string; startMs: number; rrule: string; intervalWeeks: number; exDates: string[] }> = [];
+          for (const block of String(text).split('BEGIN:VEVENT').slice(1)) {
+            const body = block.split('END:VEVENT')[0] || '';
+            const lines: string[] = [];
+            for (const raw of body.split(/\r?\n/)) {
+              if (/^[ \t]/.test(raw) && lines.length) lines[lines.length - 1] += raw.slice(1);
+              else lines.push(raw.trim());
+            }
+            const prop = (name: string) => {
+              const l = lines.find((ln) => ln.startsWith(name + ':') || ln.startsWith(name + ';'));
+              if (!l) return '';
+              const idx = l.indexOf(':');
+              return idx >= 0 ? l.slice(idx + 1).trim() : '';
+            };
+            const summary = prop('SUMMARY').replace(/\\,/g, ',');
+            const location = prop('LOCATION').replace(/\\,/g, ',');
+            const desc = prop('DESCRIPTION');
+            const rrule = prop('RRULE');
+            const im = /INTERVAL=(\d+)/i.exec(rrule);
+            const intervalWeeks = im ? Math.max(1, Number(im[1])) : (/单双周|隔周|每两周/.test(summary + ' ' + desc) ? 2 : 1);
+            const dtRaw = prop('DTSTART');
+            const compactUtc = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(dtRaw);
+            const startMs = compactUtc
+              ? Date.UTC(Number(compactUtc[1]), Number(compactUtc[2]) - 1, Number(compactUtc[3]), Number(compactUtc[4]), Number(compactUtc[5]), Number(compactUtc[6]))
+              : Date.parse(dtRaw);
+            const exDates: string[] = [];
+            for (const l of lines.filter((ln) => ln.startsWith('EXDATE'))) {
+              const val = l.slice(l.indexOf(':') + 1);
+              for (const tok of val.split(',').map((x) => x.trim()).filter(Boolean)) {
+                const m = /^(\d{4})(\d{2})(\d{2})/.exec(tok);
+                if (m) exDates.push(`${m[1]}-${m[2]}-${m[3]}`);
+              }
+            }
+            out.push({ summary, location, startMs: Number.isFinite(startMs) ? startMs : Date.now(), rrule, intervalWeeks, exDates });
+          }
+          return out;
+        };
+        const courseMatchesDay = (c: any, dayMs: number): boolean => {
+          const d = new Date(dayMs);
+          if (d.getDay() !== Number(c.weekday)) return false;
+          const dk = dayKeyLocal(dayMs);
+          if (Array.isArray(c.exDates) && c.exDates.includes(dk)) return false;
+          const interval = Math.max(1, Number(c.intervalWeeks || 1));
+          if (interval > 1) {
+            const anchor = Number.isFinite(Number(c.anchorStartMs)) ? Number(c.anchorStartMs) : dayMs;
+            const weekDiff = Math.floor((dayStartUtc(dayMs) - dayStartUtc(anchor)) / (7 * 86_400_000));
+            if (weekDiff < 0 || weekDiff % interval !== 0) return false;
+          }
+          return true;
+        };
         return [
           {
             ...m0,
@@ -1743,22 +1958,36 @@ export class ScenarioBridgeEngine {
               const icsTextInput = ctx.input.icsText || ctx.input.ics || (ctx.input.scheduleText && String(ctx.input.scheduleText).includes('BEGIN:VCALENDAR') ? String(ctx.input.scheduleText) : undefined);
               const usedBuiltinIcs = !icsTextInput && !ctx.input.icsUrl;
               const icsText = icsTextInput || defaultPeIcs();
+              const localExtras = parseIcsLocalExtras(icsText);
+              const matchExtra = (title: string, location: string, startMs: number) => {
+                return localExtras.find((e) => e.summary === title && e.location === location && Math.abs(e.startMs - startMs) < 86_400_000)
+                  || localExtras.find((e) => e.summary === title);
+              };
 
-              const coursesMap = new Map<string, { title: string; location: string; timeOfDay: string; weekday: number; durationMs: number; ruleId: string }>();
-              let importCapUsed = 'connector.schedule-ics.parse_schedule';
+              const coursesMap = new Map<string, any>();
+              let importCapUsed = 'internal:connector.schedule-ics.parse_schedule';
               let pluginParseError: string | undefined;
               const boundImport = this.stepCap(ctx.plan, 'schedule_import', 'ics.import_text');
 
               const addCourse = (title: string, location: string, startMs: number, durationMs: number) => {
                 if (!Number.isFinite(startMs)) return;
                 const d = new Date(startMs);
-                const pad = (n: number) => String(n).padStart(2, '0');
-                const timeOfDay = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                const timeOfDay = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
                 const weekday = d.getDay();
                 const key = `${title}|${location}|${weekday}|${timeOfDay}`;
                 if (coursesMap.has(key)) return;
                 const ruleId = `course_${shortHash(key)}`;
-                coursesMap.set(key, { title, location, timeOfDay, weekday, durationMs: Math.max(15 * 60_000, durationMs || 60 * 60_000), ruleId });
+                const extra = matchExtra(title, location, startMs);
+                coursesMap.set(key, {
+                  title, location, timeOfDay, weekday,
+                  startMs,
+                  durationMs: Math.max(15 * 60_000, durationMs || 60 * 60_000),
+                  ruleId,
+                  intervalWeeks: extra?.intervalWeeks || 1,
+                  rrule: extra?.rrule || '',
+                  anchorStartMs: extra?.startMs ?? startMs,
+                  exDates: extra?.exDates ?? [],
+                });
               };
 
               if (boundImport === 'ics.import_text' && this.isCapAvailable('ics.import_text')) {
@@ -1779,28 +2008,15 @@ export class ScenarioBridgeEngine {
               }
 
               if (coursesMap.size === 0) {
-                try {
-                  const parsed = await this.invokeCap('connector.schedule-ics.parse_schedule', { icsText }, ctx);
-                  importCapUsed = 'connector.schedule-ics.parse_schedule';
-                  const evs = Array.isArray(parsed?.courses) && parsed.courses.length ? parsed.courses : Array.isArray(parsed?.events) ? parsed.events : [];
-                  for (const ev of evs) {
-                    const startMs = Number(Date.parse(String(ev.startAt || '')));
-                    const endMs = Number(Date.parse(String(ev.endAt || '')));
-                    const wd = typeof ev.weekday === 'number' ? ev.weekday : new Date(startMs).getDay();
-                    const d = new Date(startMs);
-                    const pad = (n: number) => String(n).padStart(2, '0');
-                    const timeOfDay = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-                    const title = String(ev.title || ev.summary || '未命名课程');
-                    const location = String(ev.location || '');
-                    const key = `${title}|${location}|${wd}|${timeOfDay}`;
-                    if (!coursesMap.has(key)) {
-                      coursesMap.set(key, { title, location, timeOfDay, weekday: wd, durationMs: Math.max(15 * 60_000, (endMs - startMs) || 3600_000), ruleId: `course_${shortHash(key)}` });
-                    }
-                  }
-                } catch (err: any) {
-                  const info = extractErrorInfo(err);
-                  if (isApprovalError(info)) throw err;
-                  throw err;
+                const parsed = await this.invokeCap('connector.schedule-ics.parse_schedule', { icsText }, ctx);
+                importCapUsed = 'connector.schedule-ics.parse_schedule';
+                const evs = Array.isArray(parsed?.courses) && parsed.courses.length ? parsed.courses : Array.isArray(parsed?.events) ? parsed.events : [];
+                for (const ev of evs) {
+                  const startMs = Number(Date.parse(String(ev.startAt || '')));
+                  const endMs = Number(Date.parse(String(ev.endAt || '')));
+                  const title = String(ev.title || ev.summary || '未命名课程');
+                  const location = String(ev.location || '');
+                  addCourse(title, location, startMs, (endMs - startMs) || 3600_000);
                 }
               }
 
@@ -1815,7 +2031,7 @@ export class ScenarioBridgeEngine {
                   daysOfWeek: [c.weekday],
                   durationMs: c.durationMs,
                   location: c.location,
-                  action: { goal: `课程：${c.title}`, body: `${c.title} @ ${c.location}`, kind: 'course', urgency: 'normal', payload: { course: c.title, location: c.location } },
+                  action: { goal: `课程：${c.title}`, body: `${c.title} @ ${c.location}`, kind: 'course', urgency: 'normal', payload: { course: c.title, location: c.location, intervalWeeks: c.intervalWeeks, rrule: c.rrule, exDates: c.exDates } },
                 } as any);
                 try {
                   await this.runtime.memory.propose({
@@ -1836,12 +2052,13 @@ export class ScenarioBridgeEngine {
                   ...(pluginParseError ? { pluginFallbackReason: pluginParseError } : {}),
                   courseCount: courses.length,
                   courses,
+                  intervalMetadataPreserved: true,
                   usedBuiltinIcs,
                   sourceMode: usedBuiltinIcs ? 'course_schedule_fixture' : 'user_ics_import',
                   locationSummary: courses.map((c) => `${c.title}@${c.location}`).join('；'),
                 },
                 capabilityId: importCapUsed,
-                pluginId: recPluginId(this.runtime, importCapUsed),
+                pluginId: importCapUsed.startsWith('internal:') ? undefined : recPluginId(this.runtime, importCapUsed),
                 mockOrFixture: usedBuiltinIcs,
                 mockLabels: usedBuiltinIcs ? ['scenario-2-builtin-course-ics'] : [],
               };
@@ -1855,43 +2072,104 @@ export class ScenarioBridgeEngine {
               const peCourses = courses.filter((c) => String(c.title).includes('体育') || String(c.title).toLowerCase().includes('pe'));
               const targetCourses = peCourses.length ? peCourses : courses;
               const nowMs = Date.now();
-              let queryAtMs = ctx.input.queryAt ? (typeof ctx.input.queryAt === 'number' ? ctx.input.queryAt : Date.parse(String(ctx.input.queryAt))) : undefined;
-              if (!Number.isFinite(queryAtMs)) {
-                if (ctx.input.at || ctx.input.time) {
-                  queryAtMs = Date.parse(String(ctx.input.at || ctx.input.time));
-                } else if (targetCourses[0]) {
-                  // 默认查询第一节体育课的下一次上课时间开始后 15 分钟，确保命中 scheduleAt
-                  queryAtMs = this.nextWeeklyOccurrenceMs(Number(targetCourses[0].weekday), String(targetCourses[0].timeOfDay), nowMs) + 15 * 60_000;
-                } else {
-                  queryAtMs = nowMs;
+              const pad2n = (n: number) => String(n).padStart(2, '0');
+              const localDateTimeLabel = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${pad2n(d.getMonth() + 1)}-${pad2n(d.getDate())} ${pad2n(d.getHours())}:${pad2n(d.getMinutes())}`; };
+
+              let queryAtMs: number | undefined;
+              let userSpecifiedDate = false;
+              let dateOnly = false;
+              const rawQ = ctx.input.queryAt ?? ctx.input.queryDate ?? ctx.input.at ?? ctx.input.time;
+              if (rawQ !== undefined && rawQ !== null && String(rawQ).trim() !== '') {
+                userSpecifiedDate = true;
+                if (typeof rawQ === 'number') queryAtMs = rawQ;
+                else if (typeof rawQ === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawQ.trim())) {
+                  const [y, m, d] = rawQ.trim().split('-').map(Number);
+                  queryAtMs = new Date(y!, m! - 1, d!, 12, 0, 0).getTime();
+                  dateOnly = true;
+                } else queryAtMs = Date.parse(String(rawQ));
+              } else {
+                const textQ = String(ctx.input.queryDateText || ctx.input.text || ctx.input.query || ctx.input.question || '');
+                const ym = /(20\d{2})[-年/.](\d{1,2})[-月/.](\d{1,2})/.exec(textQ);
+                const relDays = textQ.includes('后天') ? 2 : textQ.includes('明天') ? 1 : (textQ.includes('今天') || textQ.includes('今日')) ? 0 : undefined;
+                if (ym || relDays !== undefined) {
+                  userSpecifiedDate = true;
+                  dateOnly = true;
+                  const base = new Date(nowMs);
+                  const target = ym ? new Date(Number(ym[1]), Number(ym[2]) - 1, Number(ym[3]), 12, 0, 0) : new Date(base.getFullYear(), base.getMonth(), base.getDate() + relDays!, 12, 0, 0);
+                  queryAtMs = target.getTime();
                 }
               }
-              const ongoing = this.runtime.routine.scheduleAt(queryAtMs);
-              const ongoingNow = this.runtime.routine.scheduleAt(nowMs);
-              const ongoingPe = ongoing.filter((o: any) => String(o.name).includes('体育') || targetCourses.some((c) => c.ruleId === o.ruleId));
-              const target = targetCourses[0];
-              const location = ongoingPe[0]?.location || target?.location || ongoing[0]?.location || '未在课表中找到体育课地点';
-              const firstPe = targetCourses.find((c) => c.location === location) || target;
-              const timeDesc = firstPe ? `周${['日', '一', '二', '三', '四', '五', '六'][firstPe.weekday] || ''} ${firstPe.timeOfDay} 上课` : '';
-              const answer = ongoingPe.length
-                ? `根据本地已导入课表，查询时刻正在进行的体育课「${ongoingPe[0].name}」上课地点是 ${ongoingPe[0].location || location}（${timeDesc}）。`
-                : firstPe
-                  ? `查询时刻没有正在进行的体育课；根据本地课表，体育课「${firstPe.title}」上课地点为 ${firstPe.location || location}（${timeDesc}）。`
-                  : `本地课表中暂未检索到体育课条目（共导入 ${courses.length} 门课程），建议先导入教务 ICS 课表。`;
+
+              const nextOccForCourse = (c: any): number | undefined => {
+                const [hh, mm] = String(c.timeOfDay || '15:00').split(':').map(Number);
+                for (let i = 0; i <= 60; i++) {
+                  const d = new Date(nowMs + i * 86_400_000);
+                  d.setHours(hh || 0, mm || 0, 0, 0);
+                  if (d.getTime() > nowMs && courseMatchesDay(c, d.getTime())) return d.getTime();
+                }
+                return undefined;
+              };
+
+              let nextOcc: { course: any; startMs: number } | undefined;
+              if (!userSpecifiedDate || !Number.isFinite(queryAtMs)) {
+                for (const c of targetCourses) {
+                  const st = nextOccForCourse(c);
+                  if (st !== undefined && (!nextOcc || st < nextOcc.startMs)) nextOcc = { course: c, startMs: st };
+                }
+                if (!Number.isFinite(queryAtMs)) {
+                  queryAtMs = nextOcc ? nextOcc.startMs + 15 * 60_000 : nowMs;
+                }
+              }
+
+              const dayKey = dayKeyLocal(Number(queryAtMs));
+              const ongoingRaw = this.runtime.routine.scheduleAt(queryAtMs!);
+              const ongoingPe = ongoingRaw.filter((o: any) => {
+                const c = targetCourses.find((tc) => tc.ruleId === o.ruleId || String(o.name) === tc.title);
+                return c ? courseMatchesDay(c, queryAtMs!) : false;
+              });
+
+              let location = '';
+              let answer = '';
+              let matchedTitle = '';
+              if (userSpecifiedDate) {
+                const dayMatches = targetCourses.filter((c) => courseMatchesDay(c, queryAtMs!));
+                if (dayMatches.length) {
+                  const chosen = ongoingPe.length ? (dayMatches.find((c) => c.title === ongoingPe[0].name || c.location === ongoingPe[0].location) || dayMatches[0]!) : dayMatches[0]!;
+                  location = String(chosen.location || '');
+                  matchedTitle = String(chosen.title || '');
+                  const intervalNote = Number(chosen.intervalWeeks || 1) === 2 ? '（单双周/隔周课：每 2 周一次，本次落在周次内）' : '';
+                  answer = ongoingPe.length
+                    ? `您查询的日期（${dayKey}）体育课「${chosen.title}」正在上课，地点是 ${location}（周${['日', '一', '二', '三', '四', '五', '六'][chosen.weekday]} ${chosen.timeOfDay}）${intervalNote}。`
+                    : `您查询的日期（${dayKey}）有体育课「${chosen.title}」，上课地点是 ${location}（周${['日', '一', '二', '三', '四', '五', '六'][chosen.weekday]} ${chosen.timeOfDay}${dateOnly ? '' : '，非当前上课时段'}）${intervalNote}。`;
+                } else {
+                  location = '该日无体育课';
+                  answer = `您查询的日期（${dayKey}）没有体育课安排（已核对星期、单双周/INTERVAL 间隔与 EXDATE 调休/停上日期），不以其他日期的体育课地点替代回答。`;
+                }
+              } else if (nextOcc) {
+                location = String(nextOcc.course.location || '');
+                matchedTitle = String(nextOcc.course.title || '');
+                answer = `下次体育课在 ${localDateTimeLabel(nextOcc.startMs)}（「${nextOcc.course.title}」，周${['日', '一', '二', '三', '四', '五', '六'][nextOcc.course.weekday]} ${nextOcc.course.timeOfDay}），上课地点是 ${location}。`;
+              } else {
+                location = '未在课表中找到体育课地点';
+                answer = `本地课表中暂未检索到未来可上的体育课（共导入 ${courses.length} 门课程），建议先导入教务 ICS 课表。`;
+              }
               const memHits = await Promise.resolve(this.runtime.memory.query({ text: '体育课 上课地点', namespace: 'course_schedule', limit: 5 })).catch(() => []);
               const upstreamMock = Boolean(prev.usedBuiltinIcs);
               return {
                 value: {
                   answer,
                   location,
+                  matchedCourseTitle: matchedTitle,
+                  userSpecifiedDate,
+                  intervalSemanticsPreserved: true,
                   queryAtIso: new Date(Number(queryAtMs)).toISOString(),
-                  scheduleAtHits: ongoing.map((o: any) => ({ name: o.name, location: o.location, startMs: o.startMs, endMs: o.endMs })),
-                  ongoingNowCount: Array.isArray(ongoingNow) ? ongoingNow.length : 0,
-                  todayOrWeekSchedule: courses.map((c) => `${c.title} @ ${c.location}（周${c.weekday} ${c.timeOfDay}）`),
+                  scheduleAtHits: ongoingPe.map((o: any) => ({ name: o.name, location: o.location, startMs: o.startMs, endMs: o.endMs })),
+                  todayOrWeekSchedule: courses.map((c) => `${c.title} @ ${c.location}（周${c.weekday} ${c.timeOfDay}${Number(c.intervalWeeks || 1) > 1 ? `，每${c.intervalWeeks}周` : ''}）`),
                   memoryHitCount: Array.isArray(memHits) ? memHits.length : 0,
                   sourceMode: prev.sourceMode,
                 },
-                capabilityId: 'routine.scheduleAt',
+                capabilityId: 'internal:routine.scheduleAt',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 mockOrFixture: upstreamMock,
                 mockLabels: upstreamMock ? ['scenario-2-course-answer-derived-from-fixture-ics'] : [],
@@ -2007,7 +2285,7 @@ export class ScenarioBridgeEngine {
                   pkuknowExtraCount,
                   rssXmlSampleTitle: localItems[0]?.title || '',
                 },
-                capabilityId: digestPluginUsed ? 'rss.digest_topics' : fetchPluginUsed ? 'rss.fetch_feed' : this.stepCap(ctx.plan, 'feed_fetch', 'rss.digest_topics'),
+                capabilityId: digestPluginUsed ? 'rss.digest_topics' : fetchPluginUsed ? 'rss.fetch_feed' : 'internal:parseRssXmlLocal',
                 pluginId: digestPluginUsed || fetchPluginUsed ? recPluginId(this.runtime, digestPluginUsed ? 'rss.digest_topics' : 'rss.fetch_feed') : undefined,
                 mockOrFixture: usingFixtureXml || Boolean(digestRes?.mock),
                 mockLabels: usingFixtureXml ? ['scenario-lecture-rss-xml-fixture'] : [],
@@ -2049,9 +2327,11 @@ export class ScenarioBridgeEngine {
                 try { memoryHits = await Promise.resolve(this.runtime.memory.query({ text: '冷原子 量子光学 讲座 兴趣', limit: 8 })); } catch { /* ignore */ }
               }
               let graphRelatedCount = 0;
+              let graphCapCalled = false;
               if (isCold && this.isCapAvailable('memory.graph')) {
                 try {
                   const g: any = await this.invokeCap('memory.graph', { query: '冷原子 超冷原子 量子光学', depth: 1, limit: 10 }, ctx);
+                  graphCapCalled = true;
                   const nodes = Array.isArray(g?.nodes) ? g.nodes : Array.isArray(g?.edges) ? g.edges : [];
                   graphRelatedCount = nodes.length;
                 } catch { /* graph 参数不兼容时静默跳过 */ }
@@ -2129,11 +2409,13 @@ export class ScenarioBridgeEngine {
                   mergedCount: merged.length,
                   memoryInterestHits: Array.isArray(memoryHits) ? memoryHits.length : 0,
                   graphRelatedCount,
+                  ...(graphCapCalled ? { additionalInvokedCapabilityIds: ['memory.graph'] } : {}),
                   interestsUsed: interests,
                   sourceMode: prev.sourceMode,
                   fromFixtureFeed: Boolean(prev.sourceMode === 'xml_fixture' && prev.liveFeedUrl === null),
                 },
-                capabilityId: this.stepCap(ctx.plan, 'topic_digest', 'memory.query'),
+                capabilityId: 'internal:memory.query',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 mockOrFixture: Boolean(prev.sourceMode === 'xml_fixture' && prev.liveFeedUrl === null),
                 mockLabels: prev.sourceMode === 'xml_fixture' && prev.liveFeedUrl === null ? ['lecture-ranking-from-fixture-feed'] : [],
@@ -2173,7 +2455,7 @@ export class ScenarioBridgeEngine {
                   ...(llmNote ? { llmNote } : {}),
                   sourceMode: fromFixture ? 'fixture_derived_recommendation' : 'live_or_user_feed_recommendation',
                 },
-                capabilityId: 'model.complete',
+                capabilityId: llmUsed ? 'internal:provider.complete' : 'internal:lectureBriefTemplate',
                 deliveryClass: 'official_core',
                 mockOrFixture: fromFixture,
                 mockLabels: fromFixture ? ['lecture-recommendation-from-fixture-candidates'] : [],
@@ -2197,11 +2479,12 @@ export class ScenarioBridgeEngine {
                 allowLlm: true,
                 availableCapabilities: ['model.complete', 'compute.code.exec', 'data.search'],
               });
-              return {
-                value: { question, decompositionSource: dec?.source || 'analysis', goal: dec?.goal || question, steps: (dec?.steps || []).slice(0, 6).map((s: any) => ({ id: s.id, title: s.title, kind: s.kind })) },
-                capabilityId: this.stepCap(ctx.plan, 'task_decompose', 'analysis.decomposeTask'),
-                deliveryClass: 'official_core',
-              };
+            return {
+              value: { question, decompositionSource: dec?.source || 'analysis', goal: dec?.goal || question, steps: (dec?.steps || []).slice(0, 6).map((s: any) => ({ id: s.id, title: s.title, kind: s.kind })) },
+                capabilityId: 'internal:analysis.decomposeTask',
+                providerType: 'core_internal',
+              deliveryClass: 'official_core',
+            };
             },
           },
           {
@@ -2210,12 +2493,21 @@ export class ScenarioBridgeEngine {
               const prev = ctx.outputs.decompose_physics ?? {};
               try {
                 const r = await this.tryLlm(ctx, [
-                  { role: 'system', content: '你是严谨的物理助教，和 ChatGPT 外脑讨论一样给出清晰、可检验的物理推导与概念辨析；不确定处明确说明。' },
+                  { role: 'system', content: '你是严谨的物理助教，给出清晰、可检验的物理推导与概念辨析；不确定处明确说明。' },
                   { role: 'user', content: `物理讨论问题：${prev.question}\n已拆解子任务：${JSON.stringify(prev.steps || [])}\n请给出核心物理图像、关键公式解释与一个追问。` },
                 ], { maxTokens: 800 });
                 return {
-                  value: { answer: r.content, llmUsed: true, providerId: r.providerId, modelId: r.modelId, bridgeNote: ctx.input.browserTabId ? `关联浏览器 tab ${ctx.input.browserTabId}（上下文经 PIG 整理）` : '经 PIG ProviderCore 桥接模型端点进行物理讨论；若需真实 ChatGPT 网页登录态，需在 browser tab 参数与授权齐备后接入。' },
-                  capabilityId: 'model.complete',
+                  value: {
+                    answer: r.content,
+                    llmUsed: true,
+                    providerId: r.providerId,
+                    modelId: r.modelId,
+                    chatGptWebUsed: false,
+                    fallbackMode: 'provider_chat_substitute',
+                    bridgeNote: '未接入 ADR-0013 授权 ChatGPT 网页 tab；本次为普通 Provider LLM 外脑替代讨论（fallbackMode=provider_chat_substitute），不代表 ChatGPT 网页版全链验收。',
+                  },
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                 };
               } catch (err: any) {
@@ -2228,8 +2520,10 @@ export class ScenarioBridgeEngine {
                     message: `当前无可用模型服务（${info.code}），已保留 AnalysisCore 本地拆解与讨论问题上下文，未生成也未伪造物理推导；请提供可达 LLM 端点或已登录 ChatGPT 浏览器共享会话后恢复。`,
                     question: prev.question,
                     preparedSteps: prev.steps || [],
+                    chatGptWebUsed: false,
                   },
-                  capabilityId: 'model.complete',
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                   status: 'partial',
                   error: `模型不可用：${info.code}`,
@@ -2256,7 +2550,8 @@ export class ScenarioBridgeEngine {
               });
               return {
                 value: { problem, decompositionSource: dec?.source, steps: (dec?.steps || []).map((s: any) => ({ id: s.id, title: s.title, kind: s.kind, capabilityId: s.capabilityId })) },
-                capabilityId: this.stepCap(ctx.plan, 'task_decompose', 'analysis.decomposeTask'),
+                capabilityId: 'internal:analysis.decomposeTask',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
               };
             },
@@ -2270,12 +2565,19 @@ export class ScenarioBridgeEngine {
                 placement = await this.runtime.calc.scorePlacement({
                   capabilityId: 'compute.code.exec',
                   computeProfile: { computeClass: 'cpu_light', memoryMb: 128, expectedDurationSec: 15 },
-                  userInteractive: true,
+                  userInteractive: Boolean(ctx.input.userInteractive),
                   offlineMode: 'online',
                 });
               } catch (err: any) {
                 placement = { selectedNodeId: this.runtime.nodeId, error: String(err?.message || err) };
               }
+              const localNodeId = String(this.runtime.nodeId || '');
+              const placementSelectedNodeId = placement?.selectedNodeId ?? placement?.nodeId ?? localNodeId;
+              const remoteCandidateId = placementSelectedNodeId && String(placementSelectedNodeId) !== localNodeId
+                ? String(placementSelectedNodeId)
+                : undefined;
+              const targetNodeId = ctx.input.targetNodeId ? String(ctx.input.targetNodeId) : remoteCandidateId;
+              const passRemoteTarget = Boolean(targetNodeId && (ctx.input.targetNodeId || String(targetNodeId) !== localNodeId));
               const language = ctx.input.language === 'python' ? 'python' : 'node';
               const defaultCode = [
                 'const n = Number(process.env.N || 1000);',
@@ -2286,7 +2588,13 @@ export class ScenarioBridgeEngine {
                 'console.log(JSON.stringify(out));',
               ].join('\n');
               const code = typeof ctx.input.code === 'string' && ctx.input.code.trim() ? String(ctx.input.code) : defaultCode;
-              const res: any = await this.invokeCap('compute.code.exec', { language, code, timeoutMs: 15_000, maxOutputBytes: 32_768 }, ctx, 25_000);
+              const res: any = await this.invokeCap(
+                'compute.code.exec',
+                { language, code, timeoutMs: 15_000, maxOutputBytes: 32_768 },
+                ctx,
+                25_000,
+                passRemoteTarget ? { targetNodeId: String(targetNodeId) } : undefined,
+              );
               const stdout = String(res?.stdout || '');
               let parsed: any = null;
               for (const line of stdout.split(/\r?\n/).reverse()) {
@@ -2296,10 +2604,23 @@ export class ScenarioBridgeEngine {
                 }
               }
               const execOk = res?.exitCode === 0 && res?.ok !== false && res?.timedOut !== true;
+              const placementExecutedOn = String(res?.nodeId || res?.executedOnNodeId || (passRemoteTarget ? targetNodeId : localNodeId));
+              const remotePlacementApplied = placementExecutedOn !== localNodeId;
+              const networkDependency = this.getCapRecord('compute.code.exec')?.networkDependency || 'offline_capable';
+              const placementNote = remotePlacementApplied
+                ? `已按 Calc 选址将 compute.code.exec 投递到非本机节点 ${placementExecutedOn} 执行。`
+                : `Calc 未选定可用非本机执行候选或回落本机，代码实际在本机 ${placementExecutedOn} 执行（remotePlacementApplied=false），不冒充跨机算力调配成功。`;
+              if (!remotePlacementApplied) {
+                ctx.bridgeNotes?.push(`S05 选址未跨机执行：placementExecutedOn=${placementExecutedOn}，remotePlacementApplied=false。`);
+              }
               return {
                 value: {
-                  placementSelectedNodeId: placement?.selectedNodeId ?? placement?.nodeId ?? this.runtime.nodeId,
+                  placementSelectedNodeId,
                   placementCandidateCount: Array.isArray(placement?.candidates) ? placement.candidates.length : 0,
+                  placementExecutedOn,
+                  remotePlacementApplied,
+                  placementNote,
+                  networkDependency,
                   language,
                   exitCode: res?.exitCode,
                   codeOk: execOk,
@@ -2332,12 +2653,15 @@ export class ScenarioBridgeEngine {
                 note = `LLM 端点不可用（${info.code}），以下为本地确定性数值汇总。`;
               }
               const localSummary = prev.codeOk
-                ? `本地沙箱数值验证完成（exitCode=0，节点 ${prev.placementSelectedNodeId}）：${safeJson(prev.numericResult)}，公式核对 verified=${prev.verified}。`
+                ? `沙箱数值验证完成（exitCode=0，执行节点 ${prev.placementExecutedOn || prev.placementSelectedNodeId}，remotePlacementApplied=${Boolean(prev.remotePlacementApplied)}）：${safeJson(prev.numericResult)}，公式核对 verified=${prev.verified}。`
                 : `代码验证未通过：${prev.stderrPreview || prev.error || '未知原因'}`;
               return {
                 value: { answer: llmText || `${localSummary}${note ? '（' + note + '）' : ''}`, numericResult: prev.numericResult ?? null, verified: Boolean(prev.verified), llmUsed, selectedNodeId: prev.placementSelectedNodeId },
-                capabilityId: llmUsed ? 'model.complete' : 'compute.code.exec',
-                deliveryClass: llmUsed ? 'official_core' : 'unit',
+                placementExecutedOn: prev.placementExecutedOn,
+                remotePlacementApplied: Boolean(prev.remotePlacementApplied),
+                capabilityId: llmUsed ? 'internal:provider.complete' : 'internal:computeSummary',
+                providerType: 'core_internal',
+                deliveryClass: 'official_core',
                 status: prev.codeOk ? 'succeeded' : 'failed',
               };
             },
@@ -2357,6 +2681,13 @@ export class ScenarioBridgeEngine {
               const wavPath = ctx.input.wavPath || ctx.input.audioPath || ctx.input.filePath || defaultWav;
               const audioBase64 = ctx.input.audioBase64 ? String(ctx.input.audioBase64).replace(/^data:audio\/[^;]+;base64,/, '') : undefined;
               if (!wavPath && !audioBase64) throw new Error('会议转写需要 wavPath/audioPath 或 audioBase64');
+              const resolvedWav = wavPath ? path.resolve(String(wavPath)) : undefined;
+              const resolvedDefaultWav = defaultWav ? path.resolve(String(defaultWav)) : undefined;
+              const isDefaultSamplePath = Boolean(resolvedWav && resolvedDefaultWav && resolvedWav === resolvedDefaultWav);
+              const sampleAudioFixture = isDefaultSamplePath || (!ctx.input.audioPath && !ctx.input.audioBase64 && !ctx.input.filePath && !ctx.input.wavPath);
+              const boundaryNote = sampleAudioFixture
+                ? '当前输入为仓库短 TTS 样例音频（sampleAudioFixture=true）：仅验证样例文件转写+纪要链路，未覆盖麦克风+系统回环 10 分钟混合录制与低电录音不中断验收。'
+                : '当前输入为用户指定音频路径/数据转写（非麦克风+系统回环实时采集全程验收）；纪要范围以该音频内容为准。';
 
               const bound = this.stepCap(ctx.plan, 'audio_transcribe', 'speech.transcribe_file');
               const tryOrder = [bound, 'speech.transcribe_file', 'speech.transcribe', 'ai.pig.asr.transcribe'].filter((x, i, arr) => Boolean(x) && arr.indexOf(x) === i) as string[];
@@ -2375,12 +2706,20 @@ export class ScenarioBridgeEngine {
                   }
                   const transcript = String(raw?.transcript || raw?.text || raw?.rawText || '').trim();
                   if (!transcript) throw new Error(`${capId} 返回空转写文本`);
-                  return {
-                    value: { transcript, text: transcript, asrCapability: capId, segmentCount: raw?.segmentsCount ?? raw?.segments ?? null, asrRawFlags: { ...(raw?.isMock !== undefined ? { isMock: raw.isMock } : {}), ...(raw?.mock !== undefined ? { mock: raw.mock } : {}), ...(raw?.sourceMode ? { sourceMode: raw.sourceMode } : {}) }, pluginObjectRef: raw?.objectRef || null },
-                    capabilityId: capId,
-                    pluginId: recPluginId(this.runtime, capId),
-                    mockOrFixture: Boolean(raw?.isMock || raw?.mock || raw?.sourceMode === 'mock_fixture'),
-                  };
+                      return {
+                        value: {
+                          transcript, text: transcript, asrCapability: capId,
+                          segmentCount: raw?.segmentsCount ?? raw?.segments ?? null,
+                          asrRawFlags: { ...(raw?.isMock !== undefined ? { isMock: raw.isMock } : {}), ...(raw?.mock !== undefined ? { mock: raw.mock } : {}), ...(raw?.sourceMode ? { sourceMode: raw.sourceMode } : {}) },
+                          pluginObjectRef: raw?.objectRef || null,
+                          sampleAudioFixture,
+                          boundaryNote,
+                        },
+                        capabilityId: capId,
+                        pluginId: recPluginId(this.runtime, capId),
+                        mockOrFixture: sampleAudioFixture || Boolean(raw?.isMock || raw?.mock || raw?.sourceMode === 'mock_fixture' || raw?.sourceMode === 'local_fixture'),
+                        mockLabels: sampleAudioFixture ? ['sample-audio-tts-fixture'] : [],
+                      };
                 } catch (err: any) {
                   const info = extractErrorInfo(err);
                   if (isApprovalError(info)) throw err;
@@ -2408,33 +2747,46 @@ export class ScenarioBridgeEngine {
               const prev = ctx.outputs.transcribe_audio ?? {};
               const transcript = String(prev.transcript || prev.text || '');
               try {
-                const r = await this.tryLlm(ctx, `请将以下会议逐字稿整理为：1) 核心要点 2) 决策 3) 行动项（含负责人/截止候选）。逐字稿：\n${transcript}`, { system: '你是会议纪要助手，严格依据转写文本，不虚构参会人或数字。', maxTokens: 700 });
+                const r = await this.tryLlm(ctx, `请将以下会议逐字稿整理为：1) 核心要点 2) 决策 3) 行动项（含负责人/截止候选）。逐字稿：\n${transcript}`, { system: '你是会议纪要助手，严格依据转写文本，不虚构参会人或数字。', maxTokens: 700, defaultOwnedOnly: true });
                 return {
-                  value: { summaryText: r.content, llmUsed: true, transcriptLength: transcript.length, asrCapability: prev.asrCapability, sourceMode: prev.asrCapability?.includes('mock') ? 'fixture_derived' : 'transcribed' },
-                  capabilityId: 'model.complete',
+                  value: {
+                    summaryText: r.content, llmUsed: true, transcriptLength: transcript.length, asrCapability: prev.asrCapability,
+                    sampleAudioFixture: Boolean(prev.sampleAudioFixture), boundaryNote: prev.boundaryNote,
+                    dataFlow: r.dataFlowUsed ?? 'provider_default',
+                    sourceMode: prev.sampleAudioFixture || prev.asrCapability?.includes('mock') ? 'fixture_derived' : 'transcribed',
+                  },
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
-                  mockOrFixture: prev.asrCapability?.includes('mock') || prev.asrRawFlags?.mock === true,
-                  mockLabels: prev.asrCapability?.includes('mock') ? ['meeting-minutes-derived-from-mock-asr'] : [],
+                  mockOrFixture: Boolean(prev.sampleAudioFixture) || prev.asrCapability?.includes('mock') || prev.asrRawFlags?.mock === true,
+                  mockLabels: prev.sampleAudioFixture ? ['meeting-minutes-from-sample-audio-fixture'] : (prev.asrCapability?.includes('mock') ? ['meeting-minutes-derived-from-mock-asr'] : []),
                 };
               } catch (err: any) {
                 const info = extractErrorInfo(err);
                 if (isApprovalError(info)) throw err;
                 const localPoints = transcript.split(/[。；\n]/).map((s) => s.trim()).filter(Boolean).slice(0, 4);
+                const dataFlowBlocked = info.code === 'PIG_FORBIDDEN';
                 return {
                   value: {
-                    summaryText: `【本地规则摘要（LLM 不可用，部分完成）】${localPoints.join('；')}`,
+                    summaryText: `【本地规则摘要（${dataFlowBlocked ? 'DataFlow 隐私限制禁止发往非自有模型' : 'LLM 不可用'}，部分完成）】${localPoints.join('；')}`,
                     llmUsed: false,
                     llmUnavailable: true,
                     errorCode: info.code,
+                    ...(dataFlowBlocked ? { dataFlowBlocked: true } : {}),
+                    dataFlowPolicy: 'owned_nodes_only',
+                    sampleAudioFixture: Boolean(prev.sampleAudioFixture),
                     transcriptLength: transcript.length,
                     asrCapability: prev.asrCapability,
-                    note: `模型摘要不可用（${info.code}），已返回逐字稿与基础切句要点，未伪造 LLM 会议纪要。`,
+                    note: dataFlowBlocked
+                      ? 'DataFlow 门控拒绝将会议原文发往非 owned_nodes_only 模型，未绕过隐私策略上云；已返回本地规则要点。'
+                      : `模型摘要不可用（${info.code}），已返回逐字稿与基础切句要点，未伪造 LLM 会议纪要。`,
                     ...(prev.asrCapability?.includes('mock') ? { mock: true } : {}),
                   },
-                  capabilityId: 'data.search',
+                  capabilityId: 'internal:localRuleSummary',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                   status: 'partial',
-                  error: `LLM 摘要不可用：${info.code}`,
+                  error: dataFlowBlocked ? `LLM 摘要受 DataFlow 隐私门控阻断（owned_nodes_only）：${info.code}` : `LLM 摘要不可用：${info.code}`,
                 };
               }
             },
@@ -2467,12 +2819,15 @@ export class ScenarioBridgeEngine {
                   archivedChars: md.length,
                   reminderRuleId: reminderRuleId || null,
                   llmUsed: Boolean(sPrev.llmUsed),
+                  sampleAudioFixture: Boolean(tPrev.sampleAudioFixture),
+                  boundaryNote: tPrev.boundaryNote,
                   summaryPreview: truncateText(summaryText, 200),
                 },
-                capabilityId: 'data.put_object',
+                capabilityId: 'internal:data.createObject',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
-                mockOrFixture: usedMock,
-                mockLabels: usedMock ? ['archived-meeting-note-derived-from-mock-asr'] : [],
+                mockOrFixture: usedMock || Boolean(tPrev.sampleAudioFixture),
+                mockLabels: tPrev.sampleAudioFixture ? ['archived-meeting-note-from-sample-audio-fixture'] : (usedMock ? ['archived-meeting-note-derived-from-mock-asr'] : []),
                 status: sPrev.status === 'partial' || sPrev.llmUsed === false ? 'partial' : 'succeeded',
                 ...(sPrev.llmUsed === false ? { error: 'LLM 摘要不可用，仅归档转写稿与本地规则要点' } : {}),
               };
@@ -2495,6 +2850,7 @@ export class ScenarioBridgeEngine {
               const objectRef = makePinnedRef(obj.namespace, obj.objectId, obj.headVersionId);
               let contextContainsSelection = false;
               let snapshotChars = 0;
+              let snapshotText = '';
               try {
                 const snap = await this.runtime.context.assembleSnapshot({
                   taskSummary: `电子书讲解 第${page}页 玻色 相空间密度`,
@@ -2504,15 +2860,18 @@ export class ScenarioBridgeEngine {
                   targetModel: { modelId: 'study-local-model', providerId: 'local-study', deployment: 'local', isOwnedNode: true, contextWindowTokens: 16384 },
                 } as any);
                 const text = String(snap?.contentBundleText || '');
+                snapshotText = text;
                 snapshotChars = text.length;
                 contextContainsSelection = text.includes(excerpt.slice(0, Math.min(20, excerpt.length)));
               } catch (err: any) {
                 snapshotChars = -1;
               }
               return {
-                value: { excerpt, page, bookObjectId: obj.objectId, objectRef, contextContainsSelection, snapshotChars, chapter: ctx.input.chapter || '量子统计基础' },
-                capabilityId: this.stepCap(ctx.plan, 'context_assemble', 'context.assemble'),
+                value: { excerpt, page, bookObjectId: obj.objectId, objectRef, contextSnapshotText: snapshotText, contextContainsSelection, snapshotChars, dataFlow: 'owned_nodes_only', chapter: ctx.input.chapter || '量子统计基础' },
+                capabilityId: 'internal:context.assembleSnapshot',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
+                ...(snapshotChars < 0 ? { status: 'partial' as const, error: 'Context 快照组装失败' } : {}),
               };
             },
           },
@@ -2521,21 +2880,35 @@ export class ScenarioBridgeEngine {
             run: async (ctx) => {
               const prev = ctx.outputs.store_and_anchor ?? {};
               const question = String(ctx.input.question || '请结合物理图像解释这段选区的核心公式与意义，并给一道自测题。');
+              const selectedContextText = String(prev.contextSnapshotText || '').trim() || String(prev.excerpt || '');
               try {
-                const r = await this.tryLlm(ctx, `书籍节选（第${prev.page}页，完整选区不可截断）：\n${prev.excerpt}\n\n读者提问：${question}`, { system: '你是电子书阅读助教，针对划线选区做准确讲解并出一道自测题。', maxTokens: 700 });
+                const r = await this.tryLlm(
+                  ctx,
+                  `以下上下文来自 ContextManager 组装的选区安全快照（对象引用 ${prev.objectRef}，DataFlow=owned_nodes_only）：\n${selectedContextText}\n\n读者提问：${question}`,
+                  { system: '你是电子书阅读助教，针对划线选区上下文做准确讲解并出一道自测题。', maxTokens: 700, defaultOwnedOnly: true },
+                );
                 return {
-                  value: { answer: r.content, page: prev.page, excerptIncludedInPrompt: true, llmUsed: true },
-                  capabilityId: 'model.complete',
+                  value: { answer: r.content, page: prev.page, usedAssembledSnapshotContext: Boolean(prev.contextSnapshotText), snapshotContextChars: selectedContextText.length, anchorObjectRef: prev.objectRef, dataFlow: r.dataFlowUsed ?? 'owned_nodes_only', excerptIncludedInPrompt: true, llmUsed: true },
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                 };
               } catch (err: any) {
                 const info = extractErrorInfo(err);
+                const dataFlowBlocked = info.code === 'PIG_FORBIDDEN';
                 return {
-                  value: { message: `当前无可用模型服务（${info.code}），已完成电子书本地存储与选区上下文锚定（上下文包含选区=${prev.contextContainsSelection}），未生成伪造讲解。`, page: prev.page, excerpt: prev.excerpt, llmUsed: false },
-                  capabilityId: 'context.assemble',
+                  value: {
+                    message: dataFlowBlocked
+                      ? `DataFlow 隐私门控（owned_nodes_only）禁止将电子书选区发往非自有模型（${info.code}），未绕过限制上云；已完成本地存储与选区上下文锚定。`
+                      : `当前无可用模型服务（${info.code}），已完成电子书本地存储与选区上下文锚定（上下文包含选区=${prev.contextContainsSelection}），未生成伪造讲解。`,
+                    page: prev.page, excerpt: prev.excerpt, anchorObjectRef: prev.objectRef, llmUsed: false,
+                    ...(dataFlowBlocked ? { dataFlowBlocked: true } : {}),
+                  },
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                   status: 'partial',
-                  error: `LLM 讲解不可用：${info.code}`,
+                  error: dataFlowBlocked ? `选区讲解被 DataFlow 门控阻断：${info.code}` : `LLM 讲解不可用：${info.code}`,
                 };
               }
             },
@@ -2549,7 +2922,8 @@ export class ScenarioBridgeEngine {
               const obj = this.createDataDoc('study-ebooks', `/notes/${ctx.runId}-p${p0.page}.md`, noteText, 'text/markdown', ['ebook-note', `page-${p0.page}`], { page: Number(p0.page || 1), sourceBookObjectId: String(p0.bookObjectId || '') });
               return {
                 value: { noteObjectId: obj.objectId, page: Number(p0.page || 1), boundBookObjectId: p0.bookObjectId, anchorRef: p0.objectRef, explanationSaved: true },
-                capabilityId: this.stepCap(ctx.plan, 'note_archive', 'data.put_object'),
+                capabilityId: 'internal:data.createObject',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 status: p1.llmUsed === false ? 'partial' : 'succeeded',
               };
@@ -2609,7 +2983,8 @@ export class ScenarioBridgeEngine {
                   cacheObjectId: obj.objectId,
                   sourceMode: usingDefault ? 'notification_demo_fixture' : 'caller_notifications',
                 },
-                capabilityId: 'data.put_object',
+                capabilityId: 'internal:data.createObject',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 mockOrFixture: usingDefault,
                 mockLabels: usingDefault ? ['wechat-notification-demo-fixture'] : [],
@@ -2658,8 +3033,10 @@ export class ScenarioBridgeEngine {
                   displayChannel: disp.channel,
                   targetScreens,
                   verifiedInDisplayStore: inInbox,
+                  internalMethods: ['routine.evaluateProactive', 'display.sendNotification'],
                 },
-                capabilityId: 'display.sendNotification',
+                capabilityId: 'internal:display.sendNotification',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 mockOrFixture: prev.sourceMode === 'notification_demo_fixture',
                 mockLabels: prev.sourceMode === 'notification_demo_fixture' ? ['notification-display-derived-from-demo-input'] : [],
@@ -2678,15 +3055,20 @@ export class ScenarioBridgeEngine {
             ...m0,
             run: async (ctx) => {
               const bound = this.stepCap(ctx.plan, 'mail_fetch', 'mail.list_unread');
-              const pluginManifests = this.scanOfficialManifestsSync();
-              let mailItems: any[] = [];
-              let usedCap = '';
-              let rawSample: any = null;
-              let pluginNote = '';
+              const emailCfg: Record<string, any> = (() => {
+                try { return this.pluginEcosystem?.getConfig?.('official.email') ?? {}; } catch { return {}; }
+              })();
+              const imapConfigured = Boolean(String(emailCfg.host || '').trim() && String(emailCfg.user || '').trim());
+              const explicitFixtureDir = typeof ctx.input.fixtureDir === 'string' && ctx.input.fixtureDir.trim() ? ctx.input.fixtureDir.trim() : '';
+              const forceLocalFixture = ctx.input.mode === 'local_fixture' || ctx.input.forceFixture === true;
 
-              // 准备本地 .eml 沙箱夹具目录（供 mail.list_unread fixtureDir 使用）
-              let sandboxFixtureDir = typeof ctx.input.fixtureDir === 'string' ? ctx.input.fixtureDir : '';
-              if (!sandboxFixtureDir) {
+              // 已配置真实 IMAP 主机+账号且未显式要求夹具时，绝不生成或传 fixtureDir（避免遮蔽真实邮箱）
+              let sandboxFixtureDir = '';
+              let usedFixture = false;
+              if (explicitFixtureDir && (!imapConfigured || ctx.input.useFixture === true || ctx.input.mode === 'local_fixture')) {
+                sandboxFixtureDir = explicitFixtureDir;
+                usedFixture = true;
+              } else if (!imapConfigured || forceLocalFixture) {
                 const dir = path.join(String(this.runtime.dataDir), 'mail-sandbox-fixtures');
                 fs.mkdirSync(dir, { recursive: true });
                 const due = new Date(Date.now() + 3 * 86_400_000);
@@ -2702,32 +3084,43 @@ export class ScenarioBridgeEngine {
                 ].join('\r\n');
                 fs.writeFileSync(path.join(dir, 'hw-demo.eml'), Buffer.from(eml, 'utf8'));
                 sandboxFixtureDir = dir;
+                usedFixture = true;
               }
+
+              const homeworkBoundary = '作业平台拉取与已提交核对（homework_site_api_or_session）接口未提供：本次仅处理邮件来源并生成提醒，未核对作业平台真实提交状态。';
+              let mailItems: any[] = [];
+              let usedCap = '';
+              let rawSample: any = null;
+              let pluginNote = '';
+              let lastMailError = '';
 
               const mailCandidates = ['mail.list_unread', 'mail.search'].includes(bound || '') ? [bound!, ...(bound === 'mail.list_unread' ? ['mail.search'] : [])] : ['mail.list_unread', 'mail.search'];
               for (const capId of mailCandidates) {
                 if (!this.isCapAvailable(capId)) continue;
                 try {
                   const payload = capId === 'mail.search'
-                    ? { query: String(ctx.input.query || '作业'), limit: Number(ctx.input.limit || 15) }
-                    : { limit: Number(ctx.input.limit || 15), fixtureDir: sandboxFixtureDir };
+                    ? { query: String(ctx.input.query || '作业'), limit: Number(ctx.input.limit || 15), ...(usedFixture && sandboxFixtureDir ? {} : {}) }
+                    : { limit: Number(ctx.input.limit || 15), ...(usedFixture && sandboxFixtureDir ? { fixtureDir: sandboxFixtureDir } : {}) };
                   const res = await this.invokeCap(capId, payload, ctx, 25_000);
                   const items = Array.isArray(res?.items) ? res.items : Array.isArray(res?.messages) ? res.messages : Array.isArray(res?.mails) ? res.mails : [];
-                  if (items.length) {
+                  if (items.length || imapConfigured) {
                     mailItems = items;
                     usedCap = capId;
                     rawSample = { sourceMode: res?.sourceMode, mock: res?.mock, isMock: res?.isMock, configured: res?.configured, itemCount: items.length };
-                    pluginNote = capId === 'mail.list_unread' && payload.fixtureDir ? `官方邮件插件通过本地 .eml 沙箱夹具目录返回（sourceMode=${res?.sourceMode || 'local_fixture'}）` : `官方邮件插件返回 ${items.length} 封邮件`;
+                    pluginNote = capId === 'mail.list_unread' && usedFixture && 'fixtureDir' in payload && payload.fixtureDir
+                      ? `官方邮件插件通过本地 .eml 沙箱夹具目录返回（sourceMode=${res?.sourceMode || 'local_fixture'}）`
+                      : `官方邮件插件返回 ${items.length} 封邮件（未传 fixtureDir，sourceMode=${res?.sourceMode || 'live_imap'}）`;
                     break;
                   }
                 } catch (err: any) {
                   const info = extractErrorInfo(err);
                   if (isApprovalError(info)) throw err;
+                  lastMailError = `${capId} ${info.code}: ${info.message}`;
                   pluginNote += `${capId} 失败：${info.code} ${info.message}；`;
                 }
               }
 
-              if (!mailItems.length) {
+              if (!mailItems.length && !imapConfigured) {
                 const fallbackCap = 'connector.homework-email.list_items';
                 try {
                   const res = await this.invokeCap(fallbackCap, { limit: 10 }, ctx);
@@ -2735,22 +3128,39 @@ export class ScenarioBridgeEngine {
                   usedCap = fallbackCap;
                   rawSample = { sourceMode: res?.sourceMode, mock: res?.mock, itemCount: mailItems.length };
                   pluginNote += `；回退内置作业邮箱连接器返回 ${mailItems.length} 条`;
+                  if (res?.sourceMode === 'mock_fixture' || res?.mock || detectMockOrFixtureIndicators(res).isMock) usedFixture = true;
                 } catch (err: any) {
                   const info = extractErrorInfo(err);
                   if (isApprovalError(info)) throw err;
                   return {
-                    value: { mailItems: [], count: 0, note: pluginNote + `；回退连接器也失败：${info.code} ${info.message}`, pluginRawSample: rawSample || { configured: false } },
+                    value: { mailItems: [], count: 0, imapConfigured, usedFixture, note: pluginNote + `；回退连接器也失败：${info.code} ${info.message}`, boundaryNote: homeworkBoundary, pluginRawSample: rawSample || { configured: false } },
                     capabilityId: 'mail.list_unread',
                     status: 'partial',
+                    mockOrFixture: usedFixture,
                     error: info.message,
                   };
                 }
               }
 
+              const failedRealImap = imapConfigured && !usedFixture && mailItems.length === 0 && Boolean(lastMailError);
               return {
-                value: { mailItems: mailItems.slice(0, 30), count: mailItems.length, mailCapUsed: usedCap, pluginRawSample: rawSample, fixtureDirUsed: usedCap === 'mail.list_unread' ? sandboxFixtureDir : null, note: pluginNote },
+                value: {
+                  mailItems: mailItems.slice(0, 30),
+                  count: mailItems.length,
+                  mailCapUsed: usedCap || 'mail.list_unread',
+                  imapConfigured,
+                  usedFixture,
+                  fixtureDirUsed: usedFixture ? sandboxFixtureDir : null,
+                  homeworkPlatformChecked: false,
+                  boundaryNote: homeworkBoundary,
+                  pluginRawSample: rawSample,
+                  note: pluginNote,
+                },
                 capabilityId: usedCap || 'mail.list_unread',
-                pluginId: recPluginId(this.runtime, usedCap),
+                pluginId: recPluginId(this.runtime, usedCap || 'mail.list_unread'),
+                mockOrFixture: usedFixture,
+                mockLabels: usedFixture ? ['email-sandbox-eml-or-connector-fixture'] : [],
+                ...(failedRealImap ? { status: 'partial' as const, error: `已配置真实 IMAP 但未拉取到邮件：${lastMailError}` } : {}),
               };
             },
           },
@@ -2805,12 +3215,17 @@ export class ScenarioBridgeEngine {
               const summaryText = deadlines.length
                 ? deadlines.map((d, i) => `${i + 1}. ${d.title}｜科目：${d.subject}｜截止（本地时区）：${d.localDisplay}${d.dueEstimated ? '（未识别明确日期，已标估算）' : ''}`).join('\n')
                 : '未拉取到作业或邮件条目。';
-              // DataCore 同步缓存作业条目
-              const cacheObj = this.createDataDoc('homework-cache', `/items/${ctx.runId}.json`, JSON.stringify({ deadlines }, null, 2), 'application/json', ['homework', 'deadlines']);
-              const upstreamMock = detectMockOrFixtureIndicators(prev).isMock || Boolean(prev.fixtureDirUsed);
+              const cacheObj = this.createDataDoc('homework-cache', `/items/${ctx.runId}.json`, JSON.stringify({ deadlines, homeworkPlatformChecked: false }, null, 2), 'application/json', ['homework', 'deadlines']);
+              const upstreamMock = Boolean(prev.usedFixture || prev.fixtureDirUsed) || detectMockOrFixtureIndicators(prev).isMock;
               return {
-                value: { summaryText, deadlineCount: deadlines.length, deadlines, cacheObjectId: cacheObj.objectId, mailCapUsed: prev.mailCapUsed, sourceMode: upstreamMock ? 'mail_fixture' : 'live_mail' },
-                capabilityId: 'routine.scheduleAt',
+                value: {
+                  summaryText, deadlineCount: deadlines.length, deadlines, cacheObjectId: cacheObj.objectId, mailCapUsed: prev.mailCapUsed,
+                  homeworkPlatformChecked: false,
+                  boundaryNote: prev.boundaryNote || '作业平台拉取与已提交核对未实现',
+                  sourceMode: upstreamMock ? 'mail_fixture' : 'live_mail',
+                },
+                capabilityId: 'internal:routine.addRoutine',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 mockOrFixture: upstreamMock,
                 mockLabels: upstreamMock ? ['homework-reminders-derived-from-mail-fixture'] : [],
@@ -2829,7 +3244,16 @@ export class ScenarioBridgeEngine {
             ...m0,
             run: async (ctx) => {
               const baseMd = String(ctx.input.markdown || '# 冷原子实验草稿\n\n| 参数 | 数值 |\n|---|---|\n| 温度 | 1.2 uK |\n\n$$E = mc^2$$\n');
-              const updatedMd = `${baseMd}\n\n## 最新修订（平板同步草稿）\n补充磁光阱荧光成像标定段落（runId=${ctx.runId}）。\n`;
+              let updatedMd = `${baseMd}\n\n## 最新修订（平板同步草稿）\n补充磁光阱荧光成像标定段落（runId=${ctx.runId}）。\n`;
+              const targetBytesRaw = Number(ctx.input.targetBytes ?? ctx.input.minBytes ?? ctx.input.markdownBytes ?? ctx.input.byteLength ?? 0);
+              const targetBytes = Number.isFinite(targetBytesRaw) && targetBytesRaw > 0 ? Math.floor(targetBytesRaw) : 0;
+              if (targetBytes > 0) {
+                let padIdx = 0;
+                while (Buffer.byteLength(updatedMd, 'utf8') < targetBytes && padIdx < 100_000) {
+                  padIdx++;
+                  updatedMd += `\n补充标定段落 ${padIdx}：用于跨端文稿长度一致性验证的 Markdown 正文（${'PIG-Reflow-'.repeat(8)}）。\n`;
+                }
+              }
               const obj = this.createDataDoc('cross-device-docs', `/docs/${ctx.runId}-draft.md`, baseMd, 'text/markdown', ['writing-draft', 'sync-doc']);
               const ver = this.runtime.data.newVersion(obj.objectId, { data: updatedMd, message: '同步最新草稿到平板展示', mimeType: 'text/markdown' }, 'local-user');
               const headMeta = this.runtime.data.getMeta ? this.runtime.data.getMeta(obj.namespace, obj.objectId) : undefined;
@@ -2838,8 +3262,9 @@ export class ScenarioBridgeEngine {
               const readBack = this.runtime.data.readObject(objectRef);
               const text = readBack.data?.toString('utf8') || '';
               return {
-                value: { title: '冷原子实验草稿', objectId: obj.objectId, versionId: String(headVersionId), previousVersionId: String(obj.headVersionId), objectRef, versionNumber: 2, markdown: text, charCount: Array.from(text).length, versionChanged: String(headVersionId) !== String(obj.headVersionId) },
-                capabilityId: 'data.put_object',
+                value: { title: '冷原子实验草稿', objectId: obj.objectId, versionId: String(headVersionId), previousVersionId: String(obj.headVersionId), objectRef, versionNumber: 2, markdown: text, charCount: Array.from(text).length, byteLength: Buffer.byteLength(text, 'utf8'), targetBytesRequested: targetBytes || null, versionChanged: String(headVersionId) !== String(obj.headVersionId) },
+                capabilityId: 'internal:data.createObject',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
               };
             },
@@ -2848,8 +3273,71 @@ export class ScenarioBridgeEngine {
             ...m1,
             run: async (ctx) => {
               const prev = ctx.outputs.create_doc_version ?? {};
+              const tabletEndpoint = String(ctx.input.tabletEndpointUrl || ctx.input.tabletNodeUrl || '').trim();
               const targetScreen = String(ctx.input.targetScreen || ctx.input.targetNodeId || 'tablet-primary-screen');
               const layout = { fontSize: Number(ctx.input.fontSize || 16), theme: 'light', maxWidth: 1080, deviceClass: 'tablet' };
+
+              if (tabletEndpoint) {
+                try {
+                  const res = await fetch(tabletEndpoint, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json', ...(ctx.input.tabletAuthToken ? { authorization: `Bearer ${String(ctx.input.tabletAuthToken)}` } : {}) },
+                    body: JSON.stringify({
+                      type: 'display.present',
+                      objectRef: prev.objectRef,
+                      versionId: prev.versionId,
+                      versionNumber: prev.versionNumber,
+                      title: prev.title,
+                      layoutProfile: layout,
+                      byteLength: prev.byteLength,
+                      contentText: prev.markdown,
+                    }),
+                    signal: AbortSignal.timeout(10_000),
+                  });
+                  const receipt: any = await res.json().catch(() => ({}));
+                  const receiptVerified = Boolean(res.ok && (receipt?.presented === true || receipt?.receiptId || receipt?.eventId || (receipt?.ok === true && receipt?.presented !== false)));
+                  return {
+                    value: {
+                      answer: receiptVerified
+                        ? `文稿《${prev.title}》已远程投递到平板 endpoint（${tabletEndpoint}）并收到对端真实回执（receipt=${receipt?.receiptId || receipt?.eventId || 'ok'}，字节 ${prev.byteLength}）。`
+                        : `远端平板 endpoint 返回了响应但未确认呈现回执（HTTP ${res.status}，receiptVerified=false），未冒充平板展示验收成功。`,
+                      objectRef: prev.objectRef,
+                      versionId: prev.versionId,
+                      versionNumber: prev.versionNumber,
+                      targetScreen: tabletEndpoint,
+                      byteLength: prev.byteLength,
+                      layoutProfile: layout,
+                      remoteDeliveryAttempted: true,
+                      simulated: false,
+                      presentReceiptVerified: receiptVerified,
+                      remoteReceipt: receipt && typeof receipt === 'object' ? { ok: receipt.ok, presented: receipt.presented, receiptId: receipt.receiptId, status: res.status } : { status: res.status },
+                    },
+                    capabilityId: 'internal:tabletHttpDeliver',
+                    providerType: 'core_internal',
+                    deliveryClass: 'official_core',
+                    status: receiptVerified ? 'succeeded' : 'failed',
+                    ...(receiptVerified ? {} : { error: `远端平板回执未确认呈现（HTTP ${res.status}）` }),
+                  };
+                } catch (err: any) {
+                  return {
+                    value: {
+                      answer: `向远端平板 endpoint 投递失败（${String(err?.message || err)}），未伪造 present 回执。`,
+                      objectRef: prev.objectRef,
+                      targetScreen: tabletEndpoint,
+                      remoteDeliveryAttempted: true,
+                      simulated: false,
+                      presentReceiptVerified: false,
+                    },
+                    capabilityId: 'internal:tabletHttpDeliver',
+                    providerType: 'core_internal',
+                    deliveryClass: 'official_core',
+                    status: 'failed',
+                    error: `远端平板投递异常：${String(err?.message || err)}`,
+                  };
+                }
+              }
+
+              // 无真实远端平板 endpoint：仅发本地预览事件用于调试，明确 presentReceiptVerified=false，绝不自读内存日志冒充平板回执
               const ev = this.runtime.display.emitUiEvent('display.present', {
                 objectRef: prev.objectRef,
                 versionId: prev.versionId,
@@ -2857,24 +3345,29 @@ export class ScenarioBridgeEngine {
                 title: prev.title,
                 layoutProfile: layout,
                 charCount: prev.charCount,
+                localPreviewOnly: true,
               }, { targetScreens: [targetScreen] });
-              const log = this.runtime.display.getUiEventLog(15);
-              const verified = log.some((e: any) => e.type === 'display.present' && e.data?.versionId === prev.versionId && Array.isArray(e.targetScreens) && e.targetScreens.includes(targetScreen));
-              const presentNote = this.runtime.display.getInbox ? null : null;
-              void presentNote;
               return {
                 value: {
-                  answer: `文稿《${prev.title}》已以 ObjectRef + 版本号 v2 通过 DisplayCore 事件投送到目标屏幕标识 ${targetScreen}（字数 ${prev.charCount}，事件回执核验=${verified}）。`,
+                  answer: `文稿《${prev.title}》已完成 DataCore v2 版本写入，并向本地屏幕标识 ${targetScreen} 发出预览事件（字数 ${prev.charCount}）。未配置远端平板节点 endpoint（tablet_node_endpoint 缺失），本机内存事件自读不算真实平板展示回执（presentReceiptVerified=false，simulated=true）。`,
                   objectRef: prev.objectRef,
                   versionId: prev.versionId,
                   versionNumber: prev.versionNumber,
                   targetScreen,
+                  byteLength: prev.byteLength,
                   layoutProfile: layout,
                   eventId: (ev as any)?.eventId || (ev as any)?.seq || null,
-                  presentReceiptVerified: verified,
+                  remoteDeliveryAttempted: false,
+                  simulated: true,
+                  presentReceiptVerified: false,
+                  missingExternalParams: ['tablet_node_endpoint'],
                 },
-                capabilityId: 'display.sendNotification',
+                capabilityId: 'internal:display.emitUiEvent',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
+                mockOrFixture: true,
+                mockLabels: ['simulated-tablet-display-no-remote-endpoint'],
+                status: 'succeeded',
               };
             },
           },
@@ -2897,7 +3390,8 @@ export class ScenarioBridgeEngine {
               if (!dataUri) {
                 return {
                   value: { needImageInput: true, message: '请提供摄像头单帧图片（input.imageDataUri / dataUri 或 imageBase64）。本场景默认不在后台静默开启摄像头，且未提供图像时绝不伪造识别结果。', visionAnswered: false },
-                  capabilityId: 'model.complete',
+                  capabilityId: 'internal:visionInputCheck',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                   status: 'partial',
                   error: '缺少摄像头单帧图像输入（需用户提供）',
@@ -2905,20 +3399,29 @@ export class ScenarioBridgeEngine {
               }
               const prompt = String(ctx.input.prompt || '请识别图片中的题目/文字并给出简洁学习讲解。');
               try {
-                const r = await this.tryLlm(ctx, [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUri } }] }], { maxTokens: 700 });
+                const r = await this.tryLlm(ctx, [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUri } }] }], { maxTokens: 700, defaultOwnedOnly: true });
                 return {
-                  value: { answer: r.content, visionAnswered: true, modelId: r.modelId, providerId: r.providerId },
-                  capabilityId: 'model.complete',
+                  value: { answer: r.content, visionAnswered: true, modelId: r.modelId, providerId: r.providerId, dataFlow: r.dataFlowUsed ?? 'owned_nodes_only' },
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                 };
               } catch (err: any) {
                 const info = extractErrorInfo(err);
+                const dataFlowBlocked = info.code === 'PIG_FORBIDDEN';
                 return {
-                  value: { visionAnswered: false, message: `多模态模型调用失败（${info.code}: ${info.message}），未伪造图片识别结果。请检查模型视觉能力或本地 VLM/OCR 配置。` },
-                  capabilityId: 'model.complete',
+                  value: {
+                    visionAnswered: false,
+                    ...(dataFlowBlocked ? { dataFlowBlocked: true, dataFlowPolicy: 'owned_nodes_only' } : {}),
+                    message: dataFlowBlocked
+                      ? `摄像头图像受 DataFlow 隐私门控保护（owned_nodes_only），禁止发往非自有模型（${info.code}）；未绕过隐私限制上云，也未伪造识别结果。`
+                      : `多模态模型调用失败（${info.code}: ${info.message}），未伪造图片识别结果。请检查模型视觉能力或本地 VLM/OCR 配置。`,
+                  },
+                  capabilityId: 'internal:provider.complete',
+                  providerType: 'core_internal',
                   deliveryClass: 'official_core',
                   status: 'partial',
-                  error: `视觉模型不可用：${info.code}`,
+                  error: dataFlowBlocked ? `视觉调用受 DataFlow 门控阻断（owned_nodes_only）：${info.code}` : `视觉模型不可用：${info.code}`,
                 };
               }
             },
@@ -2983,8 +3486,10 @@ export class ScenarioBridgeEngine {
                   checks,
                   allPoliciesVerified: allPassed,
                 },
-                capabilityId: 'routine.evaluateProactive',
+                capabilityId: 'internal:routine.evaluateProactive',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
+                // 策略矩阵使用受控明日时刻与临时会议状态验证裁决分支
                 status: allPassed ? 'succeeded' : 'partial',
               };
             },
@@ -3014,7 +3519,8 @@ export class ScenarioBridgeEngine {
                   selectedActiveScreens: activeScreens,
                   routedOnlyToActiveScreen: Array.isArray(disp.activeScreens) ? disp.activeScreens.length === activeScreens.length && disp.activeScreens.every((x: string) => activeScreens.includes(x)) : true,
                 },
-                capabilityId: 'display.sendNotification',
+                capabilityId: 'internal:display.sendNotification',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
               };
             },
@@ -3050,7 +3556,8 @@ export class ScenarioBridgeEngine {
                   wanReachable: false,
                   llmEndpointAvailable: false,
                 },
-                capabilityId: 'data.search',
+                capabilityId: 'internal:preflight.run',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 status: report.overall !== 'fail' && report.checks.length === 9 ? 'succeeded' : 'partial',
               };
@@ -3096,7 +3603,8 @@ export class ScenarioBridgeEngine {
               const obj = this.createDataDoc('offline-compute-results', `/results/${ctx.runId}.json`, body, 'application/json', ['offline-required', 'checkpoint'], { checksum: Number(prev.numericResult?.checksum || 0) });
               return {
                 value: { answer: `离线计算任务在 standalone 无外部 LLM 约束下完成，校验和 checksum=${prev.numericResult?.checksum}，预检结论 ${prev.preflightOverall}，结果 Object ${obj.objectId} 已落盘 DataCore。`, resultObjectId: obj.objectId, checkpointPersisted: true, usedLlm: false },
-                capabilityId: 'data.put_object',
+                capabilityId: 'internal:data.createObject',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 status: prev.offlineComputeOk ? 'succeeded' : 'partial',
               };
@@ -3187,7 +3695,8 @@ export class ScenarioBridgeEngine {
                   reasonExplanation: rationale,
                   answer: rationale,
                 },
-                capabilityId: 'calc.scorePlacement',
+                capabilityId: 'internal:calc.scorePlacement',
+                providerType: 'core_internal',
                 deliveryClass: 'official_core',
                 mockOrFixture: true,
                 mockLabels: ['simulated-calc-candidate-node-profiles'],

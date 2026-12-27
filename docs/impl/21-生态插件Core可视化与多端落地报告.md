@@ -3,6 +3,23 @@
 > 日期：2026-12-25（全自动化目标回合执行，零提问用户，3D 模型未作为投入主线）
 > 目标重写说明：用户指令要求“先理解我的话的意思，重写 goal”，因运行时工具策略限制 `update_goal(action='edit')` 只能在直接人类回合执行，已将重写后的完整目标文本落盘为仓库根目录 **`GOAL.md`**，并作为 Timeline 任务树 `PIG生态体验Core可视化与多端落地`（8/8 子任务全部完成）的执行权威依据。
 
+> **⚠️ 2026-12-27 核实修订说明（对照审计报告 `docs/impl/22` 的 P1-SCN-1~4、P1-PLG-1/3、P0-12、P0-1/11、P1-MOB-1/P1-AND 与 V-4）**：
+> 本文件正文保留 2026-12-25 原始记录，下列宣传口径经审计核查存在过度声明或已过时；测试数字（如 `437/437`、`14/14`）均为当时快照，**当前全量测试数字以最新一次 `verification-report.json` / 主代理 Wave 3 最终报告为准**：
+> 1. **两套“15 场景”同号不同义（P1-SCN-1，本轮 S2 已修）**：本文件与旧 CLI `pig scenario`/`pig demo`、发布冒烟曾把 `scenarios.ts` 旧技术脚本（其场景 5 是权限票演示，11/15 标题与矩阵不符）当作矩阵场景。现 `scenarios.ts` 显式标 `suite:'technical_verification'` 与 `technicalId:'T01'..'T15'`；CLI `pig scenario <n>` / `pig demo` 默认改跑矩阵场景（`ScenarioBridgeEngine`，`suite:'matrix_scenarios'`），旧脚本改走 `pig techcheck [n]` 或 `--legacy-tech`；发布冒烟改跑矩阵场景 5 并校验标题含“计算”。
+> 2. **场景桥接诚实口径与 Trace/Workflow 失真（P1-SCN-2/3/4，本轮 S2 已修桥接层）**：
+>    - 旧口径“无 mock 就 `autonomous_full`”曾把 `partial`（如 S12 无图）、`paused_input_required` 也标 full。现 `autonomous_full` 必须同时满足 `status==='succeeded'`、Workflow `succeeded`、无 mock/fixture/simulated/`hash-fallback`/`pig-deterministic-hash-1024`、无 partial/skipped 步骤且无必需外部参数缺失；其余一律 `bridged_with_sandbox_fixture` 并给 `bridgeModeNote`。`autoEnsure` 不再传伪造 `approvedBy:'scenario-bridge'` 代批权限，按默认策略需人批时如实列出待审批说明；S09 元数据错误的 `feishu.` 命名空间已改为本地通知/展示命名空间。
+>    - 场景修正：S10 配置真实 IMAP `host`/`user` 后不再生成/传 `fixtureDir`（此前无条件传 `.eml` 夹具永久遮蔽真实邮箱），并始终声明作业平台拉取/已提交核对接口缺失；S05 若 Calc 选出远端候选则真实传 `targetNodeId` 给网关，未跨机执行时如实返回 `placementExecutedOn`、`remotePlacementApplied:false` 与说明；S11 无 `tabletEndpointUrl` 时不再把本机内存 UI 日志自读当 `presentReceiptVerified:true`，标 `simulated`/`presentReceiptVerified:false` 并列缺失 `tablet_node_endpoint`（支持 `targetBytes` 等长度参数）；S04 无授权浏览器 tab 时标非 full、`fallbackMode:'provider_chat_substitute'`；S06 仓库短 TTS 样例标 `sampleAudioFixture:true` 且只宣称文件转写范围；S02 保留 `INTERVAL` 单双周与 EXDATE 并在指定日期查询时不偷换成下一次开课时间；S06/S08/S09/S12 调 `tryLlm` 默认走 `dataFlow:'owned_nodes_only'`（仅 `allowCloudDataFlow===true` 或显式 `dataFlow` 放宽），找不到自有候选被拒时如实降级并标隐私阻断，S08 讲解改用组装的快照上下文而非丢弃快照用裸 `excerpt`。
+>    - DAG / Trace / 归档：步骤 `sideEffectClass` 保留模板 `local_write`/`read_only` 不再全写死 `readonly`；审批与步骤失败返回 W1-8 识别的信封（`pausedForApproval`/`status:'paused_input_required'` 或 `__bridgeStepFailed`/`status:'failed'`），Workflow 真正暂停/失败、下游标 `skipped` 不执行、`wfStatus` 不假报成功。Trace `capabilityId` 只写实际 `invokeCap` 能力，内部直调标 `internal:<method>` + `providerType:'core_internal'`（不再虚标 `data.search`/`routine.scheduleAt`/`display.sendNotification`）；DataCore 归档失败标 `archiveFailed:true` 并降为 `partial`（结果引用为合法 `pig://...`）。
+>    - 注意：部分步骤内部仍直接调用 Core 方法（故用 `internal:*` 如实标注而非伪装成 Gateway 能力调用）；浏览器 ADR-0013 授权 tab、真实远端平板推送端与作业平台 API 仍需外部条件，不在本分支伪造实现。
+> 3. **官方插件正文声明过度项（非全部在本分支修复）**：
+>    - `speech.voice_turn`（正文 :67）：审计 P1-PLG-1 指出其未调 VAD 切句而直接整段 ASR，Wave 2 插件线状态以主代理最终核验为准。
+>    - `ics-calendar`（正文 :70）：审计 P1-PLG-3 指出跨时区 RRULE 展开用本机时区漂移、序数 `BYDAY`（如 `2TU`）丢失、`EXDATE/RDATE` 未解析且同步进 Routine 把一次性事件也写成 daily 周循环。本分支只在 ScenarioBridge S02 编排层补了 interval/exDates 与目标日期语义，**底层插件缺陷以对应插件修复分支为准**。
+>    - `web-clipper`（正文 :72）：审计 P0-12 指出 `clip.mjs` 返回的 `objectRef` 为整个元数据对象而非 `pig://` 引用、归档失败仍 `ok:true`，且秘密 URL 参数与内网内容可能随摘要外发——对应安全修复状态以负责插件分支与主代理最终报告为准。
+>    - 插件模型/代码运行位置：W1-3（已合入）已将插件代码与模型移入每插件独立子进程 `plugin-host-child.mjs` 执行（此前主进程 `await import()` 的说法已过时）；插件写 DataCore `data:write` 权限声明缺口以 W2 插件权限核对分支为准。
+> 4. **移动端鉴权、语音调用与 PWA 默认草稿（正文 :86,92-93）**：W1-1（已合入）已修复非回环鉴权：带 `X-Pig-*` 头先验节点签名，手机 Bearer 调 `/v1/capabilities/invoke` 不再错误强要节点签名，非回环 `/mcp`/`/a2a` 默认拒绝（除非已验节点签名或显式开启 `allowRemoteExternalAdapters`）。PWA 默认场景草稿（场景 1 填日程文本、场景 12 填作业提醒文本）与手机原生/浏览器链路验收状态以合并 R1/R2 后最终报告为准。
+> 5. **Android“未编译 / 源码骨架”（正文 :117）严重过时且互相矛盾**：仓库已有 `android-apk-build-verification.json`（12-25 `BUILD SUCCESSFUL`）、提交 `dfe56e1` 真机装机记录与 `platforms/android` README；但审计同时指出 APK 内 WebView 缺 `WebChromeClient` 文件选择与麦克风权限（P1-MOB-1）、跨 UID 向 Termux 发拼接 shell 广播且无子进程监管、`PigKeepAliveService` 仅由开机广播拉起（P1-AND-1）、自研 JNI ASR 符号不匹配且桥类 0 实例化、悬浮窗换肤漏带 Bearer、硬编码个人 Tailscale IP 与 SAS 广播到未验证候选 IP（P1-AND-2）。相关修复进度以对应分支与主代理最终报告为准。
+> 6. **绿色发行包缺陷（P1-REL-1，本轮 S2 已修并实测）**：原 `package-release.mjs` 不复制 `plugins/official`，绿色包内嵌旧移动壳 `quad1`，发布冒烟只跑旧错位 `scenario 5` 权限票脚本。现 `bundle-cli.mjs` 同步复制 `unit-host-child.mjs` 与 `plugin-host-child.mjs`（`resolvePluginHostChildScript` 原本即优先查找 `import.meta.url` 同级的 `plugin-host-child.mjs`，绿色包同级文件存在时可直接命中，无需改非授权文件），`package-release.mjs` 复制完整 6 个官方插件目录并在打包前重跑 `bundle-cli.mjs`；S2 在临时目录隔离实测通过：解压 6/6 插件 manifest、`GET /v1/plugins/catalog` 返回 6 个插件、`/mobile/` HTML `v=quad2` 与 `mobile-bundle.ts` 缓存 `pig-mobile-shell-quad2` 一致、矩阵 `scenario 5` 实跑标题“解题和调配计算资源”，且官方 `ics-calendar` 在独立插件子进程内真实执行 `ics.import_text` 返回 200。
+
 ---
 
 ## 1. 基线场景复刻与自主桥接（Scenario Studio）

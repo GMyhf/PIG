@@ -6,6 +6,12 @@
 
 > **范围与模型边界（ADR-0040）**：本实现不含平面 UI 视觉设计（Display Core 仅提供通知、状态、Pet 指令数据与 UI 事件契约）。通用大模型（LLM）一律通过外部 Provider 接入，PIG **不内置、不预下载、不打包本地通用 LLM**。本地垂类小模型仅 ASR（Paraformer）与 Embedding（bge-m3），OCR 仅接口契约。单机彻底离线且无可用外部模型端点时，LLM 步骤会如实持久化为挂起（`paused_checkpoint` / `deferredReason: no_available_model_provider`）等待恢复，本地检索、纯脚本计算与已就绪垂类计算照常离线运行。
 
+> **⚠️ 2026-12-27 核实修订说明（PIG 计划不符分批整改 Wave 2）**：
+> - **测试与审计状态以最新实跑为准**：此前 README 引用的“`audit-adr` 当前 8/8 PASS”与“`verification-report.json` 已证明当前代码全过（336/326/437 等数字）”均为 **2026-12-24 / 12-25 历史快照**，不能代表当前代码。本轮已修复 `verify-all.mjs` 漏判 `typecheck` 与 CLI 冒烟失败、未同步 UI bundle、未结构化解析 Vitest 失败文件等问题；全量测试与通过率**以最新一次运行 `node scripts/verify-all.mjs` 生成的 `docs/impl/verification-report.json`（或主代理 Wave 3 最终验收报告）为准**。`audit-adr.mjs` 现把 `plugins/official/**/*.mjs` 纳入扫描、去除 SetupCore/沙箱/动态加载硬编码假文案且 `--json` 只输出到 stdout；按当前源码实跑结果为 `WARN`（PASS=6 / WARN=2 / FAIL=0，其中 2 个 WARN 分别为内嵌 `mobile-bundle.ts` 前端文本触发的 ADR-0041 启发式匹配与插件解密失败日志形参 `${f.key}` 名称命中，详见审计 JSON 明细，不以硬编码掩盖为 8/8 PASS）。
+> - **场景编号不再混用（P1-SCN-1）**：`pig scenario <n>`（含 `pig scenario run <n>`）与 `pig demo` 默认运行《应用场景能力覆盖矩阵》**矩阵场景 1..15**（`ScenarioBridgeEngine`，返回 `suite: 'matrix_scenarios'`、矩阵 `title` 及诚实的 `status`/`bridgeMode`）。旧 impl08 脚本 15 个仅作回归用的流程改归**技术验证套件**（`T01..T15`、`suite: 'technical_verification'`），通过 `pig techcheck [n]`、`pig scenario <n> --legacy-tech` 或 `pig demo --legacy-tech` 运行。发布冒烟场景 5 现在真实检查矩阵 S05“解题和调配计算资源”，不再拿旧权限票脚本冒充。
+> - **ScenarioBridge 诚实口径**：`autonomous_full` 必须同时满足业务 `status === 'succeeded'`、Workflow 成功、无任何 mock/fixture/simulated/`hash-fallback` 标记、无部分/跳过步骤且无必需外部参数缺失；否则返回 `bridged_with_sandbox_fixture` 并在 `bridgeModeNote` 说明原因。审批挂起与失败步骤通过 Workflow 信封真正阻断下游并停止/挂起任务。默认短 TTS 样例音频标 `sampleAudioFixture:true`，S10 配置真实 IMAP 后不再强塞 `.eml` 夹具，S11 无远端平板 endpoint 不拿本机内存事件冒充平板回执。
+> - **绿色发行包**：现已打包完整 `plugins/official/`（6 个官方插件全部 `.mjs`/清单/库文件）、`unit-host-child.mjs` 与 `plugin-host-child.mjs`，打包前强制重跑 `bundle-cli.mjs` 内嵌当前 `mobile-bundle.ts`；隔离解压冒烟新增官方插件 ≥6、`GET /v1/plugins/catalog` 插件数 ≥6、`/mobile/` 当前缓存版本一致性以及矩阵场景 5 检查（支持 `--out-dir` / `--report` 输出到指定临时目录）。
+
 ## 快速开始
 
 环境要求：**Node.js ≥ 24.0.0**（已在 Node `v24.22.1` 验证）与 **pnpm**（`packageManager` 锁定 `pnpm@12.30.1`）。
@@ -24,10 +30,14 @@ npx vitest run
 node apps/cli/dist/cli.js init --dir ./data
 node apps/cli/dist/cli.js start --dir ./data --once-check
 
-# 5. 运行 15 个端到端场景演示实例
+# 5. 运行《应用场景能力覆盖矩阵》15 场景桥接（默认）
 node apps/cli/dist/cli.js demo
 # 输出纯 JSON 报告：
 node apps/cli/dist/cli.js demo --json
+# 单独运行矩阵场景 5（解题和调配计算资源）：
+node apps/cli/dist/cli.js scenario 5
+# 如需运行旧 impl08 技术验证脚本（T01..T15，非矩阵编号）：
+node apps/cli/dist/cli.js techcheck 5
 ```
 
 
@@ -73,14 +83,14 @@ node apps/cli/dist/cli.js demo --json
 |---|---|
 | `pnpm build` | 拓扑顺序 `tsc` 编译所有 workspace 包到各自 `dist/` |
 | `pnpm test` | 运行 Vitest 全量测试 |
-| `pnpm pig <args>` | 调用 CLI（`init`, `start`, `model pull`, `provider add/list`, `memory`, `task`, `preflight`, `scenario`, `demo`） |
-| `node scripts/verify-all.mjs` | 一键执行全量构建 + 类型检查 + 全量测试 + CLI 冒烟，输出 `docs/impl/verification-report.json` |
-| `node scripts/package-release.mjs` | 生成 4.6MB 自包含绿色发行包 `release/pig-0.1.0-green-win-x64.zip`（纯 JS+WASM 跨平台）并解压隔离冒烟 |
+| `pnpm pig <args>` | 调用 CLI（`init`, `start`, `model pull`, `provider add/list`, `memory`, `task`, `preflight`, `scenario`（矩阵）、`demo`（矩阵）、`techcheck`（技术验证）） |
+| `node scripts/verify-all.mjs` | 先同步内嵌桌面/移动 UI bundle，再全量构建 + 类型检查 + 全量 Vitest（JSON 统计）+ CLI 冒烟；任一失败 `ok=false` 且退出码非 0 |
+| `node scripts/package-release.mjs` | 重新打包最新 `cli.mjs` 并生成含 6 个官方插件、子进程脚本的自包含绿色 zip；解压隔离冒烟（支持 `--out-dir` / `--report`） |
 | `node scripts/generate-openapi.mjs` | 生成 OpenAPI 3.1 规范 `docs/api/openapi.json`（有测试保证 100% 路由同步） |
 | `node scripts/soak-test.mjs --duration 300` | 长稳运行故障注入测试（SIGKILL 子进程与模型断网恢复循环） |
 | `node scripts/bundle-cli.mjs` | 使用 esbuild 打包单文件绿色 CLI `dist-bundle/cli.mjs`（可选原生/WASM 依赖外部化） |
 | `node scripts/benchmark.mjs` | 运行性能基准（检索延迟、权限票吞吐、子进程 IPC 与崩溃恢复） |
-| `node scripts/audit-adr.mjs` | 运行 ADR 硬约束静态合规审计（当前 8/8 PASS） |
+| `node scripts/audit-adr.mjs` | 运行 ADR 硬约束静态合规审计（覆盖官方插件 `.mjs`；默认写结果 JSON，`--json` 仅 stdout；结果以实跑为准） |
 | `node scripts/verify-live-llm.mjs` | 可选：用本机玻尔凭据联调真实外部 LLM 非流式 / SSE / Workflow |
 | `node scripts/verify-real-asr-e2e.mjs` | 可选：拉真实 Paraformer ONNX 在独立子进程跑中文语音识别 + Memory + 外部 LLM |
 | `node scripts/verify-real-embedding.mjs` | 可选：拉真实 BGE-M3 q8 ONNX 在独立子进程验证语义向量 |

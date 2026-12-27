@@ -132,6 +132,148 @@ post('/v1/pet/history', '追加或清空浮窗历史记录', ['外部协议'], j
 get('/v1/pet/radial-actions', '获取小猪右键圆环已注册动作', ['外部协议']);
 post('/v1/pet/radial-actions', '注册/移除/执行圆环动作（供 Unit 与插件自动注册）', ['外部协议'], jsonBody([], {}));
 
+// 保留仓库已维护的生态/插件/场景/Core/移动配对路由（不清空历史补充项）
+const existingSpecFile = 'docs/api/openapi.json';
+if (fs.existsSync(existingSpecFile)) {
+  try {
+    const prev = JSON.parse(fs.readFileSync(existingSpecFile, 'utf8'));
+    for (const [p, item] of Object.entries(prev.paths || {})) {
+      const target = (paths[p] ||= {});
+      for (const m of ['get', 'post', 'put', 'patch', 'delete']) {
+        if (item[m] && !target[m]) target[m] = item[m];
+      }
+    }
+  } catch { /* 重新生成 */ }
+}
+
+// ui-api.ts / ecosystem-api.ts 明确路由补充（按源码 method 条件整理）
+const explicitUiRoutes = [
+  ['post', '/v1/display/mark-read', '标记通知已读'],
+  ['post', '/v1/pet/vision', 'Pet 视觉识别指令'],
+  ['get', '/v1/pet/activity', 'Pet 活跃 Core 活动记录'],
+  ['get', '/v1/pet/orchestrator-events', 'Pet 编排器增量事件流拉取'],
+  ['post', '/v1/pet/launch-app', 'Pet 打开本机应用'],
+  ['post', '/v1/pet/floating-input', 'Pet 浮窗输入提交'],
+  ['post', '/v1/pet/voice', 'Pet 语音对话（ASR + ChatCore + TTS）'],
+  ['get', '/v1/chat/threads', '列出 ChatCore 会话线程'],
+  ['get', '/v1/chat/messages', '读取指定线程聊天消息'],
+  ['post', '/v1/chat/clear', '清空指定线程聊天消息'],
+  ['get', '/v1/chat/personas', '列出可用对话人格预设'],
+  ['post', '/v1/analysis/decompose', 'AnalysisCore 任务拆解'],
+  ['post', '/v1/agent/delegate', '委派子 Agent 执行任务'],
+  ['get', '/v1/agent/roles', '列出 Agent 角色'],
+  ['post', '/v1/agent/roles', '创建或更新 Agent 角色'],
+  ['get', '/v1/search', '联邦搜索查询（GET）'],
+  ['post', '/v1/search', '联邦搜索查询（POST）'],
+  ['post', '/v1/memory/extract', '从对话触发记忆抽取（带五护栏）'],
+  ['post', '/v1/memory/extract/rollback', '按批次回滚记忆抽取'],
+  ['get', '/v1/remote/tailscale', 'Tailscale 网络状态探测'],
+  ['get', '/v1/remote/peers', '已配对/已知远端节点列表'],
+  ['post', '/v1/remote/pair/hello', '创建 SAS 配对握手 hello'],
+  ['post', '/v1/remote/pair/accept', '接受对端配对 hello 并生成证明'],
+  ['post', '/v1/remote/pair/complete', '完成三步 SAS 配对并建立互信'],
+  ['post', '/v1/remote/sync', '触发 DataCore 与指定对端同步'],
+  ['post', '/v1/evolution/generate', 'Evolution 生成连接器候选包'],
+  ['post', '/v1/evolution/propose', 'Evolution 提交候选包自修复/提案（需 shadow 门禁）'],
+  ['post', '/v1/evolution/approve', 'Evolution 人批后热装 staging 版本'],
+  ['post', '/v1/evolution/rollback', 'Evolution 异步回滚连接器版本'],
+  ['get', '/v1/evolution/status', '查询 Evolution 状态与回滚指标'],
+  ['post', '/v1/calc/placement', 'CalcCore 选址评分计算'],
+  ['get', '/v1/calc/resources', '查询 Calc 注册节点与资源档案'],
+  ['post', '/v1/calc/migrate', 'Calc 任务 checkpoint 迁移协调'],
+  ['post', '/v1/energy/mode', '切换 Energy 工作模式'],
+  ['post', '/v1/energy/constraints', '配置能源约束参数'],
+  ['get', '/v1/setup/check', 'SetupCore 环境与初始化检查'],
+  ['get', '/v1/setup/mobile-guidance', 'SetupCore 移动端部署引导信息'],
+  ['get', '/v1/camera/support', '摄像头与抓帧后端支持探测'],
+  ['post', '/v1/camera/capture-once', '摄像头单帧抓取（无硬件如实报错）'],
+  ['post', '/v1/camera/stop', '停止摄像头采集会话'],
+  ['post', '/v1/camera/snapshot', '摄像头快照归档到 DataCore'],
+  ['post', '/v1/routines/conflicts', 'Routine 日程规则冲突检查'],
+  ['post', '/v1/routines/tick', '手动触发一次 Routine 定时检查'],
+  ['get', '/v1/routines/at', '查询指定时刻正在进行/排定的日程'],
+  ['get', '/mobile', '移动/平板自适应 PWA 入口页面'],
+  ['get', '/mobile/index.html', '移动 PWA index.html'],
+];
+for (const [method, route, summary] of explicitUiRoutes) {
+  if (method === 'get') get(route, summary, ['多端与扩展']);
+  else post(route, summary, ['多端与扩展'], jsonBody([], {}));
+}
+get('/mobile', '移动/平板自适应 PWA 入口页面', ['多端与扩展']);
+
+// 从三个 HTTP 处理源码自动发现并补齐所有 pathname === '/...' 字面路由（合并并行分支后重跑本脚本即可同步新路由）
+const sourceFiles = [
+  'packages/runtime/src/http-server.ts',
+  'packages/runtime/src/ui-api.ts',
+  'packages/runtime/src/ecosystem-api.ts',
+];
+const methodOverride = {
+  '/v1/search': ['get', 'post'],
+  '/v1/agent/roles': ['get', 'post'],
+  '/v1/pet/radial-actions': ['get', 'post'],
+};
+const tagForPath = (p) => {
+  if (p.startsWith('/v1/chat')) return '对话';
+  if (p.startsWith('/v1/plugins') || p.startsWith('/v1/mobile')) return p.startsWith('/v1/mobile') ? '移动配对' : '插件生态';
+  if (p.startsWith('/v1/scenarios')) return '场景桥接';
+  if (p.startsWith('/v1/cores')) return 'Core 可视化';
+  return '多端与扩展';
+};
+for (const relFile of sourceFiles) {
+  const src = fs.readFileSync(relFile, 'utf8').split(/\r?\n/);
+  for (let i = 0; i < src.length; i++) {
+    const line = src[i];
+    if (!line.includes("pathname === '") && !line.includes('pathname === "')) continue;
+    const lits = [...line.matchAll(/pathname\s*===\s*['"]([^'"]+)['"]/g)].map((m) => m[1]).filter((p) => p.startsWith('/') && !p.includes('*'));
+    if (!lits.length) continue;
+    const ctx = src.slice(i, i + 4).join(' ');
+    let methods = methodOverride[lits[0]] || [...new Set([...ctx.matchAll(/method\s*===\s*['"](GET|POST|PUT|DELETE)['"]/g)].map((m) => m[1].toLowerCase()))];
+    if (!methods.length) methods = ['post'];
+    for (const route of lits) {
+      for (const method of methods) {
+        const target = (paths[route] ||= {});
+        if (target[method]) continue;
+        if (method === 'get') get(route, `自动同步路由 ${route}`, [tagForPath(route)]);
+        else if (method === 'post') post(route, `自动同步路由 ${route}`, [tagForPath(route)], jsonBody([], {}));
+        else target[method] = { summary: `自动同步路由 ${route}`, tags: [tagForPath(route)], responses: { 200: okResp(), ...errResps } };
+      }
+    }
+  }
+}
+
+// 参数化路由模板补齐（ecosystem-api 正则匹配）
+get('/v1/scenarios/{scenarioId}/bridge-plan', '场景桥接计划预演（支持 scenarioId 数字编号）', ['场景桥接'], [{ name: 'scenarioId', in: 'path', required: true, schema: { type: 'string' } }]);
+get('/v1/cores/inspect/{coreId}', '指定 Core 内部领域数据查看', ['Core 可视化'], [{ name: 'coreId', in: 'path', required: true, schema: { type: 'string' } }]);
+post('/v1/cores/inspect/{coreId}', '指定 Core 内部动作测试', ['Core 可视化'], jsonBody([], {}));
+get('/v1/cores/config/{coreId}', '指定 Core 有效配置读取', ['Core 可视化'], [{ name: 'coreId', in: 'path', required: true, schema: { type: 'string' } }]);
+post('/v1/cores/config/{coreId}', '保存指定 Core 配置并实时生效', ['Core 可视化'], jsonBody([], {}));
+post('/v1/cores/config/{coreId}/reset', '重置指定 Core 配置为默认', ['Core 可视化'], jsonBody([], {}));
+
+// 确保 SSE 端点契约（含 text/event-stream）
+get((paths['/v1/stream/{taskId}'] = {}), '订阅任务流式事件（支持 lastSeq 断线补传）', ['流式'], [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }, { name: 'lastSeq', in: 'query', schema: { type: 'integer' } }], true);
+get((paths['/v1/tasks/{taskId}/stream'] = {}), '任务流式事件别名端点', ['流式'], [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }, { name: 'lastSeq', in: 'query', schema: { type: 'integer' } }], true);
+get((paths['/v1/ag-ui/stream/{taskId}'] = {}), 'AG-UI 标准事件流（SSE）', ['外部协议'], [{ name: 'taskId', in: 'path', required: true, schema: { type: 'string' } }], true);
+get((paths['/v1/display/events'] = {}), 'DisplayCore UI 事件 SSE 实时流（气泡/通知/换肤）', ['外部协议'], [], true);
+
+// 路径参数完整性：为每个 {param} 补齐 path parameter 声明，并按路径排序保证生成稳定
+const paramRe = /\{([^}]+)\}/g;
+for (const [route, item] of Object.entries(paths)) {
+  const names = [...route.matchAll(paramRe)].map((m) => m[1]);
+  if (!names.length) continue;
+  for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
+    if (!item[method]) continue;
+    const params = Array.isArray(item[method].parameters) ? [...item[method].parameters] : [];
+    for (const name of names) {
+      if (!params.some((p) => p.in === 'path' && p.name === name)) {
+        params.push({ name, in: 'path', required: true, schema: { type: name === 'scenarioId' ? 'integer' : 'string' } });
+      }
+    }
+    item[method].parameters = params;
+  }
+}
+const sortedPaths = Object.fromEntries(Object.keys(paths).sort().map((k) => [k, paths[k]]));
+const extraTags = ['多端与扩展', '对话', '插件生态', '场景桥接', 'Core 可视化', '移动配对'].map((name) => ({ name }));
+
 const spec = {
   openapi: '3.1.0',
   info: {
@@ -143,8 +285,9 @@ const spec = {
   tags: [
     { name: '系统' }, { name: '能力' }, { name: '记忆' }, { name: '上下文' }, { name: '数据' },
     { name: '工作流' }, { name: '流式' }, { name: '模型' }, { name: '运维' }, { name: '治理' }, { name: '事件' }, { name: '外部协议' },
+    ...extraTags,
   ],
-  paths,
+  paths: sortedPaths,
   components: {
     schemas: {
       PigErrorResponse: {

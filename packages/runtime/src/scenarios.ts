@@ -1,5 +1,11 @@
 /**
- * 非视觉端到端演示场景（08 文档 §4）。
+ * 非视觉端到端【技术验证套件】（08 文档 §4）。
+ *
+ * ⚠️ 编号口径声明（P1-SCN-1 整改）：本文件的 1..15 是旧 impl08 技术验证脚本编号，
+ * 每条报告同时给出 `suite: 'technical_verification'` 与 `technicalId: 'T01'..'T15'`。
+ * 它们**不是**《应用场景能力覆盖矩阵》的 1..15 场景编号！
+ * 矩阵场景请使用 `ScenarioBridgeEngine`（scenario-bridge.ts）或 CLI `pig scenario <n>` / `pig demo`；
+ * 旧技术验证套件通过 CLI `pig techcheck [n]`、`pig scenario <n> --legacy-tech` 或 `pig demo --legacy-tech` 运行。
  *
  * 场景编号约定（scenarioId 严格为 1..15 连续整数，与 n 参数一致）：
  * 08 文档 §4 列表把原场景 3 与场景 7 合并为“场景 3/7”，共 14 个列表项。
@@ -30,6 +36,10 @@ import type { NodeRuntime } from './node-runtime.js';
 
 export interface ScenarioReport {
   scenarioId: number;
+  /** 固定为 technical_verification，表明这是技术验证脚本而非应用场景矩阵。 */
+  suite?: 'technical_verification';
+  /** 技术验证编号 T01..T15（与矩阵场景号区分）。 */
+  technicalId: string;
   title: string;
   status: 'passed' | 'partial_external_param' | 'failed';
   externalParams: string[];
@@ -57,6 +67,7 @@ export interface RunAllScenariosOptions {
 }
 
 export interface AllScenariosSummary {
+  suite?: 'technical_verification';
   total: number;
   passed: number;
   partial: number;
@@ -74,7 +85,7 @@ interface ScenarioBody {
   evidence: Record<string, unknown>;
 }
 
-const SCENARIO_TITLES: Record<number, string> = {
+export const SCENARIO_TITLES: Record<number, string> = {
   1: '场景1 查询校内树洞与本地摘要归档（U-01）',
   2: '场景2 课表 ICS 同步与体育课地点记忆检索（U-02 本地闭环）',
   3: '场景3 PKUKnow 资料检索与 Data Core 归档（U-03）',
@@ -91,6 +102,9 @@ const SCENARIO_TITLES: Record<number, string> = {
   14: '场景14 Evolution Connector 自修复、权限门禁与 L3 自动回滚',
   15: '场景15 凭据 Vault、审计哈希链、撤销与急停恢复闭环',
 };
+
+/** 技术验证套件标题别名（T01..T15 对应 scenarioId 1..15，非应用场景矩阵标题）。 */
+export const TECHNICAL_CHECK_TITLES: Record<number, string> = { ...SCENARIO_TITLES };
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) throw new Error(`[场景断言失败] ${message}`);
@@ -1918,6 +1932,8 @@ export async function runScenario(runtime: NodeRuntime, n: number, opts?: RunSce
     const body = await runner(runtime as any, opts);
     return {
       scenarioId: n,
+      suite: 'technical_verification',
+      technicalId: `T${String(n).padStart(2, '0')}`,
       title: body.title,
       status: body.status,
       externalParams: body.externalParams ?? [],
@@ -1929,6 +1945,8 @@ export async function runScenario(runtime: NodeRuntime, n: number, opts?: RunSce
     const msg = err instanceof Error ? err.message : String(err);
     return {
       scenarioId: n,
+      suite: 'technical_verification',
+      technicalId: `T${String(Number(n)).padStart(2, '0')}`,
       title,
       status: 'failed',
       externalParams: [],
@@ -1990,6 +2008,7 @@ export async function runAllScenarios(opts: RunAllScenariosOptions = {}): Promis
   }
 
   const summaryBase = {
+    suite: 'technical_verification' as const,
     total: reports.length,
     passed: reports.filter((r) => r.status === 'passed').length,
     partial: reports.filter((r) => r.status === 'partial_external_param').length,
