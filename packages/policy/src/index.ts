@@ -7,6 +7,8 @@ export {
   ExecutionPermitSchema,
   AiRiskAssessmentSchema,
   CapabilityTokenConstraintsSchema,
+  AuthorizeRequestSchema,
+  parseDurationTtlMs,
 } from './schemas.js';
 export type {
   RiskBand,
@@ -32,12 +34,15 @@ export {
   capabilityTokenSigningPayload,
   capabilityTokenFingerprint,
   splitCedarPolicies,
+  resourceMatchesBoundary,
+  detectUntrustedTaint,
 } from './engine.js';
 export type {
   PolicyEngineOptions,
   IssuePermitInput,
   IssueTaskPermitInput,
   ConsumePermitOptions,
+  PolicyEventHooks,
   IssueCapabilityTokenInput,
   VerifyCapabilityTokenOptions,
   PermissionRequestInput,
