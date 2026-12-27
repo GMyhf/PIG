@@ -28,6 +28,15 @@ import { PolicyDataFlowGate, type PolicyDataFlowGateOptions } from './gate.js';
 import { ContextAssembler } from './assembler.js';
 import { estimateTokens, randomId, sha256HexLocal } from './utils.js';
 
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Object.isFrozen(value)) return value;
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    deepFreeze((value as Record<string, unknown>)[key]);
+  }
+  return Object.freeze(value);
+}
+
 export interface ContextManagerOptions {
   nodeId: string;
   memoryCoreSource?: SourceAdapterFns['memoryCore'];
@@ -362,33 +371,33 @@ export class ContextManager {
       ...(warnings.length > 0 ? { warnings } : {}),
     };
 
-    this.snapshots.set(snapshotId, full);
+    // Persist plain JSON first, then store a deep-frozen structuredClone in memory; return an independent unfrozen clone.
     if (this.snapshotsDir) {
       try {
         fs.mkdirSync(this.snapshotsDir, { recursive: true });
         const filePath = path.join(this.snapshotsDir, `${snapshotId.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
         fs.writeFileSync(filePath, JSON.stringify(full, null, 2), 'utf8');
       } catch (err) {
-        // Disk persistence failure does not destroy in-memory snapshot; surface as warning.
         full.warnings = [...(full.warnings ?? []), `snapshot 落盘失败：${err instanceof Error ? err.message : String(err)}`];
-        this.snapshots.set(snapshotId, full);
       }
     }
+    const stored = deepFreeze(structuredClone(full));
+    this.snapshots.set(snapshotId, stored);
 
-    return full;
+    return structuredClone(stored);
   }
 
   getSnapshot(snapshotId: string): AssembledContextSnapshot | undefined {
     const mem = this.snapshots.get(snapshotId);
-    if (mem) return mem;
+    if (mem) return structuredClone(mem);
     if (this.snapshotsDir) {
       const filePath = path.join(this.snapshotsDir, `${snapshotId.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
       try {
         if (fs.existsSync(filePath)) {
           const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as AssembledContextSnapshot;
           if (parsed && parsed.snapshotId) {
-            this.snapshots.set(snapshotId, parsed);
-            return parsed;
+            this.snapshots.set(snapshotId, deepFreeze(structuredClone(parsed)));
+            return structuredClone(parsed);
           }
         }
       } catch {

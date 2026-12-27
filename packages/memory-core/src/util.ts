@@ -1,4 +1,6 @@
 import { sha256Hex, tokenizeForFts } from '@pig/storage';
+import { PigException } from '@pig/contract';
+import { z } from 'zod';
 import type {
   MemoryEdge,
   MemoryItem,
@@ -30,6 +32,73 @@ export const SOURCE_PRIORITY: Record<string, number> = {
 };
 
 export const FUNCTIONAL_PREDICATES = new Set(['LIVES_AT', 'LOCATED_AT']);
+
+/** ADR-0003 / 专项设计 4.2：8 类核心实体（另含通用 Entity 与 WORKS_ON 允许的 AgentRole）。 */
+export const CORE_ENTITY_TYPES = [
+  'Person',
+  'Organization',
+  'Course',
+  'Project',
+  'Topic',
+  'Place',
+  'Event',
+  'WorkResource',
+] as const;
+
+export const BUILTIN_ENTITY_TYPES = new Set<string>([...CORE_ENTITY_TYPES, 'Entity', 'AgentRole']);
+
+/** 专项设计 4.2 核心谓词表（含 RELATES_TO 兼容别名）。 */
+export const CORE_PREDICATES = [
+  'LIVES_AT',
+  'LOCATED_AT',
+  'PREFERS',
+  'DISLIKES',
+  'INTERESTED_IN',
+  'TAKES_COURSE',
+  'TEACHES',
+  'AFFILIATED_WITH',
+  'WORKS_ON',
+  'USES',
+  'DECIDED',
+  'RELATED_TO',
+  'RELATES_TO',
+] as const;
+
+export const PREDICATE_CARDINALITY: Record<string, 'functional' | 'multi'> = {
+  LIVES_AT: 'functional',
+  LOCATED_AT: 'functional',
+  PREFERS: 'multi',
+  DISLIKES: 'multi',
+  INTERESTED_IN: 'multi',
+  TAKES_COURSE: 'multi',
+  TEACHES: 'multi',
+  AFFILIATED_WITH: 'multi',
+  WORKS_ON: 'multi',
+  USES: 'multi',
+  DECIDED: 'multi',
+  RELATED_TO: 'multi',
+  RELATES_TO: 'multi',
+};
+
+const predicateNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/, 'predicate must be UPPER_SNAKE_CASE');
+const entityTypeNameSchema = z.string().min(1).max(64).regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, 'invalid entityType format');
+
+export function validateOntologyPredicate(value: unknown, extraAllowed?: Iterable<string>): { success: true; value: string } | { success: false; error: string } {
+  const parsed = predicateNameSchema.safeParse(value);
+  if (!parsed.success) return { success: false, error: 'predicate format invalid' };
+  const allowed = new Set<string>([...CORE_PREDICATES, ...(extraAllowed ?? [])]);
+  if (!allowed.has(parsed.data)) return { success: false, error: `predicate not in ontology whitelist: ${parsed.data}` };
+  return { success: true, value: parsed.data };
+}
+
+export function validateOntologyEntityType(value: unknown, extraAllowed?: Iterable<string>): { success: true; value: string } | { success: false; error: string } {
+  const parsed = entityTypeNameSchema.safeParse(value);
+  if (!parsed.success) return { success: false, error: 'entityType format invalid' };
+  if (BUILTIN_ENTITY_TYPES.has(parsed.data)) return { success: true, value: parsed.data };
+  const allowedExtra = new Set<string>(extraAllowed ?? []);
+  if (allowedExtra.has(parsed.data)) return { success: true, value: parsed.data };
+  return { success: false, error: `entityType not in ontology: ${parsed.data}` };
+}
 
 export const BLACKLIST_RE =
   /health|diagnosis|mental|心理|诊断|健康|财务账户|bank|account|password|token|密钥|密码|credential|宗教|政治立场|permission_grant|权限授权|对外承诺|promise/i;
@@ -107,6 +176,7 @@ export function rowToItem(row: any): MemoryItem {
     attrs,
     provenance,
     allowedPurposes: Array.isArray(allowedPurposes) ? allowedPurposes : [],
+    pendingEdges: Boolean(row.pending_edges) || Boolean(attrs.pending_edges),
     epistemic: { sourceKind, confidence },
     scope: { aclNamespace: scopeNamespace, sensitivity, allowedPurposes: Array.isArray(allowedPurposes) ? allowedPurposes : [] },
   };
@@ -138,6 +208,7 @@ export function itemToRowParams(item: MemoryItem): any[] {
     JSON.stringify(item.attrs ?? {}),
     JSON.stringify(item.provenance ?? {}),
     JSON.stringify(item.allowedPurposes ?? []),
+    item.pendingEdges || item.attrs?.pending_edges ? 1 : 0,
   ];
 }
 
@@ -166,6 +237,7 @@ export const ITEM_COLUMNS = [
   'attrs_json',
   'provenance_json',
   'allowed_purposes_json',
+  'pending_edges',
 ];
 
 export function rowToEdge(row: any): MemoryEdge {
@@ -289,14 +361,54 @@ export interface NormalizedEdge {
   objectName?: string;
 }
 
-export function normalizeEdge(edge: ProposeEdgeInput | null | undefined, fallbackSubjectEntityId: string, body: string, predicateHint?: string, objectEntityIdHint?: string, objectLiteralHint?: string): NormalizedEdge {
+export interface NormalizeEdgeOptions {
+  extraPredicates?: Iterable<string>;
+  extraEntityTypes?: Iterable<string>;
+}
+
+/**
+ * Normalize an explicit candidate edge into a validated triple.
+ * NEVER fabricates a RELATED_TO edge from pure body text: when no explicit edge/object value
+ * is supplied (or it is not reliable), returns null so the caller marks pending_edges.
+ * Throws PIG_INVALID_ARGUMENT on invalid explicit predicate / entityType (Zod ontology check).
+ */
+export function normalizeEdge(
+  edge: ProposeEdgeInput | null | undefined,
+  fallbackSubjectEntityId: string,
+  _body: string,
+  predicateHint?: string,
+  objectEntityIdHint?: string,
+  objectLiteralHint?: string,
+  opts?: NormalizeEdgeOptions,
+): NormalizedEdge | null {
+  const hasEdgeObj = edge != null && typeof edge === 'object';
   const subjectEntityId = edge?.subjectEntityId ?? fallbackSubjectEntityId;
-  const predicate = (edge?.predicate ?? predicateHint ?? 'RELATED_TO').toUpperCase();
+  const rawPred = edge?.predicate ?? predicateHint;
   let objectEntityId = edge?.objectEntityId !== undefined ? edge.objectEntityId : (objectEntityIdHint ?? null);
   let objectLiteral = edge?.objectLiteral !== undefined ? edge.objectLiteral : (objectLiteralHint ?? null);
+  if (objectLiteral != null && String(objectLiteral).trim() === '') objectLiteral = null;
   if (objectEntityId && objectLiteral != null) objectLiteral = null;
-  if (!objectEntityId && (objectLiteral == null || objectLiteral === '')) {
-    objectLiteral = body.slice(0, 120);
+  if (!objectEntityId && objectLiteral == null) {
+    // No reliable object value: never invent body.slice() object literal.
+    void hasEdgeObj;
+    return null;
+  }
+  if (!rawPred) return null;
+  const predCheck = validateOntologyPredicate(String(rawPred).toUpperCase(), opts?.extraPredicates);
+  if (!predCheck.success) {
+    throw new PigException('PIG_INVALID_ARGUMENT', predCheck.error);
+  }
+  const predicate = predCheck.value;
+  if (edge?.subjectEntityType !== undefined) {
+    const st = validateOntologyEntityType(edge.subjectEntityType, opts?.extraEntityTypes);
+    if (!st.success) throw new PigException('PIG_INVALID_ARGUMENT', st.error);
+  }
+  if (edge?.objectEntityType !== undefined) {
+    const ot = validateOntologyEntityType(edge.objectEntityType, opts?.extraEntityTypes);
+    if (!ot.success) throw new PigException('PIG_INVALID_ARGUMENT', ot.error);
+  }
+  if (edge?.polarity !== undefined && !['positive', 'negative', 'neutral'].includes(String(edge.polarity))) {
+    throw new PigException('PIG_INVALID_ARGUMENT', 'edge polarity must be positive|negative|neutral');
   }
   let qualifiersJson: string | null = edge?.qualifiersJson ?? null;
   if (!qualifiersJson && edge?.qualifiers) qualifiersJson = JSON.stringify(edge.qualifiers);
@@ -315,19 +427,69 @@ export function normalizeEdge(edge: ProposeEdgeInput | null | undefined, fallbac
   };
 }
 
+/**
+ * Stable mapping from an episodeId to an origin session/independence key.
+ * Random per-extraction suffixes generated by MemoryExtractor (`ep_thread_<thread>_<rand8>`,
+ * `ep_auto_<thread>_<ts>`) collapse to the originating thread; opaque ids map deterministically.
+ */
+export function episodeIndependenceKey(episodeId: string): string {
+  const s = String(episodeId ?? '').trim();
+  const mThread = /^ep_thread_(.+)_([0-9a-f]{6,})$/i.exec(s);
+  if (mThread) return `thread:${mThread[1]}`;
+  const mAuto = /^ep_auto_(.+)_(\d+)$/.exec(s);
+  if (mAuto) return `thread:${mAuto[1]}`;
+  return `ep:${s}`;
+}
+
+/**
+ * Conservative polarity-neutral normalized text for pure-body conflict checks:
+ * maps explicit Chinese/English negations to their positive counterpart so
+ * `喜欢手冲` and `不喜欢手冲` neutralize to the same topic string.
+ */
+export function neutralizePolarityText(text: string): string {
+  const s = String(text ?? '')
+    .replace(/不喜欢/g, '喜欢')
+    .replace(/不爱/g, '爱')
+    .replace(/不想/g, '想')
+    .replace(/不愿/g, '愿意')
+    .replace(/不吃/g, '吃')
+    .replace(/不喝/g, '喝')
+    .replace(/不去/g, '去')
+    .replace(/不用/g, '用')
+    .replace(/不看/g, '看')
+    .replace(/不听/g, '听')
+    .replace(/不再/g, '')
+    .replace(/从不/g, '')
+    .replace(/绝不/g, '')
+    .replace(/没有/g, '')
+    .replace(/讨厌|厌恶/g, '喜欢')
+    .replace(/\b(?:don't|do not|never)\s+(?:like|prefer)\b/gi, 'like')
+    .replace(/\bdislikes?\b/gi, 'like');
+  return normalizeText(s);
+}
+
+export function hasExplicitNegativePolarity(text: string): boolean {
+  return /不喜欢|不爱|不想|不愿|不吃|不喝|不去|不用|不再|从不|绝不|讨厌|厌恶|并非|并不是|\bdislikes?\b|\bhates?\b|\bnever\b|\bdon't\b|\bdo not\b/i.test(String(text ?? ''));
+}
+
+export function hasExplicitPositivePolarity(text: string): boolean {
+  if (hasExplicitNegativePolarity(text)) return false;
+  return /喜欢|偏好|钟爱|爱吃|常喝|常用|倾向|愿意|prefer|\blikes?\b|\bloves?\b/i.test(String(text ?? ''));
+}
+
 export function valueKeyOfEdge(e: { objectEntityId?: string | null; objectLiteral?: string | null }): string {
   if (e.objectLiteral != null && e.objectLiteral !== '') return `l:${normalizeText(e.objectLiteral)}`;
   if (e.objectEntityId) return `e:${e.objectEntityId}`;
   return '';
 }
 
-export function patternKeyFor(subjectId: string, edge: NormalizedEdge, body: string, attrs?: Record<string, unknown>, slotKey?: string): string {
+export function patternKeyFor(subjectId: string, edge: NormalizedEdge | null, body: string, attrs?: Record<string, unknown>, slotKey?: string): string {
   const slot = slotKey ?? (attrs?.slot as string | undefined) ?? (attrs?.key as string | undefined);
-  if (edge.predicate !== 'RELATED_TO' && (edge.objectEntityId || edge.objectLiteral)) {
+  if (edge && edge.predicate !== 'RELATED_TO' && (edge.objectEntityId || edge.objectLiteral)) {
     return `${edge.subjectEntityId}|${edge.predicate}|${valueKeyOfEdge(edge)}`;
   }
   if (slot) {
-    const val = attrs?.value ?? edge.objectLiteral ?? body;
+    const val = attrs?.value ?? edge?.objectLiteral ?? body;
     return `slot:${subjectId}|${String(slot)}|${normalizeText(String(val))}`;
   }
   const norm = normalizeText(body);

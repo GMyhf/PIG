@@ -177,6 +177,15 @@ CREATE TABLE IF NOT EXISTS skill_index_cards (
 );
 `,
   },
+  {
+    version: 4010,
+    name: 'memory_pending_edges_and_skill_metadata',
+    sql: `
+ALTER TABLE memory_items ADD COLUMN pending_edges INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_memory_pending_edges ON memory_items(pending_edges, status);
+ALTER TABLE skill_index_cards ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}';
+`,
+  },
 ];
 
 export const migrations = MEMORY_MIGRATIONS;

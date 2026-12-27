@@ -168,8 +168,9 @@ describe('Invariant 2 — DataFlow, sensitivity redaction, deny placeholder & po
     ].join('');
 
     const gate = new PolicyDataFlowGate();
+    const cloudAllowedFlow = { kind: 'approved_cloud_providers' as const, providers: ['openai'] };
     const gr = await gate.evaluate(
-      makeCand({ ref: 'pii-1', fullText: piiText, sensitivity: 'sensitive' }),
+      makeCand({ ref: 'pii-1', fullText: piiText, sensitivity: 'sensitive', dataFlow: cloudAllowedFlow }),
       { principalType: 'user', principalId: 'u1', nodeId: 'n1' },
       { modelId: 'm', providerId: 'openai', deployment: 'cloud', contextWindowTokens: 32768 },
     );
@@ -186,7 +187,7 @@ describe('Invariant 2 — DataFlow, sensitivity redaction, deny placeholder & po
 
     const cm = new ContextManager({
       nodeId: 'n1',
-      knowledgeSource: async () => [makeCand({ ref: 'pii-1', fullText: piiText, sensitivity: 'sensitive' })],
+      knowledgeSource: async () => [makeCand({ ref: 'pii-1', fullText: piiText, sensitivity: 'sensitive', dataFlow: cloudAllowedFlow })],
     });
     const snap = await cm.assembleSnapshot({
       taskSummary: '敏感信息处理',

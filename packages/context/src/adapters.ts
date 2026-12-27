@@ -7,7 +7,7 @@ import type {
   SourceAdaptersOptions,
   UnavailableSource,
 } from './types.js';
-import { sha256HexLocal } from './utils.js';
+import { isUntrustedExternalCandidate, sha256HexLocal } from './utils.js';
 
 class SourceTimeoutError extends Error {
   constructor(public readonly sourceType: string, timeoutMs: number) {
@@ -93,6 +93,15 @@ function normalizeCandidate(raw: unknown, slot: Slot, index: number, defaultSour
   else if (obj.type !== undefined && typeof obj.type === 'string') item.kind = obj.type;
   if (obj.rev !== undefined) item.rev = obj.rev as number | string;
   else if (obj.version !== undefined) item.rev = obj.version as number | string;
+  if (obj.version !== undefined) item.version = obj.version as number | string;
+  if (obj.resolvedVersion !== undefined) item.resolvedVersion = String(obj.resolvedVersion);
+  const attrs = (obj.attrs && typeof obj.attrs === 'object' ? obj.attrs : undefined) as Record<string, unknown> | undefined;
+  if (item.sensitivity === undefined && typeof attrs?.sensitivity === 'string') item.sensitivity = attrs.sensitivity;
+  if (item.dataFlow === undefined && attrs?.dataFlow !== undefined) item.dataFlow = attrs.dataFlow as CandidateItem['dataFlow'];
+  if (item.allowedPurposes === undefined && Array.isArray(attrs?.allowedPurposes)) item.allowedPurposes = attrs.allowedPurposes as string[];
+  if (item.isUntrustedExternal === undefined) {
+    if (isUntrustedExternalCandidate(item)) item.isUntrustedExternal = true;
+  }
   if (obj.anchorIds === undefined && Array.isArray(obj.anchorIds) === false && typeof obj.anchorId === 'string') {
     item.anchorIds = [obj.anchorId];
   } else if (Array.isArray(obj.anchorIds)) {

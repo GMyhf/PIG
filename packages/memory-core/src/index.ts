@@ -14,6 +14,13 @@ export {
   maturityDiscountFor,
   cosine,
   normalizeText,
+  CORE_ENTITY_TYPES,
+  CORE_PREDICATES,
+  PREDICATE_CARDINALITY,
+  validateOntologyPredicate,
+  validateOntologyEntityType,
+  normalizeEdge,
+  episodeIndependenceKey,
 } from './util.js';
 export { rowToItem, itemToRowParams } from './util.js';
 export type {
@@ -40,5 +47,9 @@ export type {
   SuppressionRule,
   EntityRecord,
   SkillIndexCard,
+  SkillDraft,
+  GraphEdgeProvenance,
+  MemoryOpAuthRequest,
+  AuthorizeMemoryOpFn,
   MemoryCoreOptions,
 } from './types.js';
