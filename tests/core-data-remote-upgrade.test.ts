@@ -218,8 +218,8 @@ describe('DataCore HTTP network sync (real node:http, no shared fs paths)', () =
     // RemoteCore migrations (8000 + 8001) on shared runtime.db work cleanly.
     expect(rtA.remote.publicKeyPem).toBeTruthy();
     const helloRt = rtA.remote.createPairingHello();
-    const ackRt = rtB.remote.acceptPairingHello(helloRt);
-    expect(rtA.remote.completePairing(ackRt).ok).toBe(true);
+    const ackRt = rtB.remote.acceptPairingHello(helloRt, { autoTrust: true });
+    expect(rtA.remote.completePairing(ackRt, undefined, { autoTrust: true }).ok).toBe(true);
     expect(rtB.remote.getTrustedPublicKey('node_rt_sync_A')).toBeTruthy();
 
     // Vault identity loader reuses NodeRuntime's node-identity.json and persists it into Vault.
@@ -330,6 +330,11 @@ describe('RemoteCore SAS pairing with private-key proof, replay protection and t
     const done = remoteA.completePairing(ack);
     expect(done.ok).toBe(true);
     expect(done.sasCode).toBe(ack.sasCode);
+    // Wave 2 P1-RTC-11：默认 autoTrust=false 先验证证明并展示 SAS，用户确认后才写入互信库
+    expect(remoteA.getTrustedPublicKey('node_pair_B')).toBeNull();
+    expect(remoteB.getTrustedPublicKey('node_pair_A')).toBeNull();
+    expect(remoteA.confirmSasPairing(done.sessionId, true).ok).toBe(true);
+    expect(remoteB.confirmSasPairing(ack.responderSessionId || ack.sessionId, true).ok).toBe(true);
     expect(remoteA.getTrustedPublicKey('node_pair_B')).toBe(kpB.publicKeyPem);
     expect(remoteB.getTrustedPublicKey('node_pair_A')).toBe(kpA.publicKeyPem);
 
