@@ -6,10 +6,13 @@ PIG（Personal Intelligence Grid，个人智能网格）是一个跨设备、模
 
 - **唯一权威总体规划**：[PLAN.md](./PLAN.md)（已合并原 v1.2 总体计划书、v1.3 架构修订与 ADR-0001~0044 决策）
 - **架构决策记录**：[docs/PIG-架构决策记录-ADR.md](./docs/PIG-架构决策记录-ADR.md)
-- **最近一轮整改验收报告**：[docs/impl/25-整改实施与最终验收报告.md](./docs/impl/25-整改实施与最终验收报告.md)
+- **最新官方全量验收报告**：[docs/impl/verification-report.json](./docs/impl/verification-report.json)（历史整改总结：[docs/impl/25-整改实施与最终验收报告.md](./docs/impl/25-整改实施与最终验收报告.md)）
+- **想帮忙 Review / 认领任务提 PR？** 见 [CONTRIBUTING.md](./CONTRIBUTING.md)：14 个已拆分好难度、改动范围和验收标准的待开发任务（T-01～T-14），以及本轮改动的 Review 重点。
 - **发布说明**：仓库**只提供源码与配置方法，不随附预编译 Release 安装包**（GitHub 原测试 Release 与标签已在开源隐私清理时移除）。
 
-![PIG Web 控制台概览](./docs/screenshots/console-overview.png)
+![PIG Web 控制台概览](./docs/screenshots/ui-console-overview.png)
+
+![场景桥接 Studio](./docs/screenshots/ui-console-scenarios.png)
 
 ---
 
@@ -73,7 +76,15 @@ tests/                # Vitest 单元、集成与安全回归测试
 docs/                 # 专项设计附件、ADR、实施与验收报告、干净 UI 截图
 ```
 
-![Core 拓扑视图](./docs/screenshots/eco-console-core-topology.png)
+![Core 拓扑视图](./docs/screenshots/ui-console-cores.png)
+
+![官方插件市场](./docs/screenshots/ui-console-plugins.png)
+
+**对话与外部智能体（桌面 Pet 与移动 PWA 均支持 Markdown 渲染）**：
+
+![桌面 Pet 外部智能体与 Markdown 对话](./docs/screenshots/pet-markdown-live-verified.png)
+
+![移动 PWA Markdown 对话实测](./docs/screenshots/ui-mobile-markdown-live-verified.png)
 
 ---
 
@@ -331,7 +342,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 6. **Calc / Energy / 离线与工作流**：PowerSnapshot 缺失标 `unknown`、保守区间估算与账本预留、六层优先级与 L2 LLM 排序真实注入、OfflinePreflight 9 项检查与 ADR-0038 Task 票；Workflow 持久状态机、租约续约 fencing、检查点 Pin、外部副作用超时/丢失标 `uncertain` 并暂停等待人工核对（绝不盲重发）；跨机 `compute.code.exec` 真实执行与超时树杀。
 7. **插件生态与场景桥接**：6 个官方插件（speech-suite、feishu、email、ics-calendar、rss-reader、web-clipper）真实协议实现与安全修正；15 个场景在 `/console` 场景 Studio 与 CLI 可统一调度，诚实区分 `autonomous_full` 与替代/夹具模式。
 8. **多端与桌宠**：Web 控制台（Core 拓扑/内部视图/实时配置、插件市场）、移动/平板 PWA（quad3 壳、语音输入与通话、SAS 配对）、Windows 桌面四足/分层小猪与 3D 查看器；Android Debug APK 可真实 Gradle 编译，HarmonyOS 未签名 HAP 可脚本编译。
-9. **最近一次全量官方验收**：`verify-all.mjs` 结果 `ok: true`（build 0、typecheck 0、Vitest **647 通过 / 0 失败 / 1 跳过**、CLI 冒烟 0）。该结果是特定提交点的快照，后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果为准。
+9. **最近一次完整全量官方验收**：`verify-all.mjs` 结果 `ok: true`（build 0、typecheck 0、Vitest **667 通过 / 0 失败 / 0 跳过**、CLI 冒烟 0），报告见 `docs/impl/verification-report.json`。该结果是特定执行时刻的快照（此后对 DSH Go Host 事件解析、UI 与文档的增量改动已通过对应针对性测试集与类型检查），最新改动请以重新运行 `node scripts/verify-all.mjs` 的结果为准。
 
 ---
 
@@ -389,7 +400,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 1. **场景 4 不能自动操作你已登录的 ChatGPT 网页版**：因 ADR-0013 完整浏览器宿主未建，未配置外部模型 Provider 时该场景只能给出替代性文本回答（状态已如实标 `substitute`/非 `full`，不再伪装成功）。
 2. **15 个场景中多数校园/社交/硬件场景仍是“桥接就绪 + 外部参数待填”**：没有真实树洞/教务/PKUKnow/作业平台账号与接口参数、没有 Android 通知监听原生桥时，对应场景返回 `mock_fixture` 或明确缺失项说明，不能算真实场景已验收。
-3. **你本地正在使用的 Android 源码有未提交改动，且原生 WebView 体验不完整**：当前版本 `MainActivity.kt` 未启动 `PigKeepAliveService` 保活自启，WebView 缺少 `WebChromeClient` 文件选择器与 `onPermissionRequest` 麦克风授权处理——**这只影响 APK 内嵌 WebView**（表现为 APK 内无法弹出选文件/麦克风授权框、退后台容易被系统回收），用手机浏览器直接访问 `http://<电脑IP>:17890/mobile/` 不受此限制。
+3. **Android 原生壳的剩余限制（部分已修代码、待真机验证）**：代码层已补齐 `WebChromeClient` 文件选择器与 `onPermissionRequest` 可信源麦克风授权、`RECORD_AUDIO`/`CAMERA` 权限声明、悬浮小猪前台服务化（`FloatingPetService`）与打开 App 自动拉起（手动关闭除外），且 Debug APK 可编译通过；但**尚未在真机上完成装机回归验证**，且管理 Termux Node 的 `PigKeepAliveService` 仍未在 `MainActivity` 中拉起、完整 Node Runtime 未内嵌进 APK。若 APK 内网页能力异常，手机自带浏览器直接访问 `http://<电脑IP>:17890/mobile/` 可作为备选。
 4. **Workflow 步骤调度仍为串行 `await`**：状态机支持声明依赖关系，但同一层无依赖步骤尚未并发并行执行（吞吐受限）；Agent 子委派 `delegate` 也是父循环同步等待子 Agent 完成，尚无并行子 Agent 池。
 5. **沙箱隔离强度的边界**：Tier-P 插件与 Unit 子进程目前主要依赖“独立进程 + 干净环境变量 + 白名单 RPC 代理”，未默认施加 Windows 低完整性级别/AppContainer 或 Linux seccomp/namespace 强内核隔离；恶意原生代码若被直接编译进白名单原生模块仍拥有宿主用户权限。`node:vm` 已禁用。
 6. **跨机同步与大数据传输效率有限**：DataCore blob 通过 JSON base64 传输，大文件（数百 MB 视频/备份）跨机同步内存占用高、速度慢；`data-core` 256 桶全量清单在超大规模对象数下的增量同步效率仍可继续优化。

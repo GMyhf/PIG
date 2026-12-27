@@ -1,0 +1,179 @@
+# PIG 贡献、Review 与待开发任务指南（CONTRIBUTING）
+
+欢迎参与 **PIG（Personal Intelligence Grid）** 的 Review 与开发。本文面向两类协作者：
+1. **Reviewer**：审阅当前分支改动（重点模块、已知设计权衡、不可妥协的红线）；
+2. **贡献者（Developer）**：认领下方待开发任务，修改代码并提交 Pull Request（PR）。
+
+---
+
+## 0. 仓库与 Review 基线说明
+
+- **权威总体规划**：`PLAN.md`（合并了 v1.2/v1.3 架构计划与 ADR-0001~0044）与 `docs/PIG-架构决策记录-ADR.md`。实现与规划不符的地方，`README.md` 第 5/7 节与 `docs/impl/22~25` 有诚实记录。
+- **开源隐私红线（任何 PR 不得违反）**：
+  - 禁止提交 `data/`、`pig-data/`、`.pig-data/`、`vault/` 内的任何数据库、密钥文件、节点私钥（`.gitignore` 已排除，本地测试请使用临时目录）；
+  - 禁止在代码、测试或文档中写入真实个人 Tailscale IP（`100.x` 非文档示例段）、家庭/校园局域网真实 IP、Windows 用户名绝对路径或真实 API Key/Token；
+  - 地址占位一律用 RFC 5737 文档地址（`192.0.2.x`、`198.51.100.x`、`203.0.113.x`）或文档保留示例（如 `100.64.0.10`）。
+- **结果诚实红线（PIG 核心设计原则）**：
+  - 区分 **已完成 / 尚未完成 / 完成但与规划不符** 三种状态，禁止把“类/方法存在 + 单测通过”报告成“生产主链路已完整闭环”；
+  - 场景 `bridgeMode === 'autonomous_full'` 只表示**本次内部步骤无夹具执行成功**；矩阵 12 项验收以 `matrixAcceptance.matrixReady` 为准（未做断网/低电和外部依赖故障注入时 `matrixReady` 必须为 `false`）；
+  - 外部平台缺账号/参数时如实标 `fixture` / `substitute` / `missing_external`，绝不拿普通 LLM 回答或本地自读结果冒充真实外部平台执行。
+
+---
+
+## 1. 本地环境与验证护栏
+
+| 依赖 | 要求 | 备注 |
+|---|---|---|
+| Node.js | **>= 24.0.0** | 使用内置 `node:sqlite`，禁止引入 `better-sqlite3` |
+| pnpm | **12.30.1** | 可用 `corepack enable` 启用 |
+| 测试/构建并行度 | **串行/互斥执行** | `vitest.config.ts` 采用单 worker 串行（`singleFork: true`）；避免在同一台机器并行跑多个 `vitest` / `tsc -r`（16GB 内存机器容易因内存耗尽失败） |
+
+常用命令：
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+pnpm typecheck
+pnpm lint:imports          # ADR-0044 跨包导入边界门禁（禁止 @pig/* 深路径与跨包相对 import）
+pnpm test                  # 全量 Vitest（约 8 分钟，Windows/Linux 通用用例为主）
+node scripts/verify-all.mjs # 官方全量验收（UI bundle 同步 + lint-imports + build + typecheck + Vitest + CLI 冒烟）
+node scripts/audit-adr.mjs --json # ADR 静态审计（--json 只写 stdout，不改仓库内 JSON 文件）
+```
+
+外部智能体相关测试注意：
+- `tests/external-agent-bridge.test.ts` 使用**假 ACP 子进程脚本与模拟 DSH Go Host** 测试协议，不要求你的机器装有 Codex/Claude/DSH；
+- 不要为了让测试通过而在 CI/他人机器上硬编码自己的软件安装路径（如 `D:/Code/...`）；本机特殊路径一律走环境变量或 `pig.config.json` 的 `externalAgents` 配置。
+
+---
+
+## 2. 本轮新增/变更模块的 Review 重点（建议优先看这些）
+
+当前待审改动围绕：**Pet 入口接入外部智能体、双端 Markdown、Android 悬浮窗与原生壳收口、非回环 L2 默认 TLS、代码沙箱网络策略、场景矩阵 12 项覆盖度度量**。建议按下面清单审，不必通读全部仓库：
+
+| 模块 | 关键文件 | Review 要点与已知权衡（欢迎重点挑刺） |
+|---|---|---|
+| 外部智能体桥接 | `packages/runtime/src/external-agent/bridge.ts`、`acp-stdio.ts`、`ws-client.ts` | 三通道选择（DSH Go Host WS / CLI 直连 / ACP stdio）与 `auto` 故障转移；只读失败可切换、写模式中途失败绝不切换防重复副作用；Windows `.cmd` 解析为 Node/真实 `.exe` 以绕开 shell；零依赖 RFC6455 客户端帧边界（续帧/掩码/ping-pong/64 位长度）是否完备 |
+| Pet 入口路由 | `packages/runtime/src/pet-agent-router.ts`、`packages/runtime/src/ui-api.ts`、`ecosystem-api.ts` | 任务意图正则是否误判闲聊；`chat` scope 手机令牌默认只允许只读沙箱，写权限需 `admin` scope + 二次 Policy 授权；外部失败是否如实返回 `executed:false` 而非 LLM 冒充；指定手机本地执行失败时不回退电脑冒充 |
+| 双端 Markdown | `apps/shared/markdown.js`、`apps/console/src/pet.js`、`apps/mobile/src/app.js` | 先 HTML 转义再生成白名单标签；链接协议白名单（`javascript:`/`data:` 拒绝）；代码块/行内代码占位恢复是否有边界绕过；无外部 npm 依赖 |
+| Android 悬浮窗与壳 | `FloatingPetService.kt`、`MarkdownSpannable.kt`、`MainActivity.kt`、`AndroidManifest.xml` | 前台服务 `specialUse` 合规性（targetSdk 34）；手动关闭悬浮猪后不再自动拉起；WebView `onPermissionRequest` 仅放行可信源 origin；外部 Intent `base_url` 仅允许私网/Tailscale/回环地址 |
+| L2 非回环 TLS | `packages/runtime/src/node-tls-identity.ts`、`node-runtime.ts`（`startL2RpcServer`/`resolvePinnedL2TlsOptions`）、`capability.ts`（`h2s://`） | 纯 Node ASN.1 DER 证书生成正确性；证书公钥必须等于 SAS 互信 Ed25519 公钥（`ca: [peerCertPem]` + `servername:'pig-node'`）；回环保留 h2c 兼容性边界 |
+| H2 假成功修复 | `packages/protocol/src/h2-client.ts` | 未收到 `:status` 响应头即流结束现在拒绝；非 2xx 空 body 拒绝 |
+| 代码沙箱网络策略 | `units/code-exec/src/index.ts` | `networkPolicy:'deny'` 同时禁用 `child_process` 防 `curl` 绕过；`allowlist` 参数数组解包正确性；**已知边界：当前为 Node/Python 解释器运行时层拦截，非内核 seccomp/namespace 硬隔离** |
+| 矩阵 12 项覆盖度 | `packages/runtime/src/matrix-acceptance.ts`、`scenario-bridge.ts` | 12 项 key 与矩阵 16.1 对齐；离线降级/恢复未做故障注入时如实 `unverified`；`policyAuditCount` 时间窗口统计是否合理 |
+
+---
+
+## 3. 可认领的待开发任务包（可直接修改并提 PR）
+
+> 认领规则：每个任务独立一个分支（建议 `feat/tXX-简短描述`），**一个 PR 只做一个任务**（小任务 S 约 0.5~1 天，M 约 1~3 天，L 约 3~7 天净工作量）。所有 PR 必须附带新增测试并通过 `pnpm build`、`pnpm typecheck`、`pnpm lint:imports` 以及相关测试文件；纯前端改动请附无头 Chrome/Edge 截图或测试断言证明无控制台报错。
+
+### P1 优先级（核心机制与体验深水区）
+
+#### T-01 Workflow DAG 同层无依赖步骤并发执行（medium / M）
+- **背景偏差**：`packages/workflow-core/src/engine.ts` 当前在拓扑序循环中逐个 `await` 执行步骤，同一层无依赖步骤不并发；`lastOutput`（“上一步输出”隐式变量）和 `branchSkipped`（条件分支跳过）与串行顺序强耦合。
+- **建议范围**：`packages/workflow-core/src/engine.ts`（及其单元测试 `packages/workflow-core/test/` 或 `tests/`）。
+- **要求**：
+  1. 设计显式输入映射（如步骤声明 `inputMapping` 后，无隐式 `lastOutput` 依赖且依赖均已完成的就绪步骤可并发执行）；未声明输入映射但引用 `lastOutput` 的步骤保持串行语义（向后兼容，禁止静默改变现有步骤的 `lastOutput` 取值）；
+  2. 同一批次中某步骤进入审批挂起（`paused_input_required`/`paused_auth_required`）或不可恢复失败时，**不再启动尚未开始的新分支**，已进入运行的分支按取消策略收尾；下游绝不越过闸门执行；
+  3. 保持租约 fencing、检查点 Pin、重启恢复不重复执行已 `succeeded` 的非幂等步骤语义不变。
+- **验收标准**：新增并发执行计时测试（两个 300ms 无依赖步骤并发耗时显著 < 600ms）；审批挂起时未开始分支零副作用测试；崩溃恢复幂等测试；现有 `workflow-core` 全部测试不回归。
+
+#### T-02 Agent 子委派有界并发池与预算预扣（medium / M）
+- **背景偏差**：`agent-core` 中 `delegate` 由父循环同步等待单个子 Agent，未实现有界并发委派池；预算超支防护需要支持并发预扣。
+- **建议范围**：`packages/agent-core/` 及相关测试。
+- **要求**：支持可配置 `maxConcurrentChildren`；子 Agent 预算从父预算原子预扣、累计不超父预算总额；深度（`depth`）与外部污点继承防伪造保持不变；子任务取消信号联动。
+- **验收标准**：并发池上限测试、总预算超支拒绝测试、污点传递测试、审批恢复测试。
+
+#### T-03 SSE `/v1/stream/:taskId` 跨 `attemptId` 无缝续流（medium / M）
+- **背景偏差**：`resumeTask` 后任务切换到新的 `attemptId`，旧的在线 SSE 订阅连接收不到新 attempt 的事件，目前要求客户端断开重连。
+- **建议范围**：`packages/runtime/src/http-server.ts`（`/v1/stream/`、`streamSource` 桥接处）与 `workflow` 流发布相关代码；`packages/protocol/src/h2-server.ts` 如有共用语义一并处理。
+- **要求**：服务端在 attempt 切换时主动向在线 SSE 连接发送明确的控制帧（如 `attempt_changed` 事件，携带新 `attemptId`），随后桥接新 `attemptId` 的事件流；客户端无需手动断连；缓冲区溢出/不可恢复缺口仍发送 `PIG_RESYNC_REQUIRED` 兜底。
+- **验收标准**：同一 HTTP SSE 连接不中断地收到 attempt1 与 attempt2 各自事件且无重复序列号断言；既有 SSE `lastSeq` 重连测试全过。
+
+#### T-04 DataCore 跨机 blob 流式 `.part` 同步与断点续传（large / L）
+- **背景偏差**：跨机 blob 同步仍通过 HTTP JSON base64 传输，大文件（数百 MB）内存占用高；不是流式落盘与断点续传。
+- **建议范围**：`packages/data-core/` 同步客户端与 `packages/runtime/src/http-server.ts` 中 `/v1/data/sync/*` 相关路由。
+- **要求**：采用二进制流式分块上传/下载到 `.part` 临时文件，边写边计算整体 SHA-256（及分块哈希）；支持 `offset` 断点续传查询；**校验完整前元数据/读取接口绝对不可读到半成品**，校验通过原子 rename 后才提交版本；保留 Meta-first 顺序与同步 ACL 前置校验、256 桶 Manifest 校验。使用协议版本/能力握手兼容旧节点（旧节点回退 base64 路径）。
+- **验收标准**：大体积测试 blob（可用确定性生成的临时数据）流式同步前后 RSS 峰值对比报告（相同负载、多次中位数）；中途断连后续传字节一致；未校验完成前读取被拒测试；既有 `data-core` 测试全过。
+
+#### T-05 L2 TLS 端点自动发布与远端目录 `h2s://` 闭环（medium / M）
+- **背景偏差**：非回环 L2 server 已默认启用 TLS（返回 `l2Url: h2s://...`），但节点向互信对端注册远端能力 / 同步节点能力目录时，如何把本机可用的 `h2s://` 端点及 `tlsFingerprint` 元数据自动同步到对端 `CapabilityRegistry`（使对端无需手工拼 URL 就能通过 `h2s://` 调用），以及节点重启/换端口后旧缓存清理，尚未形成完整自动闭环。
+- **建议范围**：`packages/runtime/src/node-runtime.ts`、`remote-core.ts`、`capability.ts` 中远端能力注册/同步逻辑（可参看现有远端能力同步代码）。
+- **要求**：自动向 SAS 已互信对端发布 `h2s://` L2 地址（区分回环/非回环可达地址），证书或端口变化时失效旧缓存条目；未互信节点绝不发布或接受；保持回环兼容路径。
+- **验收标准**：两个隔离 `NodeRuntime`（绑定非回环 IP）完成互信后，A 侧无需手动注册 `endpointUrl` 即可经 `h2s://` 调用 B 侧新注册能力；证书不匹配时仍拒绝。
+
+### P2 优先级（生态协议、外部连接器与跨平台能力）
+
+#### T-06 官方 MCP TypeScript SDK 接入（Streamable HTTP + OAuth 2.1 客户端）（medium / M）
+- **背景偏差**：`adapters/mcp` 当前是自研协议桥（已落地 stdio 客户端），未切换到 ADR-0043 指定的官方 SDK 完整实现（Streamable HTTP、OAuth 2.1）。
+- **建议范围**：`adapters/mcp/` 与其 `package.json`（只准使用纯 JS 官方包，禁止原生 `.node` 依赖混入核心包）。
+- **要求**：锁定官方 `@modelcontextprotocol/sdk` 具体版本（在 PR 描述中写明版本号）；用薄适配层包装，所有跨 MCP 调出的工具调用仍必须经过 PIG `CapabilityGateway`/Policy，绝不旁路；保留现有 stdio 兼容路径。
+- **验收标准**：使用官方 SDK 独立客户端与 PIG MCP 服务端交叉互操作测试（`tools/list`、`tools/call`、Streamable HTTP 流）；既有 MCP 测试更新后全过；`pnpm lint:imports` 通过。
+
+#### T-07 A2A / AG-UI 协议规范对齐官方版本（medium / M）
+- **背景偏差**：`adapters/a2a` 当前为自研 A2A v0.3 风格 wire，`adapters/ag-ui` 为自研桥，与 ADR 锁定官方规范存在偏差。
+- **建议范围**：`adapters/a2a/`、`adapters/ag-ui/`（非回环鉴权与 Policy 校验保持不削弱）。
+- **要求**：对照当前官方 A2A 规范与 AG-UI 官方事件模型补齐任务状态机/字段命名/事件流格式（可引入纯 JS 官方 SDK 或按规范契约实现，需说明选型）；保持非回环强制鉴权。
+- **验收标准**：与官方参考客户端/样例消息结构的对照契约测试；无鉴权非回环访问仍返回 401/403。
+
+#### T-08 ADR-0013 浏览器登录态宿主：独立加密 Profile 通道（`playwright-core`）（medium-large / M~L）
+- **背景偏差**：ADR-0013 完整浏览器三级宿主未实现，场景 4 不能操作真实已登录网页。
+- **建议范围**：Connector / Evolution 宿主侧新增浏览器 Profile 适配模块（**不改动核心 18 Core 包边界、原生依赖零混入**：`playwright-core` 仅作可选懒加载，不硬塞进 `packages/*/package.json` 核心 dependencies 导致原生审计 FAIL）。
+- **要求**：用户显式配置浏览器可执行路径与独立 Profile 目录（Profile 目录访问权限 0700）；站点域名白名单；Cookie/存储状态绝不写入 DataCore 明文、日志或外部 LLM；抓取网页文本进入 Context/Agent 时携带 `paramsContainUntrusted`/污点标记；解绑/关闭立即释放浏览器进程。
+- **验收标准**：本机 headless Chromium（CI 无浏览器时显式 skip 并注明原因）对测试本地页面 DOM 读取与填表测试；非白名单域拒绝测试；污点字段传递测试。注意：MV3 扩展选 tab 通道不在本任务内，可另拆 PR。
+
+#### T-09 S06 音频采集抽象与 30s 分段 / 低电保录音调度逻辑（medium / M）
+- **背景偏差**：场景 6 默认演示使用现成短 wav 文件做转写总结，非“麦克风 + 系统回环双路采集、30s 分段、低电录音不中断”。
+- **建议范围**：语音转写/音频调度逻辑（建议放在插件侧或独立可测模块中），定义 `AudioCaptureSource` 接口（双路输入：麦克风、系统回环）。
+- **要求**：实现可独立测试的采集会话状态机：双路混流/标记、30 秒固定窗口切片送 ASR、低电触发阈值时自动降级（暂停摘要 LLM 步骤、保留录音落盘），恢复电量后恢复摘要；没有真实采集源时必须返回 `missing_external`/`simulated` 且不计入 `matrixReady`。
+- **验收标准**：用注入的模拟双路流单测验证 30s 切片数量与时间戳准确；低电注入时录音字节持续写入而 LLM 调用次数降为 0；混合/无源时不伪造真实采集证据。**Windows WASAPI 原生采集实现可作为后续单独 PR，不在本任务阻塞范围。**
+
+#### T-10 跨平台 TTS Provider 抽象与统一 `models.get` 注册（small-medium / S~M）
+- **背景偏差**：TTS 主路径硬编码在 Windows `powershell.exe` COM `SAPI.SpVoice`（`node-runtime.ts` 的 `synthesizeTtsWav`），非 Windows 只能返回 `ttsUnavailable:true`。
+- **建议范围**：`packages/runtime/src/node-runtime.ts` 中 TTS 调用解耦为可注册的 `TtsProvider` 接口（默认内置 SAPI 作为 Windows 实现之一），允许外部插件通过 `models.get(ref)` / Provider 接口注册跨平台 TTS 模型（如本地 sherpa-onnx TTS 或外部 TTS API），保留无 TTS 时如实返回 `ttsUnavailable: true` 不伪造音频的底线。
+- **验收标准**：非 Windows 平台注入 mock TTS Provider 后 `synthesizeTtsWav` 能返回注册 Provider 的真实输出；未注册 TTS Provider 时仍如实返回 `ttsUnavailable`；不静默截断长文本（分段合成后拼接完整 WAV 或明确标截断）。既有语音测试全过。
+
+#### T-11 macOS / Linux 原生 Vault 密钥保护桥（通过系统 CLI 子进程，纯 TS 可测）（medium / M）
+- **背景偏差**：非 Windows 平台 Vault 只能使用 passphrase 或 `file_key`，未接入 macOS Keychain / Linux Secret Service。
+- **建议范围**：`packages/vault/` 保护模式实现与测试。
+- **要求**：通过系统命令子进程桥接（macOS `security`、Linux `secret-tool`），**禁止原生 `.node` 依赖**（遵守 `NATIVE-ISOLATION` 审计规则）；KEK/口令通过 stdin 管道传递，绝不拼进命令行参数或环境变量；命令不存在时诚实降级或显式报错不静默弱加密。
+- **验收标准**：用 mock `spawn` 子进程测试验证秘密不经 argv/env 传递；不可用时的错误路径测试；既有 `vault` 测试全过。
+
+#### T-12 Linux/macOS 可移植性清理与 GitHub Actions CI 基础门禁（good first issue / S~M）
+- **背景**：仓库部分测试含开发机 Windows 路径（如 `tests/new-model-pipeline.test.ts` 中 `D:/Code/anaconda/python.exe` 探测），部分测试依赖 Windows DPAPI / 特定本地资源，导致 Linux 下全量 `pnpm test` 未系统验证。
+- **建议范围**：测试中的硬编码盘符路径改为环境变量或 PATH 探测；新增 `.github/workflows/ci.yml`。
+- **要求**：CI 用 Ubuntu latest + Node 24 + pnpm 12.30.1，跑 `pnpm build`、`pnpm typecheck`、`pnpm lint:imports`、`node scripts/audit-adr.mjs --json` 与平台无关的核心测试子集（Windows DPAPI 专属用例在 CI 上明确按平台跳过并在测试名注明，不得删测试或改假断言凑绿）。
+- **验收标准**：GitHub Actions workflow 语法有效且步骤在本地按相同顺序跑通（Ubuntu 环境可用 `ssh` 或容器验证者更佳，验证环境在 PR 里如实说明）。
+
+#### T-13 开源隐私与秘密泄漏自动门禁脚本（good first issue / S）
+- **背景**：本项目开源前做过历史隐私清理，近期复查仍发现未提交源码里有人把个人 Tailscale IP 和局域网 IP 写进了 Android 常量——需要自动化脚本防复发。
+- **建议范围**：新增 `scripts/check-privacy-leaks.mjs`、接入 `package.json` 脚本（如 `lint:privacy`）与 `verify-all.mjs`（参考 `lint-imports.mjs` 的接入方式）。
+- **要求**：扫描所有非 gitignore 跟踪的文本源码/文档，检测并拒绝：① 形似真实 API Key 的高熵模式（白名单放行测试显式假密钥或允许名单标注示例）；② 非 RFC 5737/文档占位的 Tailscale `100.64.0.0/10` 地址（默认只放行白名单里的文档示例 IP，其他如 `100.64.0.10` 需在配置白名单内说明）；③ 常见本机用户名路径硬编码（如 `/Users/<name>`、`C:\Users\<name>`，排除 `C:\Users\Public` 等系统通用路径）。**误报率必须低**（用白名单文件与占位说明机制处理合理的示例 IP）。
+- **验收标准**：对当前干净仓库返回 exit 0；注入测试字符串（临时文件内测试）验证能检出并给出文件名与行号；脚本运行 < 2 秒。
+
+#### T-14 能力令牌撤销列表跨机同步（revocation gossip 基础闭环）（medium / M）
+- **背景偏差**：令牌本地撤销已有，跨机撤销列表实时同步（gossip）与跨跳单调衰减链未实现。
+- **建议范围**：`packages/policy/`（撤销存储与同步消息）+ `packages/runtime/src/events`/`node-runtime.ts` 同步钩子（只做撤销 gossip 子集也可独立成 PR，在 PR 标题注明范围）。
+- **要求**：SAS 互信节点间同步撤销令牌 ID/序列号与吊销时间，带签名防伪造撤销攻击（不能任意广播撤销别人的正常票造成 DoS——必须验证只有签发者或具备权限主体能吊销）；持久化重启不丢；收到旧乱序撤销消息幂等。
+- **验收标准**：双节点测试：A 吊销一张跨机票后，B 收到同步且用该票调用被拒；非签发者伪造吊销消息被拒绝；重启后吊销依然生效。
+
+---
+
+## 4. 不建议外部贡献者直接认领（依赖维护者本机/账号/硬件）的事项
+
+以下事项**客户端接口代码**欢迎提 PR，但**真实验收必须由仓库所有者本人完成**，外部贡献者请勿用 mock 冒充验收达标：
+
+1. **手机 Termux 实机智能体安装与调用验收**：Termux 官方源 `opencode` / `codex` 包或 Termux 内 DSH 实机安装、子进程拉起与耗电/后台存活测试（需要维护者的 vivo Android 真机与 Termux 环境）。
+2. **校园 U-01~U-04（树洞/教务课表/PKUKnow/作业平台）真实登录参数验收**：需要维护者本人的学校账号与 Cookie/接口参数；外部贡献者可以做基于公开契约的 Connector 适配代码并用本地协议 mock 服务器测试，但结果必须如实标 `mock_fixture`。
+3. **Android 微信 `NotificationListenerService` 真机通知桥验收**：原生 Service 代码欢迎提 PR（参照 T-01 的规范），真机授予“通知使用权”后的链路需维护者实测。
+4. **HarmonyOS 发布签名与真机安装验证**：需要维护者的 DevEco 签名证书（`.p12`/`.p7b`）与设备。
+5. **操作系统内核级沙箱边界（Windows AppContainer / Job Object 原生句柄、Linux seccomp/cgroup）**：改动底层宿主风险高，建议先在 Issue/PR 讨论方案后再提交代码，勿未经讨论直接引入大型原生 C++ 模块（会触发 NATIVE-ISOLATION 审计 FAIL）。
+
+---
+
+## 5. PR 提交模板要求（建议格式）
+
+每个 PR 描述请包含：
+- **对应任务编号**（如 `T-03`）或 Review 修改项；
+- **改动摘要**与**是否改变了对外契约/Wire 协议**（若改了 wire 格式，说明向后兼容策略）；
+- **验证证据**：列出实际运行的命令与通过/跳过/失败数字（只写实际跑过的结果，禁止粘贴预期结果）；
+- **诚实边界声明**：本 PR 尚未覆盖的项（例如未做真机验证、未做故障注入、某平台未实测）。
