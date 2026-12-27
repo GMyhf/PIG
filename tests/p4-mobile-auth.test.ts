@@ -84,13 +84,29 @@ describe('MobileAuthService (P4 mobile token & granular scope service)', () => {
     }
     // Locked: even correct SAS cannot redeem now
     expectCode(() => svc.confirmPairing({ pairingId: p.pairingId, sasCode: p.sasCode }), 'PIG_PRECONDITION_FAILED');
-    // SAS-only wrong attempts against a fresh active pairing also lock it
+    // Anti-DoS (P0-10): SAS-only wrong guesses that match NO pairing must not lock an unrelated active pairing.
     const p2 = svc.startPairing();
     const wrong = p2.sasCode === '999999' ? '888888' : '999999';
     for (let i = 0; i < 5; i++) {
       expectCode(() => svc.confirmPairing({ sasCode: wrong }), 'PIG_FORBIDDEN');
     }
-    expectCode(() => svc.confirmPairing({ sasCode: p2.sasCode }), 'PIG_PRECONDITION_FAILED');
+    const rowP2 = db.raw.prepare('SELECT attempts FROM mobile_pairings WHERE pairing_id = ?').get(p2.pairingId) as any;
+    expect(Number(rowP2.attempts)).toBe(0);
+    expect(svc.confirmPairing({ pairingId: p2.pairingId, sasCode: p2.sasCode }).ok).toBe(true);
+  });
+
+  it('rejects pairingId-only confirm without SAS and isolates failure counts to the addressed pairingId', () => {
+    const p1 = svc.startPairing();
+    const p2 = svc.startPairing();
+    expectCode(() => svc.confirmPairing({ pairingId: p1.pairingId }), 'PIG_FORBIDDEN');
+    for (let i = 0; i < 3; i++) {
+      const wrong = p2.sasCode === '000000' ? '111111' : '000000';
+      expectCode(() => svc.confirmPairing({ pairingId: p2.pairingId, sasCode: wrong }), 'PIG_FORBIDDEN');
+    }
+    const rows = db.raw.prepare('SELECT pairing_id, attempts FROM mobile_pairings').all() as any[];
+    const byId = new Map(rows.map((r) => [r.pairing_id, Number(r.attempts)]));
+    expect(byId.get(p1.pairingId)).toBe(0);
+    expect(byId.get(p2.pairingId)).toBe(3);
   });
 
   it('prevents replay of an already-used pairing token', () => {
@@ -98,7 +114,8 @@ describe('MobileAuthService (P4 mobile token & granular scope service)', () => {
     const first = svc.confirmPairing({ sasCode: p.sasCode, deviceName: '首台设备' });
     expect(first.deviceToken).toBeTruthy();
     expectCode(() => svc.confirmPairing({ pairingId: p.pairingId, sasCode: p.sasCode }), 'PIG_PRECONDITION_FAILED');
-    expectCode(() => svc.confirmPairing({ sasCode: p.sasCode }), 'PIG_PRECONDITION_FAILED');
+    // SAS-only lookup no longer finds a used pairing -> 403 (PIG_FORBIDDEN) without touching any active session
+    expectCode(() => svc.confirmPairing({ sasCode: p.sasCode }), 'PIG_FORBIDDEN');
   });
 
   it('rejects expired pairings with PIG_PRECONDITION_FAILED and cleans expired rows on new startPairing', () => {
