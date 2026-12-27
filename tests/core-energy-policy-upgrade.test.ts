@@ -150,7 +150,7 @@ describe('EnergyCore transactional reservations, settlement, assertEnergyAllowed
     expect(est.expectedWatts).toBeCloseTo(90, 6);
   });
 
-  it('shrinks usable capacity by fullChargeDesignRatio and tightens E_allocatable under Battery Saver / batterySaverOn', () => {
+  it('treats usableFullCapacityWh as health-adjusted (no double ratio multiply) and tightens E_allocatable under Battery Saver / batterySaverOn', () => {
     const core = new EnergyCore({ nodeId: 'bat-h', db: makeDb('en-cap'), reservePercent: 0.2 });
     closables.push(() => core.close());
     core.setSnapshot({
@@ -163,9 +163,9 @@ describe('EnergyCore transactional reservations, settlement, assertEnergyAllowed
       batterySaverOn: false,
     });
     const normal = core.getBudgetState();
-    expect(normal.usableFullCapacityWh).toBeCloseTo(40, 6);
-    expect(normal.E_reserve).toBeCloseTo(8, 6);
-    expect(normal.E_allocatable).toBeCloseTo(17, 6);
+    expect(normal.usableFullCapacityWh).toBeCloseTo(50, 6);
+    expect(normal.E_reserve).toBeCloseTo(10, 6);
+    expect(normal.E_allocatable).toBeCloseTo(15, 6);
 
     core.setMode('Battery Saver');
     core.setSnapshot({
@@ -275,9 +275,11 @@ describe('CalcCore probeLocalResources, placement metadata, dispatchTask & fence
     });
     calc.setNodeMeta('local-calc', { powerSnapshot: lowSnap });
     const before = calls.length;
-    await expect(calc.dispatchTask({ capabilityId: 'cap.local', taskId: 'task-d3' })).rejects.toMatchObject({
-      code: 'PIG_ENERGY_CONSTRAINT',
-    });
+    const lowDispatch = await calc.dispatchTask({ capabilityId: 'cap.local', taskId: 'task-d3' });
+    // L1 placement now enforces computed battery budget before dispatch; non-eligible placement never invokes gateway.
+    expect(lowDispatch.dispatchedNodeId).toBeNull();
+    expect(lowDispatch.placement.ok).toBe(false);
+    expect(lowDispatch.placement.rejected.some((r) => r.reason === 'energy_constraint')).toBe(true);
     expect(calls.length).toBe(before);
     expect(energy.getBudgetState().E_committed).toBe(0);
   });

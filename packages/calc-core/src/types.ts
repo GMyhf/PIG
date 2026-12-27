@@ -55,6 +55,16 @@ export interface PlacementRequest {
   userPreference?: 'local_first' | 'lan_prefer' | 'remote_prefer' | string;
   energyWhEstimate?: number;
   enableAiTieBreak?: boolean;
+  interactive?: boolean;
+  taskPriority?: string;
+  allowEmergencyReserve?: boolean;
+  userForced?: boolean;
+  userAuthorized?: boolean;
+  userAuthorizedForce?: boolean;
+  allowUserDeviceDuringActive?: boolean;
+  budgetWh?: number;
+  maxEnergyWh?: number;
+  [key: string]: unknown;
 }
 
 export interface PlacementCandidateScore {

@@ -6,7 +6,7 @@ export {
   makeDefaultDesktopSnapshot,
 } from './snapshot.js';
 export type { EnergyMode, PowerSnapshot, MetricMeta, MetricValue } from './snapshot.js';
-export { EnergyCore } from './energy-core.js';
+export { EnergyCore, isAcPowerSource, isEmergencyReserveBypassAllowed } from './energy-core.js';
 export type {
   ComputeClass,
   EstimateProfile,
@@ -15,4 +15,7 @@ export type {
   EnergySettlementResult,
   BudgetState,
   EnergyConstraintResult,
+  EnergyConstraintOptions,
+  ReserveEnergyInput,
+  DischargeRecalibrateInfo,
 } from './energy-core.js';

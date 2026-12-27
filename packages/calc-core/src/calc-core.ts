@@ -18,8 +18,13 @@ import type {
 
 interface EnergyLike {
   getEnergyConstraint?: (opts?: Record<string, unknown>) => any;
+  getEnergyConstraintAsync?: (opts?: Record<string, unknown>) => Promise<any>;
   assertEnergyAllowed?: (opts?: Record<string, unknown>) => any;
-  reserveEnergy?: (input: { taskId: string; energyWh: number; ttlMs?: number }) => any;
+  assertEnergyAllowedAsync?: (opts?: Record<string, unknown>) => Promise<any>;
+  reserveEnergy?: (input: { taskId: string; energyWh?: number; ttlMs?: number; computeClass?: string; expectedDurationSec?: number; validUntil?: number | string }) => any;
+  reserveEnergyAsync?: (input: Record<string, unknown>) => Promise<any>;
+  renewReservation?: (reservationId: string, ttlMs?: number) => any;
+  renewTaskReservation?: (taskId: string, ttlMs?: number) => number;
   settleReservation?: (id: string, actualWh: number, opts?: Record<string, unknown>) => any;
   releaseReservation?: (id: string, actualWh?: number) => any;
   recordExecutionEnergy?: (input: Record<string, unknown>) => any;
@@ -76,6 +81,13 @@ export interface MigrateTaskOptions {
   skipInvoke?: boolean;
 }
 
+export interface CalcConfigureOptions {
+  llmRanker?: LlmRanker;
+  placementL2Enabled?: boolean;
+  onContactUser?: (reason: string, payload: Record<string, unknown>) => void;
+  allowUserDeviceDuringActive?: boolean | (() => boolean);
+}
+
 interface PowerInfo {
   powerSource: string;
   isAc: boolean;
@@ -104,6 +116,7 @@ interface CandidateEval {
   eFromBattery: number;
   riskScore: number;
   isBgHeavy: boolean;
+  userActiveNow: boolean;
 }
 
 const PRIOR_WATTS: Record<string, number> = {
@@ -170,6 +183,25 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_calc_tasks_node_status ON calc_tasks(node_id, status);
     `,
   },
+  {
+    version: 5502,
+    name: 'calc_l2_decisions',
+    sql: `
+      CREATE TABLE IF NOT EXISTS calc_l2_decisions (
+        decision_id TEXT PRIMARY KEY,
+        capability_id TEXT NOT NULL,
+        task_id TEXT,
+        l1_node_id TEXT,
+        selected_node_id TEXT,
+        used_layer TEXT NOT NULL,
+        reason TEXT,
+        candidates_json TEXT,
+        result_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_calc_l2_decisions_created ON calc_l2_decisions(created_at);
+    `,
+  },
 ];
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -196,6 +228,9 @@ function extractPowerInfo(
     psObj.powerSource ?? meta.powerSource ?? descriptor.powerSource ?? descriptor.labels?.powerSource ?? 'unknown',
   );
   const chargingState = psObj.chargingState;
+  const adapterQuality = String(
+    psObj.adapterOrInputQuality ?? meta.adapterOrInputQuality ?? descriptor.adapterOrInputQuality ?? (powerSource === 'ac' ? 'adequate' : 'unknown'),
+  );
   const isChargingRaw =
     psObj.isCharging ??
     meta.isCharging ??
@@ -208,48 +243,112 @@ function extractPowerInfo(
         ? meta.netDischarging
         : powerSource === 'battery'
           ? true
-          : powerSource === 'ac'
-            ? false
-            : undefined;
+        : powerSource === 'ac'
+          ? false
+          : undefined;
 
-  const isAc =
-    powerSource === 'ac' ||
-    powerSource === 'usb' ||
-    powerSource === 'dock' ||
-    isChargingRaw === true && netDischargingRaw !== true ||
-    (chargingState === 'charging' || chargingState === 'full') && netDischargingRaw !== true;
-
-  const netDischarging =
-    typeof netDischargingRaw === 'boolean' ? netDischargingRaw : !isAc;
+  // Adequate AC requires: not discharging, not limited adapter, and USB must explicitly be adequate.
+  let isAc = false;
+  if (netDischargingRaw !== true && adapterQuality !== 'limited') {
+    if (powerSource === 'usb') isAc = adapterQuality === 'adequate';
+    else if (powerSource === 'ac' || powerSource === 'dock') isAc = true;
+    else if (
+      (isChargingRaw === true || chargingState === 'charging' || chargingState === 'full') &&
+      powerSource !== 'battery' &&
+      powerSource !== 'unknown' &&
+      powerSource !== 'wireless'
+    ) {
+      isAc = true;
+    }
+  }
+  const effectiveNetDischarging = typeof netDischargingRaw === 'boolean' ? netDischargingRaw : !isAc;
 
   const bpRaw = psObj.batteryPercent ?? meta.batteryPercent ?? descriptor.batteryPercent;
-  const soc =
-    typeof psObj.socPercent === 'number'
-      ? psObj.socPercent
-      : isObj(bpRaw) && typeof bpRaw.value === 'number'
-        ? bpRaw.value
-        : typeof bpRaw === 'number'
-          ? bpRaw
-          : null;
+  let soc: number | null = null;
+  if (isObj(bpRaw)) {
+    const q = (bpRaw.meta as Record<string, unknown> | undefined)?.quality;
+    if (q !== 'unknown' && typeof bpRaw.value === 'number' && Number.isFinite(bpRaw.value)) {
+      soc = bpRaw.value;
+    }
+  } else if (typeof bpRaw === 'number' && Number.isFinite(bpRaw)) {
+    soc = bpRaw;
+  } else if (typeof psObj.socPercent === 'number' && Number.isFinite(psObj.socPercent)) {
+    soc = psObj.socPercent;
+  }
 
   const thermalStatus = String(
     psObj.thermal?.status ?? meta.thermalStatus ?? descriptor.thermalStatus ?? 'nominal',
   );
   const capacityLevel = String(psObj.capacityLevel ?? meta.capacityLevel ?? descriptor.capacityLevel ?? 'unknown');
-  const adapterQuality = String(
-    psObj.adapterOrInputQuality ?? meta.adapterOrInputQuality ?? descriptor.adapterOrInputQuality ?? 'unknown',
-  );
 
   return {
     powerSource: isAc && powerSource === 'unknown' ? 'ac' : powerSource,
     isAc,
     isCharging: isChargingRaw === true || chargingState === 'charging',
-    netDischarging,
+    netDischarging: effectiveNetDischarging,
     thermalStatus,
     capacityLevel,
     soc,
     adapterQuality,
   };
+}
+
+export interface ProviderLikeForRanker {
+  complete: (req: Record<string, unknown>) => Promise<{ content?: string } | unknown>;
+}
+
+/**
+ * Default factory for Calc L2 llmRanker backed by ProviderCore.complete().
+ * Parses JSON { rankedNodeIds, reason } from the model response; returns null on invalid output (Calc falls back to L1).
+ */
+export function createProviderLlmRanker(
+  provider: ProviderLikeForRanker,
+  opts?: { providerId?: string; modelId?: string; timeoutMs?: number; dataFlow?: string },
+): LlmRanker {
+  return async (candidates: any[]) => {
+    if (!provider || typeof provider.complete !== 'function') return null;
+    const prompt = [
+      '你是 PIG 联合调度 L2 裁决器。只能在给定合规候选 nodeId 中选择排序，绝不放宽硬约束。',
+      '平衡用户六层原则（安全红线、手边活跃保护、保电、闲置插电、特殊截止），只输出 JSON：{"rankedNodeIds":["node1"],"reason":"简短理由"}。',
+      `候选对比：${JSON.stringify(candidates)}`,
+    ].join('\n');
+    const res = await provider.complete({
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0,
+      maxTokens: 256,
+      ...(opts?.providerId ? { providerId: opts.providerId } : {}),
+      ...(opts?.modelId ? { modelId: opts.modelId } : {}),
+      ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+      ...(opts?.dataFlow ? { dataFlow: opts.dataFlow } : {}),
+    });
+    const content = String((res as { content?: unknown })?.content ?? '');
+    const m = /\{[\s\S]*\}/.exec(content);
+    if (!m) return null;
+    try {
+      const parsed = JSON.parse(m[0]) as { rankedNodeIds?: unknown; reason?: unknown };
+      if (!Array.isArray(parsed.rankedNodeIds)) return null;
+      return {
+        rankedNodeIds: parsed.rankedNodeIds.filter((x): x is string => typeof x === 'string'),
+        reason: typeof parsed.reason === 'string' ? parsed.reason : 'provider L2 ranker choice',
+      };
+    } catch {
+      return null;
+    }
+  };
+}
+
+function isEmergencyRequestAllowed(req: {
+  userInteractive?: boolean;
+  interactive?: boolean;
+  taskPriority?: string;
+  allowEmergencyReserve?: boolean;
+  userForced?: boolean;
+  userAuthorized?: boolean;
+  userAuthorizedForce?: boolean;
+}): boolean {
+  if (req.interactive === true || req.userInteractive === true || req.taskPriority === 'interactive') return true;
+  if (req.userForced === true || req.userAuthorizedForce === true) return true;
+  return req.allowEmergencyReserve === true && req.userAuthorized === true;
 }
 
 export class CalcCore {
@@ -258,9 +357,16 @@ export class CalcCore {
   readonly energy?: EnergyLike;
   readonly gateway?: { invoke: (...a: any[]) => Promise<any> };
   readonly policy?: any;
-  readonly llmRanker?: LlmRanker;
+  llmRanker?: LlmRanker;
+  placementL2Enabled = true;
 
   private readonly ownsDb: boolean;
+  private onContactUser?: (reason: string, payload: Record<string, unknown>) => void;
+  private allowUserDeviceDuringActiveOption?: boolean | (() => boolean);
+  private userActivityProvider?: () => boolean | number | undefined;
+  private nowFn: () => number;
+  private readonly contactUserLastAt = new Map<string, number>();
+  private readonly taskReservations = new Map<string, string>();
 
   constructor(opts: {
     nodeId: string;
@@ -269,6 +375,11 @@ export class CalcCore {
     db?: SqliteDb;
     policy?: any;
     llmRanker?: LlmRanker;
+    placementL2Enabled?: boolean;
+    onContactUser?: (reason: string, payload: Record<string, unknown>) => void;
+    allowUserDeviceDuringActive?: boolean | (() => boolean);
+    userActivityProvider?: () => boolean | number | undefined;
+    now?: () => number;
   }) {
     if (!opts || typeof opts.nodeId !== 'string' || !opts.nodeId) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'CalcCore requires nodeId');
@@ -278,6 +389,11 @@ export class CalcCore {
     this.gateway = opts.gateway;
     this.policy = opts.policy;
     this.llmRanker = opts.llmRanker;
+    if (opts.placementL2Enabled !== undefined) this.placementL2Enabled = opts.placementL2Enabled;
+    this.onContactUser = opts.onContactUser;
+    this.allowUserDeviceDuringActiveOption = opts.allowUserDeviceDuringActive;
+    this.userActivityProvider = opts.userActivityProvider;
+    this.nowFn = opts.now ?? (() => Date.now());
     this.ownsDb = !opts.db;
     if (opts.db) {
       this.db = opts.db;
@@ -286,6 +402,49 @@ export class CalcCore {
       this.db = new SqliteDb(path.join(dir, 'calc.db'));
     }
     this.db.migrate(MIGRATIONS);
+  }
+
+  /** Runtime reconfiguration: lets core-config / Wave 2 bind a Provider-backed L2 ranker. */
+  configure(opts: CalcConfigureOptions = {}): void {
+    if ('llmRanker' in opts) this.llmRanker = opts.llmRanker;
+    if (opts.placementL2Enabled !== undefined) this.placementL2Enabled = opts.placementL2Enabled;
+    if (opts.onContactUser !== undefined) this.onContactUser = opts.onContactUser;
+    if (opts.allowUserDeviceDuringActive !== undefined) {
+      this.allowUserDeviceDuringActiveOption = opts.allowUserDeviceDuringActive;
+    }
+  }
+
+  setLlmRanker(ranker?: LlmRanker): void {
+    this.llmRanker = ranker;
+    if (ranker) this.placementL2Enabled = true;
+  }
+
+  /** Estimate real local queue delay (ms) from queued/running calc_tasks rather than a fixed constant. */
+  estimateQueueMs(opts?: { capabilityId?: string; nodeId?: string }): number {
+    const rows = this.db.raw.prepare("SELECT node_id, capability_id FROM calc_tasks WHERE status IN ('queued', 'running', 'migrating_in')")
+      .all() as Array<{ node_id: string; capability_id: string }>;
+    const matching = rows.filter((r) =>
+      (!opts?.nodeId || r.node_id === opts.nodeId) && (!opts?.capabilityId || r.capability_id === opts.capabilityId),
+    );
+    // Average conservative slot duration ~30s per queued/running job on this executor.
+    return matching.length * 30_000;
+  }
+
+  listL2Decisions(limit = 50): Array<Record<string, unknown>> {
+    const rows = this.db.raw.prepare('SELECT * FROM calc_l2_decisions ORDER BY rowid DESC LIMIT ?')
+      .all(Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      decisionId: r.decision_id,
+      capabilityId: r.capability_id,
+      taskId: r.task_id,
+      l1NodeId: r.l1_node_id,
+      selectedNodeId: r.selected_node_id,
+      usedLayer: r.used_layer,
+      reason: r.reason,
+      candidates: r.candidates_json ? JSON.parse(String(r.candidates_json)) : [],
+      result: r.result_json ? JSON.parse(String(r.result_json)) : null,
+      createdAt: r.created_at,
+    }));
   }
 
   close(): void {
@@ -402,12 +561,24 @@ export class CalcCore {
     return null;
   }
 
-  private async checkLocalEnergyConstraint(taskEnergyWh: number | undefined): Promise<{ allowed: boolean; reason?: string }> {
-    if (this.energy?.getEnergyConstraint) {
+  private async checkLocalEnergyConstraint(opts: {
+    taskEnergyWh?: number;
+    computeClass?: string;
+    taskDurationSec?: number;
+    interactive?: boolean;
+    userInteractive?: boolean;
+    taskPriority?: string;
+    allowEmergencyReserve?: boolean;
+    userAuthorized?: boolean;
+    userForced?: boolean;
+  }): Promise<{ allowed: boolean; reason?: string }> {
+    if (this.energy?.getEnergyConstraint || this.energy?.getEnergyConstraintAsync) {
       try {
-        const res = await this.energy.getEnergyConstraint(
-          taskEnergyWh !== undefined ? { taskEnergyWh } : {},
-        );
+        const params: Record<string, unknown> = { ...opts };
+        const fn = this.energy.getEnergyConstraintAsync
+          ? this.energy.getEnergyConstraintAsync.bind(this.energy)
+          : this.energy.getEnergyConstraint!.bind(this.energy);
+        const res = await Promise.resolve(fn(params));
         if (res && typeof res.allowed === 'boolean') return { allowed: res.allowed, reason: res.reason };
       } catch (err) {
         const e = toPigException(err);
@@ -421,6 +592,7 @@ export class CalcCore {
     descriptor: CapabilityDescriptor,
     meta: NodeMeta,
     ps: any,
+    gateOpts: { taskEnergyWh?: number; taskDurationSec?: number; assurance?: boolean; emergencyBypass?: boolean } = {},
   ): { allowed: boolean; reason?: string; unknown: boolean } {
     const ecRaw = descriptor.energyConstraint ?? meta.energyConstraint;
     if (isObj(ecRaw) && ecRaw.allowed === false) {
@@ -429,6 +601,15 @@ export class CalcCore {
     const hasEnergyInfo =
       Boolean(ecRaw) || isObj(ps) || Boolean(descriptor.powerSource) || Boolean(meta.powerSource) || Boolean(meta.mode);
 
+    // Expired/stale remote PowerSnapshot never silently releases high battery state.
+    if (isObj(ps)) {
+      const expMs = typeof ps.expiresAt === 'string' ? Date.parse(ps.expiresAt) : NaN;
+      if (ps.stale === true || (Number.isFinite(expMs) && expMs <= this.nowFn())) {
+        return { allowed: false, reason: 'stale_power_snapshot', unknown: false };
+      }
+    }
+
+    const pi = extractPowerInfo(descriptor, meta, ps);
     if (isObj(ps)) {
       const pi = extractPowerInfo(descriptor, meta, ps);
       if (pi.thermalStatus === 'critical') return { allowed: false, reason: 'thermal_critical', unknown: false };
@@ -437,14 +618,94 @@ export class CalcCore {
       }
     }
     const mode = meta.mode ?? descriptor.energyMode;
-    const pi = extractPowerInfo(descriptor, meta, ps);
-    if (mode === 'Emergency Reserve' && !pi.isAc) {
+    if (mode === 'Emergency Reserve' && !gateOpts.emergencyBypass) {
       return { allowed: false, reason: 'emergency_reserve_protected', unknown: false };
     }
     if (pi.thermalStatus === 'critical' && !isObj(ps)) {
       return { allowed: false, reason: 'thermal_critical', unknown: false };
     }
+
+    // Remote budget ledger check: E_now - E_reserve - E_committed >= conservative task Wh.
+    if (!pi.isAc && isObj(ps)) {
+      const p: any = ps;
+      const fullCapRaw = p.usableFullCapacityWh?.value ?? meta.usableFullCapacityWh ?? p.usableFullCapacityWh;
+      const fullCap = typeof fullCapRaw === 'number' && Number.isFinite(fullCapRaw) && fullCapRaw > 0 ? fullCapRaw : null;
+      let eNow: number | null =
+        typeof p.availableEnergyWh?.value === 'number' && p.availableEnergyWh.meta?.quality !== 'unknown'
+          ? p.availableEnergyWh.value
+          : typeof p.availableEnergyWh === 'number'
+            ? p.availableEnergyWh
+            : null;
+      if (eNow === null && pi.soc !== null && fullCap !== null) eNow = (pi.soc / 100) * fullCap;
+      const reservePct = typeof meta.reservePercent === 'number' ? meta.reservePercent : 0.2;
+      const eReserve = fullCap !== null ? fullCap * reservePct : 0;
+      const committed = Number(p.E_committed ?? meta.E_committed ?? 0) || 0;
+      const explicitAlloc = p.E_allocatable ?? meta.E_allocatable;
+      const eAlloc =
+        typeof explicitAlloc === 'number'
+          ? explicitAlloc
+          : eNow !== null
+            ? Math.max(0, eNow - eReserve - committed)
+            : undefined;
+      if (typeof gateOpts.taskEnergyWh === 'number' && gateOpts.taskEnergyWh > 0) {
+        if (eAlloc !== undefined && gateOpts.taskEnergyWh > eAlloc) {
+          return { allowed: false, reason: 'energy_budget_exceeded', unknown: false };
+        }
+        if (eNow === null && gateOpts.assurance === true) {
+          return { allowed: false, reason: 'battery_unknown', unknown: true };
+        }
+      }
+      if (typeof gateOpts.taskDurationSec === 'number' && typeof p.estimatedRuntimeSec?.value === 'number' &&
+          gateOpts.taskDurationSec > p.estimatedRuntimeSec.value) {
+        return { allowed: false, reason: 'energy_budget_exceeded', unknown: false };
+      }
+    }
     return { allowed: true, unknown: !hasEnergyInfo };
+  }
+
+  private resolveUserActiveNow(nodeId: string, meta: NodeMeta): boolean {
+    const now = this.nowFn();
+    if (nodeId === this.nodeId && this.userActivityProvider) {
+      try {
+        const v = this.userActivityProvider();
+        if (typeof v === 'boolean') return v;
+        if (typeof v === 'number' && Number.isFinite(v)) return now - v >= -5000 && now - v <= 120_000;
+      } catch { /* ignore */ }
+    }
+    const lastInput = meta.lastUserInputAt;
+    if (typeof lastInput === 'number' || typeof lastInput === 'string') {
+      const ts = typeof lastInput === 'number' ? lastInput : Date.parse(lastInput);
+      if (Number.isFinite(ts)) return now - ts >= -5000 && now - ts <= 120_000;
+    }
+    return meta.userActiveNow === true;
+  }
+
+  private isActiveDeviceReleaseAllowed(meta: NodeMeta, req: PlacementRequest): boolean {
+    try {
+      if (typeof this.allowUserDeviceDuringActiveOption === 'function' && this.allowUserDeviceDuringActiveOption()) return true;
+    } catch { /* ignore */ }
+    if (this.allowUserDeviceDuringActiveOption === true) return true;
+    if (meta.allowUserDeviceDuringActive === true || req.allowUserDeviceDuringActive === true) return true;
+    return false;
+  }
+
+  /** ADR-0008 layer 3 contact-user fallback (deduplicated per reason+capability for 60s). */
+  private notifyContactUser(reason: string, payload: Record<string, unknown>): boolean {
+    const key = `${reason}:${String(payload.capabilityId ?? '')}:${String(payload.taskId ?? '')}`;
+    const now = this.nowFn();
+    const last = this.contactUserLastAt.get(key);
+    if (last !== undefined && now - last < 60_000) return false;
+    this.contactUserLastAt.set(key, now);
+    try {
+      this.onContactUser?.(reason, payload);
+    } catch { /* contact callback must not break scheduling */ }
+    try {
+      this.db.raw.prepare(
+          'INSERT INTO calc_task_events (task_id, attempt_id, node_id, fencing_token, event, detail_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        )
+        .run(`placement:${String(payload.capabilityId ?? 'unknown')}`, 0, this.nodeId, 0, 'contact_user', JSON.stringify({ reason, ...payload }), new Date(now).toISOString());
+    } catch { /* best-effort audit */ }
+    return true;
   }
 
   private checkPermissions(descriptor: CapabilityDescriptor, meta: NodeMeta): boolean {
@@ -480,8 +741,48 @@ export class CalcCore {
 
     const mode: string = (await Promise.resolve(this.energy?.getMode?.())) ?? 'Balanced';
     const localPs = await this.readLocalPowerSnapshot(this.getNodeMeta(this.nodeId));
-    const taskEnergyWhEstimate = computeTaskWhEstimate(req);
-    const taskWhForConstraint = typeof req.energyWhEstimate === 'number' ? req.energyWhEstimate : undefined;
+    const reqComputeClass = req.computeProfile?.computeClass;
+    let profileEst: any;
+    if (typeof this.energy?.estimateTaskEnergy === 'function') {
+      try {
+        profileEst = this.energy.estimateTaskEnergy({
+          computeClass: reqComputeClass ?? 'light',
+          ...(req.computeProfile?.expectedDurationSec !== undefined
+            ? { expectedDurationSec: req.computeProfile.expectedDurationSec }
+            : {}),
+          ...(typeof (req as any).unitId === 'string' ? { unitId: (req as any).unitId } : {}),
+          ...(typeof (req as any).modelId === 'string' ? { modelId: (req as any).modelId } : {}),
+          ...(typeof (req as any).sizeBucket === 'string' ? { sizeBucket: (req as any).sizeBucket } : {}),
+        });
+      } catch { profileEst = undefined; }
+    }
+    const fallbackExpectedWh = computeTaskWhEstimate(req);
+    const taskEnergyWhEstimate =
+      typeof req.energyWhEstimate === 'number'
+        ? req.energyWhEstimate
+        : typeof profileEst?.energyWh?.expected === 'number'
+          ? Number(profileEst.energyWh.expected)
+          : fallbackExpectedWh;
+    const conservativeWh =
+      typeof req.energyWhEstimate === 'number'
+        ? Math.max(req.energyWhEstimate, Number(profileEst?.energyWh?.conservative ?? req.energyWhEstimate))
+        : typeof profileEst?.energyWh?.conservative === 'number'
+          ? Number(profileEst.energyWh.conservative)
+          : fallbackExpectedWh * 1.4;
+    const taskWhForConstraint = conservativeWh;
+    const nowMs = this.nowFn();
+    const durationSecBase = req.computeProfile?.expectedDurationSec ?? Number(profileEst?.runtimeSec?.expected ?? 30);
+    const tConsGlobal = typeof profileEst?.runtimeSec?.conservative === 'number'
+      ? Number(profileEst.runtimeSec.conservative)
+      : durationSecBase * 1.4;
+    const deadlineMsGlobal = req.deadline ? Date.parse(req.deadline) : NaN;
+    const latestStartMsGlobal = Number.isFinite(deadlineMsGlobal) ? deadlineMsGlobal - tConsGlobal * 1000 - 5000 : NaN;
+    const deadlineUrgentGlobal =
+      Number.isFinite(deadlineMsGlobal) &&
+      (nowMs >= latestStartMsGlobal || deadlineMsGlobal - nowMs <= tConsGlobal * 1.5 * 1000);
+    const isUrgentGlobal = req.priorityAutoTask === true || deadlineUrgentGlobal;
+    const isInteractiveTask = req.userInteractive === true || req.interactive === true || req.taskPriority === 'interactive';
+    const emergencyBypass = isEmergencyRequestAllowed(req);
 
     const offlineMode = req.offlineMode ?? 'online';
     const effectiveWanReachable =
@@ -603,8 +904,25 @@ export class CalcCore {
       // L1.6 Energy red lines (local via EnergyCore, remote via descriptor/meta energy info)
       let remoteEnergyUnknown = false;
       const psForNode = isLocal ? localPs : this.getPowerSnapshotForNodeSyncOrThrow(nodeId, meta, descriptor);
+      const nodeThermal = (psForNode as { thermal?: { status?: string } } | null | undefined)?.thermal?.status;
+      if (nodeThermal === 'critical') {
+        addRej('thermal_critical', 'PowerSnapshot thermal.status=critical hard red line');
+      }
+      if (mode === 'Emergency Reserve' && !emergencyBypass) {
+        addRej('emergency_reserve_protected', 'Emergency Reserve 模式仅放行显式交互任务或用户显式强制授权项');
+      }
       if (isLocal) {
-        const ec = await this.checkLocalEnergyConstraint(taskWhForConstraint);
+        const ec = await this.checkLocalEnergyConstraint({
+          taskEnergyWh: taskWhForConstraint,
+          ...(reqComputeClass ? { computeClass: reqComputeClass } : {}),
+          taskDurationSec: tConsGlobal,
+          interactive: req.interactive ?? req.userInteractive,
+          userInteractive: req.userInteractive,
+          ...(req.taskPriority ? { taskPriority: req.taskPriority } : {}),
+          ...(req.allowEmergencyReserve !== undefined ? { allowEmergencyReserve: req.allowEmergencyReserve } : {}),
+          ...(req.userAuthorized !== undefined ? { userAuthorized: req.userAuthorized } : {}),
+          ...(req.userForced !== undefined ? { userForced: req.userForced } : {}),
+        });
         if (!ec.allowed) {
           addRej('energy_constraint', ec.reason ?? 'local energy constraint rejected');
         }
@@ -612,13 +930,18 @@ export class CalcCore {
         const remoteEc = descriptor.energyConstraint;
         if (typeof remoteEc === 'function') {
           try {
-            const r = await remoteEc({ taskEnergyWh: taskWhForConstraint });
+            const r = await remoteEc({ taskEnergyWh: taskWhForConstraint, computeClass: reqComputeClass });
             if (r && r.allowed === false) addRej('energy_constraint', r.reason ?? 'remote energyConstraint rejected');
           } catch {
             addRej('energy_constraint', 'remote energyConstraint function failed');
           }
         } else {
-          const gate = this.remoteEnergyGate(descriptor, meta, psForNode);
+          const gate = this.remoteEnergyGate(descriptor, meta, psForNode, {
+            taskEnergyWh: taskWhForConstraint,
+            taskDurationSec: tConsGlobal,
+            assurance: Boolean(req.deadline || req.priorityAutoTask || req.offlineRequirement === 'must_offline'),
+            emergencyBypass,
+          });
           remoteEnergyUnknown = gate.unknown;
           if (!gate.allowed) {
             addRej('energy_constraint', gate.reason ?? 'remote energy red line');
@@ -640,36 +963,43 @@ export class CalcCore {
       const power = extractPowerInfo(descriptor, meta, psForNode);
       const permissionRestricted = this.checkPermissions(descriptor, meta);
       const computeClass = req.computeProfile?.computeClass ?? descriptor.computeProfile?.computeClass;
-      const isBgHeavy = !req.userInteractive && computeClass !== 'light';
-      const userActiveNow = meta.userActiveNow === true;
-      const durationSec = req.computeProfile?.expectedDurationSec ?? 30;
-      const tConservativeSec = durationSec * 1.4;
-      const deadlineMs = req.deadline ? Date.parse(req.deadline) : NaN;
-      const deadlineUrgent =
-        Number.isFinite(deadlineMs) && deadlineMs - Date.now() <= tConservativeSec * 1.5 * 1000;
-      const isUrgent = req.priorityAutoTask === true || deadlineUrgent;
+      const isBgHeavy = !isInteractiveTask && computeClass !== 'light';
+      const userActiveNow = this.resolveUserActiveNow(nodeId, meta);
+      const durationSec = durationSecBase;
+      const tConservativeSec = tConsGlobal;
+      const isUrgent = isUrgentGlobal;
 
       // Six-layer deterministic priorityTier (smaller numeric value sorts first)
       const tierReasons: string[] = [];
       const isIdleAc = power.isAc && !userActiveNow && power.adapterQuality !== 'limited' && !power.netDischarging;
+      const activeReleaseAllowed = this.isActiveDeviceReleaseAllowed(meta, req);
       let priorityTier: number;
       if (power.thermalStatus === 'serious' || power.thermalStatus === 'critical' || permissionRestricted) {
         // Principle 1 (safety & permission hard red line): severely restricted nodes sort last (non-essential not dispatched).
         priorityTier = 6;
         tierReasons.push('六层①安全权限硬红线: thermal serious/权限受限严重降档 (priorityTier=6, restricted_last)');
+      } else if (userActiveNow && !isInteractiveTask) {
+        // Principle 2 user-active protection outranks Principle 6 unless user preset authorization exists.
+        if (isUrgent && activeReleaseAllowed) {
+          priorityTier = 3;
+          tierReasons.push('六层⑥手边有限放行: 已获用户预设授权 allowUserDeviceDuringActive，限功率/限优先级放行 (priorityTier=3)');
+        } else {
+          priorityTier = 5;
+          tierReasons.push(
+            isUrgent
+              ? '六层②用户体验/手边保护: 第⑥层无用户授权不得越过手边活跃保护 (priorityTier=5, protected)'
+              : '六层②用户体验/手边保护: userActiveNow=true 后台任务降权 (priorityTier=5, demoted)',
+          );
+        }
       } else if (isUrgent) {
-        // Principle 6 (special cases: deadline red line / priorityAutoTask): boost to top completion tier.
+        // Principle 6 (special cases) on non-active devices (hard red lines already enforced in L1).
         priorityTier = 1;
         tierReasons.push(
-          `六层⑥特殊情况优先完成: ${req.priorityAutoTask ? 'priorityAutoTask' : 'deadline逼近'} 提升优先档 (priorityTier=1)`,
+          `六层⑥特殊情况优先完成: ${req.priorityAutoTask ? 'priorityAutoTask' : 'deadline逼近/latestStartTime'} 提升优先档 (priorityTier=1, 未越手边保护)`,
         );
-      } else if (userActiveNow && isBgHeavy) {
-        // Principle 2 (user experience / active device protection): demote background heavy tasks on active device.
-        priorityTier = 5;
-        tierReasons.push('六层②用户体验/手边保护: userActiveNow=true 后台重任务降权 (priorityTier=5, demoted)');
-      } else if (mode === 'Emergency Reserve' && !power.isAc && tConservativeSec > 0 && taskEnergyWhEstimate > 0.02) {
-        priorityTier = 4;
-        tierReasons.push('Emergency Reserve 模式非 AC 电池候选降权');
+      } else if (mode === 'Battery Saver' && !power.isAc) {
+        priorityTier = isBgHeavy ? 5 : 4;
+        tierReasons.push(`Battery Saver 模式电池后台${isBgHeavy ? '重活硬降档' : '任务软降权'} (priorityTier=${priorityTier}, 优先 adequate 插电)`);
       } else if (isIdleAc) {
         // Principle 5 (idle AC power preferred): AC/discharging-normal node not used by user right now.
         priorityTier = 2;
@@ -679,12 +1009,12 @@ export class CalcCore {
         priorityTier = 4;
         tierReasons.push('六层④核心保电/常规优先级: 默认档扣除E_reserve后分配 (priorityTier=4)');
       }
-      tierReasons.push('六层③联系用户保底: 常规顺畅调度不触发 (no_contact_user_needed)');
+      tierReasons.push('六层③联系用户保底: 仅在无满足约束候选/必须突破策略时触发回调');
 
       // L1 Cost formula weights adjusted by energy mode
       const weights = { w_t: 1, w_e: 2.5, w_d: 0.2, w_r: 1, w_u: 3 };
       if (mode === 'Battery Saver') {
-        weights.w_e = 8;
+        weights.w_e = 24;
         weights.w_t = 1;
       } else if (mode === 'Performance') {
         weights.w_t = 2.5;
@@ -757,7 +1087,8 @@ export class CalcCore {
         weights.w_e * eFromBattery +
         weights.w_d * tData +
         weights.w_r * riskScore -
-        weights.w_u * userBonus;
+        weights.w_u * userBonus +
+        (mode === 'Battery Saver' && !power.isAc ? (isBgHeavy ? 40 : 10) + taskEnergyWhEstimate * 8 : 0);
       const cost = Math.round(costRaw * 1e6) / 1e6;
 
       const reasons = [
@@ -784,7 +1115,26 @@ export class CalcCore {
         eFromBattery,
         riskScore,
         isBgHeavy,
+        userActiveNow,
       });
+    }
+
+    // Special-case ladder: only when no non-active candidate exists AND layer-3 contact-user fallback ran, relax active pool.
+    if (passed.length > 0 && isUrgentGlobal && !isInteractiveTask && passed.every((c) => c.userActiveNow && c.priorityTier >= 5)) {
+      this.notifyContactUser('active_device_only_release', {
+        capabilityId: req.capabilityId,
+        taskId: req.taskId,
+        candidateNodeIds: passed.map((c) => c.nodeId),
+        estimatedConservativeWh: Number(conservativeWh.toFixed(4)),
+        deadline: req.deadline,
+        suggestedActions: ['授权临时使用手边设备', '接通 AC 电源', '放宽截止时间'],
+      });
+      for (const c of passed) {
+        if (c.priorityTier === 5) {
+          c.priorityTier = 3;
+          c.reasons.push('第③层已触发联系用户保底且当前无其他可用候选: 临时放行手边设备 (priorityTier=3)');
+        }
+      }
     }
 
     const sorted = [...passed].sort(
@@ -804,6 +1154,17 @@ export class CalcCore {
       : latestStartTime;
 
     if (sorted.length === 0) {
+      this.notifyContactUser('no_eligible_candidate', {
+        capabilityId: req.capabilityId,
+        taskId: req.taskId,
+        priorityAutoTask: req.priorityAutoTask === true,
+        deadline: req.deadline,
+        mode,
+        estimatedConservativeWh: Number(conservativeWh.toFixed(4)),
+        rejected: rejected.slice(0, 20),
+        quantifiedGap: { eligibleCount: 0, rejectedCount: rejected.length },
+        suggestedActions: ['接通 AC 电源', '授权占用手边设备/动用部分保留电（需确认）', '放宽截止时间或缩小任务规模'],
+      });
       return {
         selectedNodeId: null,
         ok: false,
@@ -826,7 +1187,26 @@ export class CalcCore {
     const closeTopTwo =
       sorted.length >= 2 &&
       Math.abs(sorted[0].cost - sorted[1].cost) <= 0.05 * Math.max(Math.abs(sorted[0].cost), Math.abs(sorted[1].cost), 1);
-    if (this.llmRanker && (req.enableAiTieBreak === true || closeTopTwo)) {
+    const hasDeadlineOrBudgetConstraint =
+      Boolean(req.deadline) ||
+      req.priorityAutoTask === true ||
+      typeof req.energyWhEstimate === 'number' ||
+      typeof req.budgetWh === 'number' ||
+      typeof req.maxEnergyWh === 'number' ||
+      typeof (req.computeProfile as Record<string, unknown> | undefined)?.maxEnergyWh === 'number';
+    const ruleConflict =
+      sorted.length >= 2 &&
+      (sorted[0].power.isAc !== sorted[1].power.isAc ||
+        sorted[0].priorityTier !== sorted[1].priorityTier ||
+        sorted[0].userActiveNow !== sorted[1].userActiveNow);
+    const shouldInvokeL2 =
+      Boolean(this.llmRanker) &&
+      this.placementL2Enabled !== false &&
+      (req.enableAiTieBreak === true || (closeTopTwo && (hasDeadlineOrBudgetConstraint || ruleConflict)));
+    let l2Attempted = false;
+    let l2Payload: unknown[] = [];
+    if (shouldInvokeL2 && this.llmRanker) {
+      l2Attempted = true;
       const top3 = sorted.slice(0, 3);
       const payload = top3.map((c) => ({
         nodeId: c.nodeId,
@@ -839,11 +1219,12 @@ export class CalcCore {
         eFromBatteryWh: Number(c.eFromBattery.toFixed(4)),
         usesBattery: !c.power.isAc,
         powerSource: c.power.powerSource,
-        userActiveNow: c.meta.userActiveNow === true,
-        occupiesUserActiveDevice: c.meta.userActiveNow === true && c.isBgHeavy,
+        userActiveNow: c.userActiveNow,
+        occupiesUserActiveDevice: c.userActiveNow && c.isBgHeavy,
         riskScore: c.riskScore,
         reasons: c.reasons,
       }));
+      l2Payload = payload;
 
       let timer: NodeJS.Timeout | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
@@ -869,7 +1250,13 @@ export class CalcCore {
             let redlineOk = true;
             let recheckReason = '';
             if (llmCandidate.nodeId === this.nodeId) {
-              const ec = await this.checkLocalEnergyConstraint(taskWhForConstraint);
+              const ec = await this.checkLocalEnergyConstraint({
+                taskEnergyWh: taskWhForConstraint,
+                ...(reqComputeClass ? { computeClass: reqComputeClass } : {}),
+                taskDurationSec: tConsGlobal,
+                interactive: req.interactive ?? req.userInteractive,
+                taskPriority: req.taskPriority,
+              });
               if (!ec.allowed) {
                 redlineOk = false;
                 recheckReason = ec.reason ?? 'energy_constraint';
@@ -880,7 +1267,12 @@ export class CalcCore {
                 llmCandidate.meta,
                 llmCandidate.descriptor,
               );
-              const gate = this.remoteEnergyGate(llmCandidate.descriptor, llmCandidate.meta, psRecheck);
+              const gate = this.remoteEnergyGate(llmCandidate.descriptor, llmCandidate.meta, psRecheck, {
+                taskEnergyWh: taskWhForConstraint,
+                taskDurationSec: tConsGlobal,
+                assurance: true,
+                emergencyBypass,
+              });
               if (!gate.allowed) {
                 redlineOk = false;
                 recheckReason = gate.reason ?? 'energy_constraint';
@@ -925,6 +1317,25 @@ export class CalcCore {
       } finally {
         if (timer) clearTimeout(timer);
       }
+    }
+    if (l2Attempted) {
+      try {
+        this.db.raw.prepare(
+            'INSERT INTO calc_l2_decisions (decision_id, capability_id, task_id, l1_node_id, selected_node_id, used_layer, reason, candidates_json, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+          .run(
+            `l2_${randomUUID()}`,
+            req.capabilityId,
+            req.taskId ?? null,
+            l1Winner.nodeId,
+            selected.nodeId,
+            usedLayer,
+            reason ?? null,
+            JSON.stringify(l2Payload),
+            JSON.stringify({ selectedNodeId: selected.nodeId, usedLayer, reason: reason ?? null }),
+            new Date().toISOString(),
+          );
+      } catch { /* audit best-effort */ }
     }
 
     const resultCandidates: PlacementCandidateScore[] = orderedCandidates.map((c) => {
@@ -986,7 +1397,9 @@ export class CalcCore {
 
     // Local target: run energy constraint check + reserve estimated energy before invoking.
     let reservationId: string | null = null;
+    const taskId = req.taskId ?? `dispatch_${randomUUID()}`;
     let estimatedWh = computeTaskWhEstimate(req);
+    let conservativeWh = estimatedWh * 1.4;
     if (isLocalTarget && this.energy) {
       if (this.energy.estimateTaskEnergy) {
         try {
@@ -996,23 +1409,29 @@ export class CalcCore {
               ? { expectedDurationSec: req.computeProfile.expectedDurationSec }
               : {}),
           });
-          if (typeof est?.energyWh?.expected === 'number' && est.energyWh.expected >= 0) {
-            estimatedWh = est.energyWh.expected;
+          if (typeof est?.energyWh?.conservative === 'number' && est.energyWh.conservative >= 0) {
+            conservativeWh = est.energyWh.conservative;
+            estimatedWh = typeof est.energyWh.expected === 'number' ? est.energyWh.expected : conservativeWh / 1.4;
           }
         } catch {
           // fall back to computeTaskWhEstimate
         }
       }
-      if (this.energy.assertEnergyAllowed) {
-        this.energy.assertEnergyAllowed({
-          energyWh: estimatedWh,
+      const assertOpts = {
+          energyWh: conservativeWh,
           computeClass,
+          assurance: true,
           ...(req.computeProfile?.expectedDurationSec !== undefined
             ? { durationS: req.computeProfile.expectedDurationSec }
             : {}),
-        });
+          ...(isEmergencyRequestAllowed(req) ? { userForced: req.userForced, taskPriority: req.taskPriority, interactive: req.interactive ?? req.userInteractive } : {}),
+        };
+      if (this.energy.assertEnergyAllowedAsync) {
+        await this.energy.assertEnergyAllowedAsync(assertOpts);
+      } else if (this.energy.assertEnergyAllowed) {
+        this.energy.assertEnergyAllowed(assertOpts);
       } else {
-        const ec = await this.checkLocalEnergyConstraint(estimatedWh);
+        const ec = await this.checkLocalEnergyConstraint({ taskEnergyWh: conservativeWh, computeClass });
         if (!ec.allowed) {
           throw new PigException('PIG_ENERGY_CONSTRAINT', `Local energy constraint rejected dispatch: ${ec.reason ?? 'energy_constraint'}`, {
             retryable: true,
@@ -1020,13 +1439,29 @@ export class CalcCore {
         }
       }
       if (this.energy.reserveEnergy) {
-        const taskId = req.taskId ?? `dispatch_${randomUUID()}`;
-        const res = this.energy.reserveEnergy({ taskId, energyWh: estimatedWh });
+        const reserveInput = { taskId, energyWh: conservativeWh };
+        const res = typeof this.energy.reserveEnergyAsync === 'function'
+          ? await this.energy.reserveEnergyAsync(reserveInput)
+          : this.energy.reserveEnergy(reserveInput);
         reservationId = res?.reservationId ?? null;
+        if (reservationId) this.taskReservations.set(taskId, reservationId);
       }
     }
 
     const startedAt = Date.now();
+    const renewTtlMs = 10 * 60 * 1000;
+    const renewTimer = reservationId
+      ? setInterval(() => {
+          try {
+            if (typeof this.energy?.renewReservation === 'function') {
+              this.energy.renewReservation(reservationId!, renewTtlMs);
+            } else {
+              this.energy?.renewTaskReservation?.(taskId, renewTtlMs);
+            }
+          } catch { /* next tick or explicit heartbeat retries */ }
+        }, Math.max(1000, Math.floor(renewTtlMs / 3)))
+      : undefined;
+    renewTimer?.unref?.();
     try {
       const result = (await this.gateway.invoke(req.capabilityId, req.input, {
         targetNodeId,
@@ -1115,6 +1550,9 @@ export class CalcCore {
         }
       }
       throw err;
+    } finally {
+      if (renewTimer) clearInterval(renewTimer);
+      if (reservationId) this.taskReservations.delete(taskId);
     }
   }
 
@@ -1293,11 +1731,13 @@ export class CalcCore {
       fencingToken?: number;
       checkpointRef?: string;
       status?: string;
+      reservationId?: string;
     },
   ): CalcTaskRecord {
     if (typeof taskId !== 'string' || !taskId || typeof nodeId !== 'string' || !nodeId) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'beginTask requires non-empty taskId and nodeId');
     }
+    if (opts?.reservationId) this.taskReservations.set(taskId, opts.reservationId);
     return this.db.tx(() => {
       const existing = this.db.raw.prepare('SELECT * FROM calc_tasks WHERE task_id = ?').get(taskId) as Record<string, any> | undefined;
       const nowIso = new Date().toISOString();
@@ -1333,8 +1773,19 @@ export class CalcCore {
   heartbeatTask(
     taskId: string,
     token?: number,
-    opts?: { checkpointRef?: string },
+    opts?: { checkpointRef?: string; renewEnergy?: boolean; energyTtlMs?: number },
   ): CalcTaskRecord {
+    if (opts?.renewEnergy !== false) {
+      try {
+        const linkedResId = this.taskReservations.get(taskId);
+        const ttl = opts?.energyTtlMs ?? 10 * 60 * 1000;
+        if (linkedResId && typeof this.energy?.renewReservation === 'function') {
+          this.energy.renewReservation(linkedResId, ttl);
+        } else if (this.energy?.renewTaskReservation) {
+          this.energy.renewTaskReservation(taskId, ttl);
+        }
+      } catch { /* energy renewal best-effort; next heartbeat retries */ }
+    }
     return this.db.tx(() => {
       const row = this.mustTaskRow(taskId);
       if (typeof token === 'number' && Number(row.fencing_token) !== token) {
@@ -1366,6 +1817,7 @@ export class CalcCore {
   completeTask(taskId: string, token: number, status = 'completed'): CalcTaskRecord {
     return this.db.tx(() => {
       this.assertTaskFencing(taskId, token);
+      this.taskReservations.delete(taskId);
       const nowIso = new Date().toISOString();
       this.db.raw.prepare('UPDATE calc_tasks SET status = ?, updated_at = ? WHERE task_id = ?').run(status, nowIso, taskId);
       const row = this.mustTaskRow(taskId);

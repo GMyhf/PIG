@@ -37,7 +37,7 @@ const BasePowerSnapshotSchema = z.object({
   expiresAt: z.string(),
   timestamp: z.string(),
   source: z.string(),
-  socPercent: z.number().min(0).max(100),
+  socPercent: z.number().min(0).max(100).nullable(),
   isCharging: z.boolean(),
   powerSource: PowerSourceSchema,
   chargingState: ChargingStateSchema,
@@ -144,7 +144,8 @@ export function preprocessPowerSnapshotInput(
   } else {
     bpMetric = { value: null, meta: { quality: 'unknown', source: 'unavailable' } };
   }
-  const bpVal = bpMetric.value;
+  // Respect unknown quality: never treat an unmeasured or explicitly unknown batteryPercent as known SOC.
+  const bpVal = bpMetric.meta.quality === 'unknown' ? null : bpMetric.value;
 
   const hasChargingState = typeof raw.chargingState === 'string';
   const powerSource: PowerSnapshot['powerSource'] =
@@ -218,7 +219,12 @@ export function preprocessPowerSnapshotInput(
       ? Math.min(100, Math.max(0, raw.socPercent))
       : bpVal !== null
         ? Math.min(100, Math.max(0, bpVal))
-        : 100;
+        : null;
+  // When batteryPercent explicitly declares unknown quality, prefer null socPercent over stale flat value.
+  const effectiveSocPercent =
+    isObj(raw.batteryPercent) && raw.batteryPercent.meta && isObj(raw.batteryPercent.meta) && raw.batteryPercent.meta.quality === 'unknown'
+      ? bpVal !== null ? Math.min(100, Math.max(0, bpVal)) : null
+      : socPercent;
 
   const thermalRaw = isObj(raw.thermal) ? raw.thermal : {};
   const tempC =
@@ -253,7 +259,6 @@ export function preprocessPowerSnapshotInput(
       : powerSource === 'ac'
         ? 'adequate'
         : 'unknown';
-
   const nodeId =
     typeof raw.nodeId === 'string' && raw.nodeId
       ? raw.nodeId
@@ -275,7 +280,7 @@ export function preprocessPowerSnapshotInput(
     expiresAt,
     timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : collectedAt,
     source: typeof raw.source === 'string' && raw.source ? raw.source : 'energy-core',
-    socPercent,
+    socPercent: effectiveSocPercent,
     isCharging,
     powerSource,
     chargingState,
@@ -334,7 +339,7 @@ export function makeDefaultDesktopSnapshot(nodeId: string): PowerSnapshot {
       chargingState: 'full',
       isCharging: false,
       netDischarging: false,
-      socPercent: 100,
+      socPercent: null,
       batteryPercent: { value: null, meta: { quality: 'measured', source: 'no_battery_desktop' } },
       capacityLevel: 'full',
       adapterOrInputQuality: 'adequate',
