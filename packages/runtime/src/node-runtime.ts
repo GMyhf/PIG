@@ -45,7 +45,7 @@ import { MemoryExtractor } from './memory-extractor.js';
 import { createPowerPcSampler } from './power-sampler.js';
 import { loadOrCreateVaultIdentity } from './setup-core.js';
 import { LanDiscovery } from './lan-discovery.js';
-import { signRequestHeaders } from './node-transport-auth.js';
+import { signRequestHeaders, verifySignedHeaders } from './node-transport-auth.js';
 import { spawn } from 'node:child_process';
 import { PluginEcosystemManager } from './plugin-ecosystem.js';
 import { ScenarioBridgeEngine } from './scenario-bridge.js';
@@ -87,7 +87,7 @@ function makeLocalId(prefix: string): string {
 }
 
 const CODE_EXEC_RUNNER_MJS = `// Self-contained code execution Unit wrapper (pure ESM, spawned per request).
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 function buildSpawn(input, ctx) {
   const opts = typeof input === 'string' ? { code: input } : (input || {});
@@ -133,7 +133,7 @@ async function run(input, ctx = {}) {
           HOME: process.env.HOME || process.env.USERPROFILE || '',
           USERPROFILE: process.env.USERPROFILE || '',
           PIG_UNIT_CHILD: '1',
-          ...(spec.opts.cleanEnv === false ? process.env : {}),
+          ...(spec.opts.cleanEnv === false && spec.opts.allowUnsafeFullEnv === true ? process.env : {}),
           ...(spec.opts.env && typeof spec.opts.env === 'object' ? spec.opts.env : {}),
         },
       });
@@ -158,7 +158,8 @@ async function run(input, ctx = {}) {
         exitCode,
         code: exitCode,
         signal: signal || null,
-        timedOut,
+        timedOut: timedOut && !cancelled,
+        cancelled,
         stdout,
         stderr,
         durationMs: Date.now() - startedAt,
@@ -167,14 +168,23 @@ async function run(input, ctx = {}) {
       });
     };
 
+    const killTree = () => {
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+        }
+      } catch { /* ignore */ }
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    };
+    let cancelled = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      killTree();
     }, spec.timeoutMs);
 
     const onAbort = () => {
-      timedOut = true;
-      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      cancelled = true;
+      killTree();
     };
     ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -1633,6 +1643,7 @@ export class NodeRuntime {
     this.started = true;
 
     // 只恢复本进程启动前 DB 中已存在的遗留 running 任务（避免测试 start 前新建任务被意外并发重跑）
+    try { await (this.events as any).recoverPendingDeliveries?.(); } catch { /* non-fatal */ }
     if (this.bootRunningTaskIds.length > 0) {
       try { await (this.workflow as any).recoverIncompleteTasks?.({ resume: true }); } catch (err) {
         try { this.logger.warn?.({ err: String((err as Error)?.message ?? err) }, 'workflow recoverIncompleteTasks failed'); } catch { /* ignore */ }
@@ -1694,15 +1705,21 @@ export class NodeRuntime {
         nodeId: this.nodeId,
         host,
         port,
+        allowPlaintextH2C: true,
+        verifyRequest: (req: any) => verifySignedHeaders(this.remote, req.headers, req.method, req.pathname, req.rawBody ?? '', { required: !req.isLoopback }),
         handshakeInfo: { pigVersion: '0.1.0', l2Transport: 'http2-h2c' },
-        handler: async (method: string, payload: any) => {
+        handler: async (method: string, payload: any, ctx?: any) => {
+          const caller = ctx?.authenticatedNodeId
+            ? { type: 'node', id: ctx.authenticatedNodeId, principalType: 'node', principalId: ctx.authenticatedNodeId }
+            : payload?.caller;
           if (method === 'health') return { ok: true, nodeId: this.nodeId, l2: 'http2-h2c' };
           if (method === 'capability.invoke') {
             const capId = String(payload?.capabilityId || '');
             return this.gateway.invoke(capId, payload?.input ?? {}, {
               targetNodeId: payload?.targetNodeId,
               permitTicket: payload?.permitTicket,
-              caller: payload?.caller,
+              caller,
+              signal: ctx?.signal,
               idempotencyKey: payload?.idempotencyKey,
               fencingToken: payload?.fencingToken,
               riskClass: payload?.riskClass,
@@ -1711,10 +1728,23 @@ export class NodeRuntime {
             } as any);
           }
           // Direct capability method shorthand: rpc('<capabilityId>', input)
-          return this.gateway.invoke(method, payload ?? {}, {});
+          return this.gateway.invoke(method, payload ?? {}, { caller, signal: ctx?.signal } as any);
         },
-        onIngestEvents: (events: unknown[]) => this.events.ingestRemote(events as any[], `l2:${this.nodeId}`),
-      });
+        streamSource: {
+          subscribe: (streamId: string, lastSeq: number, emit: (chunk: unknown) => void) => {
+            const taskId = String(streamId).split(':')[0]!;
+            return (this.workflow as any).subscribeStream(taskId, Number(lastSeq) || 0, emit);
+          },
+        },
+        onCancel: (taskId: string, info?: any) => {
+          try { Promise.resolve((this.workflow as any).cancel(taskId, { reason: info?.reason || 'l2_remote_cancel' })).catch(() => {}); } catch {}
+        },
+        onIngestEvents: (events: unknown[], opts?: any) => {
+          const cid = opts?.authenticatedNodeId ? `node:${opts.authenticatedNodeId}` : `l2:${this.nodeId}`;
+          const fn = (this.events as any).ingestRemoteAsync ?? (this.events as any).ingestRemote;
+          return Promise.resolve(fn.call(this.events, events, cid));
+        },
+      } as any);
     }
     const info = await this.l2RpcServer.start();
     this.l2RpcUrl = info.url;

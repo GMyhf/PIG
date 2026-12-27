@@ -798,6 +798,69 @@
         }
       }
     },
+    "/v1/agent/resume": {
+      "post": {
+        "summary": "自动同步路由 /v1/agent/resume",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/agent/roles": {
       "get": {
         "summary": "列出 Agent 角色",
@@ -1464,6 +1527,69 @@
         }
       }
     },
+    "/v1/camera/start": {
+      "post": {
+        "summary": "自动同步路由 /v1/camera/start",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/camera/stop": {
       "post": {
         "summary": "停止摄像头采集会话",
@@ -1712,6 +1838,69 @@
                   "language": "node",
                   "code": "console.log(1+1)"
                 }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chat": {
+      "post": {
+        "summary": "自动同步路由 /v1/chat",
+        "tags": [
+          "对话"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
               }
             }
           }
@@ -3458,6 +3647,119 @@
         }
       }
     },
+    "/v1/events/dlq": {
+      "get": {
+        "summary": "自动同步路由 /v1/events/dlq",
+        "tags": [
+          "多端与扩展"
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events/dlq/replay": {
+      "post": {
+        "summary": "自动同步路由 /v1/events/dlq/replay",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/events:ingest": {
       "post": {
         "summary": "批量接收远端 CloudEvents（Inbox 幂等去重，返回 deliveredEventIds）",
@@ -3483,6 +3785,69 @@
                     "type": "string"
                   }
                 }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events:missing": {
+      "post": {
+        "summary": "自动同步路由 /v1/events:missing",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
               }
             }
           }
@@ -5926,6 +6291,69 @@
         "summary": "Pet 语音对话（ASR + ChatCore + TTS）",
         "tags": [
           "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/plugins/approve-pending": {
+      "post": {
+        "summary": "自动同步路由 /v1/plugins/approve-pending",
+        "tags": [
+          "插件生态"
         ],
         "requestBody": {
           "required": true,
@@ -8774,6 +9202,69 @@
         "tags": [
           "外部协议"
         ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "参数不合法（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "权限拒绝或需要审批（PigError / decision=require_approval）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "内部错误（PigError）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PigErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workflow/reconcile-uncertain": {
+      "post": {
+        "summary": "自动同步路由 /v1/workflow/reconcile-uncertain",
+        "tags": [
+          "多端与扩展"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": [],
+                "properties": {}
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "成功",
