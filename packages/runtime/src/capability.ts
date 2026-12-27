@@ -870,7 +870,12 @@ export class CapabilityGateway {
       const timeoutMs = Math.max(1, Number(opts.timeoutMs ?? 60_000));
       let client = this.h2Clients.get(httpOrigin);
       if (!client) {
-        client = new H2RpcClient(httpOrigin, { nodeId: this.localNodeId, timeoutMs });
+        client = new H2RpcClient(httpOrigin, {
+          nodeId: this.localNodeId,
+          timeoutMs,
+          getAuthHeaders: (method: string, path: string, bodyObj?: unknown) =>
+            this.signRemoteRequest ? this.signRemoteRequest(method, `${httpOrigin}${path}`, bodyObj) : {},
+        } as any);
         this.h2Clients.set(httpOrigin, client);
       }
       try {
@@ -885,7 +890,12 @@ export class CapabilityGateway {
           riskClass: opts.riskClass,
           taskId: opts.taskId,
           attemptId: opts.attemptId,
-        }, { timeoutMs, signal: opts.signal });
+        }, {
+          timeoutMs,
+          signal: opts.signal,
+          ...(opts.idempotencyKey !== undefined ? { idempotencyKey: opts.idempotencyKey } : {}),
+          ...(opts.fencingToken !== undefined ? { fencingToken: opts.fencingToken } : {}),
+        } as any);
       } catch (err) {
         if (err instanceof PigException) throw err;
         if (opts.signal?.aborted) throw new PigException('PIG_CANCELLED', `Remote capability ${capabilityId} call cancelled`, { retryable: false, cause: err });
