@@ -190,10 +190,14 @@ describe('R2 NodeRuntime 总装配集成', () => {
     const health = await (await fetch(`${base}/health`)).json() as any;
     expect(health).toMatchObject({ ok: true, nodeId: 'node-r2-http', status: 'ok' });
 
-    // CORS preflight
+    // CORS preflight (P0-9: never wildcard '*'; echo only allowlisted Origin)
     const preflightRes = await fetch(`${base}/v1/capabilities`, { method: 'OPTIONS' });
     expect(preflightRes.status).toBe(204);
-    expect(preflightRes.headers.get('access-control-allow-origin')).toBe('*');
+    expect(preflightRes.headers.get('access-control-allow-origin')).not.toBe('*');
+    const preflightLoopback = await fetch(`${base}/v1/capabilities`, {
+      method: 'OPTIONS', headers: { Origin: base },
+    });
+    expect(preflightLoopback.headers.get('access-control-allow-origin')).toBe(base);
 
     // /v1/capabilities
     const caps = await (await fetch(`${base}/v1/capabilities`)).json() as any;

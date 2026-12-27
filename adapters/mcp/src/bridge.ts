@@ -12,6 +12,8 @@ export interface McpServerBridgeOptions {
   capabilities?: Array<McpBridgeCapability>;
   gateway: McpGatewayInvoker;
   serverInfo?: { name: string; version: string; [key: string]: unknown };
+  /** Default authenticated caller identity propagated into gateway.invoke for tool calls. */
+  caller?: unknown;
 }
 
 interface JsonRpcMessage {
@@ -35,6 +37,7 @@ function serializeErrorText(err: unknown): string {
 export class McpServerBridge {
   readonly gateway: McpGatewayInvoker;
   readonly serverInfo: { name: string; version: string; [key: string]: unknown };
+  private readonly defaultCaller?: unknown;
   private readonly capabilities: McpBridgeCapability[];
   private readonly toolToCapability = new Map<string, string>();
   private readonly capabilityToTool = new Map<string, string>();
@@ -45,6 +48,7 @@ export class McpServerBridge {
     }
     this.gateway = opts.gateway;
     this.serverInfo = opts.serverInfo ?? { name: 'pig-mcp-server', version: '0.1.0' };
+    this.defaultCaller = opts.caller;
     this.capabilities = (opts.capabilities ?? []).map((c) => ({ ...c }));
     for (const cap of this.capabilities) this.registerMapping(cap.capabilityId);
   }
@@ -93,16 +97,16 @@ export class McpServerBridge {
     return this.capabilities.some((c) => c.capabilityId === decoded) ? decoded : undefined;
   }
 
-  async handleJsonRpc(message: any): Promise<any | null> {
+  async handleJsonRpc(message: any, opts?: { caller?: unknown }): Promise<any | null> {
     if (Array.isArray(message)) {
-      const results = await Promise.all(message.map((m) => this.handleSingle(m)));
+      const results = await Promise.all(message.map((m) => this.handleSingle(m, opts)));
       const nonNull = results.filter((r) => r !== null);
       return nonNull.length > 0 ? nonNull : null;
     }
-    return this.handleSingle(message);
+    return this.handleSingle(message, opts);
   }
 
-  private async handleSingle(raw: any): Promise<any | null> {
+  private async handleSingle(raw: any, opts?: { caller?: unknown }): Promise<any | null> {
     const msg: JsonRpcMessage | null = raw && typeof raw === 'object' ? (raw as JsonRpcMessage) : null;
     if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       return {
@@ -161,7 +165,8 @@ export class McpServerBridge {
             ? msg.params.arguments
             : {};
         try {
-          const result = await this.gateway.invoke(capabilityId, args);
+          const caller = opts && 'caller' in opts ? opts.caller : this.defaultCaller;
+          const result = await this.gateway.invoke(capabilityId, args, { caller });
           const text =
             typeof result === 'string'
               ? result

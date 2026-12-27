@@ -14,13 +14,19 @@ import { MOBILE_ASSETS } from './mobile-bundle.js';
 
 const STATUS_MAP: Record<string, number> = {
   PIG_INVALID_ARGUMENT: 400,
+  PIG_SCHEMA_MISMATCH: 400,
+  PIG_PLUGIN_NOT_CONFIGURED: 400,
   PIG_UNAUTHENTICATED: 401,
   PIG_FORBIDDEN: 403,
   PIG_NOT_FOUND: 404,
   PIG_PRECONDITION_FAILED: 409,
   PIG_CONFLICT: 409,
   PIG_CAPABILITY_UNAVAILABLE: 503,
-  PIG_PLUGIN_NOT_CONFIGURED: 400,
+  PIG_ENERGY_CONSTRAINT: 503,
+  PIG_TIMEOUT: 504,
+  PIG_RATE_LIMITED: 429,
+  PIG_RESOURCE_EXHAUSTED: 429,
+  PIG_UPSTREAM_ERROR: 502,
 };
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -30,7 +36,31 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(JSON.stringify(body ?? null));
 }
 
+function statusForFailure(out: any, fallback = 400): number {
+  const code = out?.code || out?.error?.code;
+  if (typeof code === 'string' && STATUS_MAP[code]) return STATUS_MAP[code];
+  return fallback;
+}
+
+function assertJsonContentType(req: http.IncomingMessage): void {
+  const rawCt = req.headers['content-type'];
+  const ct = String(Array.isArray(rawCt) ? rawCt[0] : rawCt || '').split(';')[0].trim().toLowerCase();
+  if (!ct || ct === 'application/json' || ct.endsWith('+json')) return;
+  throw new PigException('PIG_INVALID_ARGUMENT', `不支持 Content-Type '${ct}'：JSON 接口要求 application/json`, { retryable: false });
+}
+
 async function readBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+  assertJsonContentType(req);
+  if ((req as any)._prefetchedRawBody !== undefined) {
+    const rawCached = String((req as any)._prefetchedRawBody).trim();
+    if (!rawCached) return {};
+    try {
+      const v = JSON.parse(rawCached);
+      return v && typeof v === 'object' ? v as Record<string, any> : { value: v };
+    } catch {
+      throw new PigException('PIG_INVALID_ARGUMENT', '请求体不是合法 JSON');
+    }
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const ch of req) {
@@ -53,12 +83,23 @@ export function isLoopbackRequest(req: http.IncomingMessage): boolean {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1' || addr === '';
 }
 
+const INSPECT_READ_ONLY_ACTIONS = new Set(['get', 'list', 'query', 'get_config', 'status', 'inspect']);
+
 /** 计算局域网移动设备访问 HTTP 路由所需的 scope；返回 'admin' 表示默认不开放给普通移动令牌。 */
-export function requiredScopeForRequest(method: string, pathname: string): string {
+export function requiredScopeForRequest(method: string, pathname: string, body?: Record<string, any>): string {
   const m = method.toUpperCase();
   if (pathname.startsWith('/v1/mobile/pair/')) return 'admin';
   if (pathname.startsWith('/v1/mobile/devices')) return m === 'GET' ? 'cores:read' : 'admin';
-  if (pathname.startsWith('/v1/pet/chat') || pathname.startsWith('/v1/ui/chat') || pathname.startsWith('/v1/chat/')) return 'chat';
+  if (pathname.startsWith('/v1/pet/chat') || pathname.startsWith('/v1/ui/chat')) {
+    if (m === 'GET') return 'chat';
+    const mode = body && typeof body.mode === 'string' ? body.mode : '';
+    if (mode === 'agent') return 'admin';
+    if ((mode === 'plan' || mode === 'decompose') && body?.run === true) return 'admin';
+    const msg = String(body?.message || body?.text || '');
+    if (/^(记住|帮我记一下|记一下)\s*[:：]\s*/.test(msg)) return 'memory:write';
+    return 'chat';
+  }
+  if (pathname.startsWith('/v1/chat/')) return m === 'GET' ? 'chat' : 'chat';
   if (pathname.startsWith('/v1/pet/voice')) return 'voice';
   if (pathname.startsWith('/v1/capabilities/invoke')) return 'chat';
   if (pathname.startsWith('/v1/memory/query') || pathname.startsWith('/v1/memory/graph')) return 'memory:read';
@@ -67,15 +108,29 @@ export function requiredScopeForRequest(method: string, pathname: string): strin
     if (m === 'GET' && pathname === '/v1/approvals') return 'approvals:read';
     return pathname.endsWith('/resolve') ? 'approvals:decide' : 'approvals:read';
   }
-  if (pathname.startsWith('/v1/scenarios/')) return 'scenarios:run';
+  if (pathname.startsWith('/v1/scenarios/')) {
+    if (m === 'GET' && (pathname.endsWith('/bridge-plan') || pathname === '/v1/scenarios/catalog' || pathname === '/v1/scenarios/runs')) return 'cores:read';
+    return 'scenarios:run';
+  }
   if (pathname === '/v1/capabilities') return 'cores:read';
   if (pathname === '/v1/ui/demo-approval-task') return 'scenarios:run';
   if (pathname.startsWith('/v1/plugins/')) return m === 'GET' ? 'plugins:read' : 'plugins:manage';
-  if (pathname === '/v1/cores/status' || pathname === '/v1/cores/topology' || pathname.startsWith('/v1/cores/inspect/')) return 'cores:read';
+  if (pathname.startsWith('/v1/cores/inspect/')) {
+    if (m === 'GET') return 'cores:read';
+    const action = body && typeof body.action === 'string' ? body.action.trim() : '';
+    return !action || INSPECT_READ_ONLY_ACTIONS.has(action) ? 'cores:read' : 'admin';
+  }
+  if (pathname === '/v1/cores/status' || pathname === '/v1/cores/topology') return 'cores:read';
   if (pathname.startsWith('/v1/cores/config')) return 'admin';
   if (pathname === '/v1/energy' || pathname === '/v1/remote/tailscale' || pathname.startsWith('/v1/display/inbox')) return 'cores:read';
-  if (pathname === '/v1/display/mark-read' || pathname === '/v1/display/notify') return 'approvals:read';
+  if (pathname === '/v1/display/notify') return 'admin';
+  if (pathname === '/v1/display/mark-read') return 'approvals:read';
+  if (pathname.startsWith('/v1/data/sync/')) return 'admin';
+  if (pathname === '/v1/data/objects' || (pathname.startsWith('/v1/data/') && m !== 'GET' && pathname !== '/v1/data/search')) {
+    return 'memory:write';
+  }
   if (pathname.startsWith('/v1/data/search') || pathname.startsWith('/v1/data/object')) return 'memory:read';
+  if (pathname.startsWith('/v1/camera/')) return m === 'GET' ? 'cores:read' : 'media:camera';
   return 'admin';
 }
 
@@ -83,7 +138,7 @@ export function requiredScopeForRequest(method: string, pathname: string): strin
 export function requiredScopeForCapability(capabilityId: string): string {
   const c = String(capabilityId || '');
   if (/^(speech\.|ai\.pig\.asr\.)/.test(c)) return 'voice';
-  if (c === 'memory.propose' || c === 'memory.feedback') return 'memory:write';
+  if (c === 'memory.propose' || c === 'memory.feedback' || c === 'data.put_object') return 'memory:write';
   if (/^(memory\.|data\.read_object|data\.search)/.test(c)) return 'memory:read';
   if (/^(search\.query|analysis\.decompose|model\.complete$|ai\.pig\.llm\.complete$)/.test(c)) return 'chat';
   if (/^(feishu\.|mail\.|rss\.|ics\.|web\.)/.test(c)) return 'plugins:manage';
@@ -274,37 +329,37 @@ export async function handleEcosystemHttpRequest(
         { pluginId: body.pluginId, dir: body.dir },
         { approvedBy: body.approvedBy, autoEnable: body.autoEnable !== false, autoApprovePermissions: body.autoApprovePermissions },
       );
-      sendJson(res, 200, { ok: out.ok !== false, ...out });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
     if (pathname === '/v1/plugins/ensure' && method === 'POST') {
       const body = await readBody(req);
       const out = await pe.ensureEnabled(String(body.pluginId || 'official.speech-suite'), { approvedBy: body.approvedBy || 'api-ensure' });
-      sendJson(res, 200, { ok: out.ok !== false, ...out });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
     if (pathname === '/v1/plugins/enable' && method === 'POST') {
       const body = await readBody(req);
       const out = await pe.enable(String(body.pluginId || ''), { approvedBy: body.approvedBy || 'api-user' });
-      sendJson(res, 200, { ok: out?.ok !== false, ...out });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
     if (pathname === '/v1/plugins/disable' && method === 'POST') {
       const body = await readBody(req);
       const out = await pe.disable(String(body.pluginId || ''));
-      sendJson(res, 200, { ok: out?.ok !== false, ...out });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
     if (pathname === '/v1/plugins/uninstall' && method === 'POST') {
       const body = await readBody(req);
       const out = await pe.uninstall(String(body.pluginId || ''));
-      sendJson(res, 200, { ok: out?.ok !== false, ...out });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
     if (pathname === '/v1/plugins/rollback' && method === 'POST') {
       const body = await readBody(req);
       const out = await pe.rollback(String(body.pluginId || ''));
-      sendJson(res, 200, { ok: out?.ok !== false, ...out });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
     if (pathname === '/v1/plugins/config' && method === 'GET') {
@@ -336,8 +391,8 @@ export async function handleEcosystemHttpRequest(
     }
     const planMatch = pathname.match(/^\/v1\/scenarios\/(\d+)\/bridge-plan$/);
     if (planMatch && method === 'GET') {
-      const autoEnsure = url.searchParams.get('autoEnsurePlugins') === '1' || url.searchParams.get('autoEnsurePlugins') === 'true';
-      const plan = await sb.planBridge(Number(planMatch[1]), { autoEnsurePlugins: autoEnsure });
+      // GET bridge-plan is strictly read-only: never install/enable plugins on a safe method.
+      const plan = await sb.planBridge(Number(planMatch[1]), { autoEnsurePlugins: false });
       const bindings = Array.isArray(plan?.capabilityBindings) ? plan.capabilityBindings : [];
       sendJson(res, 200, {
         ok: true, ...plan,
@@ -389,12 +444,13 @@ export async function handleEcosystemHttpRequest(
     if (cfgMatch && method === 'POST') {
       const coreId = decodeURIComponent(cfgMatch[1]);
       if (cfgMatch[2] === '/reset') {
-        sendJson(res, 200, await cc.reset(coreId));
+        const r = await cc.reset(coreId);
+        sendJson(res, r && r.ok === false ? statusForFailure(r) : 200, r);
       } else {
         const body = await readBody(req);
         const patch = (body && typeof body.patch === 'object' && body.patch !== null) ? body.patch : body;
         const r = await cc.update(coreId, patch);
-        sendJson(res, 200, r);
+        sendJson(res, r && r.ok === false ? statusForFailure(r) : 200, r);
       }
       return true;
     }

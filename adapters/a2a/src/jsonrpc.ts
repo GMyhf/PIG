@@ -6,6 +6,8 @@ import type { A2ATask } from './task.js';
 export interface A2AJsonRpcAdapterOptions {
   workflow?: any;
   gateway?: any;
+  agent?: any;
+  caller?: unknown;
 }
 
 export interface JsonRpcRequest {
@@ -68,11 +70,15 @@ function safeErrorMessage(err: unknown): string {
 export class A2AJsonRpcAdapter {
   readonly workflow?: any;
   readonly gateway?: any;
+  readonly agent?: any;
+  readonly defaultCaller?: unknown;
   private readonly taskCache = new Map<string, A2ATask>();
 
   constructor(opts: A2AJsonRpcAdapterOptions) {
     this.workflow = opts?.workflow;
     this.gateway = opts?.gateway;
+    this.agent = opts?.agent;
+    this.defaultCaller = opts?.caller;
   }
 
   private async fetchWorkflowTask(taskId: string): Promise<any | undefined> {
@@ -84,8 +90,9 @@ export class A2AJsonRpcAdapter {
     }
   }
 
-  async handleRequest(request: JsonRpcRequest): Promise<JsonRpcResponse> {
+  async handleRequest(request: JsonRpcRequest, opts?: { caller?: unknown }): Promise<JsonRpcResponse> {
     const id = request && request.id !== undefined ? request.id : null;
+    const caller = opts && 'caller' in opts ? opts.caller : this.defaultCaller;
 
     if (!request || typeof request !== 'object' || request.jsonrpc !== '2.0' || typeof request.method !== 'string') {
       return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid JSON-RPC 2.0 Request' } };
@@ -94,7 +101,7 @@ export class A2AJsonRpcAdapter {
     try {
       switch (request.method) {
         case 'message/send': {
-          const result = await this.handleMessageSend(request.params ?? {});
+          const result = await this.handleMessageSend(request.params ?? {}, caller);
           return { jsonrpc: '2.0', id, result };
         }
         case 'tasks/get': {
@@ -125,9 +132,15 @@ export class A2AJsonRpcAdapter {
           }
 
           let cancelledPig: any;
-          if (this.workflow && typeof this.workflow.cancelTask === 'function') {
+          // Real WorkflowEngine exposes cancel(taskId, opts); keep cancelTask fallback for legacy adapters.
+          const cancelFn = typeof this.workflow?.cancel === 'function'
+            ? this.workflow.cancel.bind(this.workflow)
+            : typeof this.workflow?.cancelTask === 'function'
+              ? this.workflow.cancelTask.bind(this.workflow)
+              : null;
+          if (cancelFn) {
             try {
-              cancelledPig = await this.workflow.cancelTask(taskId);
+              cancelledPig = await cancelFn(taskId);
             } catch (err) {
               const cached = this.taskCache.get(taskId);
               if (!cached) throw err;
@@ -194,7 +207,7 @@ export class A2AJsonRpcAdapter {
     }
   }
 
-  private async handleMessageSend(params: Record<string, any>): Promise<A2ATask> {
+  private async handleMessageSend(params: Record<string, any>, caller?: unknown): Promise<A2ATask> {
     const message = params.message ?? params;
     const text = extractTextFromMessage(message) || (typeof params.goal === 'string' ? params.goal : '');
     const contextId: string | undefined =
@@ -212,6 +225,41 @@ export class A2AJsonRpcAdapter {
           ? metadata.capabilityId
           : undefined;
 
+    // Follow-up message on an existing task: never re-INSERT (PK conflict); resume paused tasks or return live state.
+    if (requestedTaskId) {
+      const existing = await this.fetchWorkflowTask(requestedTaskId);
+      if (existing && typeof existing === 'object') {
+        const boundSession = existing.sessionId ?? existing.contextId ?? existing.context?.sessionId;
+        if (contextId && boundSession && String(boundSession) !== String(contextId)) {
+          throw new PigException(
+            'PIG_INVALID_ARGUMENT',
+            `contextId (${contextId}) does not match session bound to task ${requestedTaskId} (${String(boundSession)})`,
+            { retryable: false },
+          );
+        }
+        const status = String(existing.status ?? '');
+        const isPaused = status.startsWith('paused') || status === 'input-required' || status === 'auth-required';
+        if (isPaused && this.workflow && typeof this.workflow.resumeTask === 'function') {
+          const interruptId = params.interruptId ?? message?.interruptId ?? existing.context?.interruptId ?? existing.interruptId;
+          const resumeOpts: Record<string, any> = {};
+          if (interruptId !== undefined) resumeOpts.interruptId = interruptId;
+          if (params.userDecision !== undefined) resumeOpts.userDecision = String(params.userDecision);
+          if (params.permitTicket !== undefined) resumeOpts.permitTicket = params.permitTicket;
+          const extraInput = params.input && typeof params.input === 'object' ? params.input : {};
+          if (Object.keys(extraInput).length > 0 || text) resumeOpts.params = { ...extraInput, ...(text ? { text, message: text } : {}) };
+          if (caller !== undefined) resumeOpts.caller = caller;
+          await this.workflow.resumeTask(requestedTaskId, resumeOpts);
+        }
+        const refreshed = (await this.fetchWorkflowTask(requestedTaskId)) ?? existing;
+        const pigTask: Record<string, any> = { ...refreshed };
+        if (!pigTask.taskId && !pigTask.id) pigTask.taskId = requestedTaskId;
+        if (!pigTask.sessionId && !pigTask.contextId && contextId) pigTask.sessionId = contextId;
+        const a2a = taskToA2A(pigTask);
+        this.taskCache.set(a2a.id, a2a);
+        return a2a;
+      }
+    }
+
     let pigTask: Record<string, any>;
 
     if (capabilityId && this.gateway && typeof this.gateway.invoke === 'function') {
@@ -222,6 +270,7 @@ export class A2AJsonRpcAdapter {
       const out = await this.gateway.invoke(capabilityId, input, {
         contextId,
         taskId: requestedTaskId,
+        ...(caller !== undefined ? { caller } : {}),
       });
       const taskId = (out && typeof out === 'object' && out.taskId) || requestedTaskId || `task_${randomUUID()}`;
       const status =
@@ -255,7 +304,48 @@ export class A2AJsonRpcAdapter {
           },
         ];
       }
-    } else if (this.workflow) {
+    } else if (Array.isArray(params.dag) && params.dag.length > 0 && this.workflow && typeof this.workflow.createTask === 'function') {
+      // Explicit DAG supplied by the caller: create and run real workflow steps (never an empty DAG).
+      const created = await this.workflow.createTask({
+        goal: text || 'A2A DAG task',
+        dag: params.dag,
+        ...(requestedTaskId ? { taskId: requestedTaskId } : {}),
+        input: params.input !== undefined ? params.input : { text },
+      });
+      const taskId = typeof created === 'string' ? created : String(created?.taskId ?? requestedTaskId ?? `task_${randomUUID()}`);
+      if (params.run !== false && typeof this.workflow.executeTask === 'function') {
+        await this.workflow.executeTask(taskId, caller !== undefined ? { caller } : {});
+      }
+      const latest = (await this.fetchWorkflowTask(taskId)) ?? { taskId, status: 'queued' };
+      pigTask = { ...latest, taskId: latest.taskId || taskId };
+      if (!pigTask.sessionId && !pigTask.contextId && contextId) pigTask.sessionId = contextId;
+      if (!pigTask.status) pigTask.status = 'queued';
+    } else if (this.agent && typeof this.agent.runTask === 'function' && text) {
+      // Goal-oriented message without capabilityId: execute through the real Agent loop (no fake empty DAG).
+      const out = await this.agent.runTask({
+        goal: text,
+        ...(contextId ? { sessionId: contextId } : {}),
+        ...(caller !== undefined ? { caller } : {}),
+      });
+      const sessionId = (out && typeof out.sessionId === 'string' ? out.sessionId : undefined) ?? contextId;
+      const taskId = requestedTaskId || (out && typeof out.taskId === 'string' ? out.taskId : undefined) || sessionId || `task_${randomUUID()}`;
+      const answer = out && typeof out.answer === 'string' ? out.answer : JSON.stringify(out ?? null);
+      pigTask = {
+        taskId: String(taskId),
+        ...(sessionId ? { sessionId } : {}),
+        status: (out && typeof out.status === 'string' ? out.status : undefined) || 'succeeded',
+        goal: text,
+        metadata: { ...metadata, execution: 'agent' },
+        artifacts: [
+          {
+            artifactId: `art_${String(taskId)}_result`,
+            name: 'result',
+            parts: [{ kind: 'text', text: answer }],
+          },
+        ],
+      };
+    } else if (this.workflow && typeof this.workflow.submitTask === 'function') {
+      // Explicit external workflow adapter implementing submitTask (must handle real goal -> DAG/planning itself).
       const def = {
         goal: text,
         ...(requestedTaskId ? { taskId: requestedTaskId } : {}),
@@ -263,56 +353,23 @@ export class A2AJsonRpcAdapter {
         input: params.input !== undefined ? params.input : { text, message: params.message },
         metadata,
       };
-
-      let created: any;
-      if (typeof this.workflow.submitTask === 'function') {
-        created = await this.workflow.submitTask(def);
-      } else if (typeof this.workflow.createTask === 'function') {
-        created = await this.workflow.createTask(def);
-      } else if (typeof this.workflow.runWorkflow === 'function') {
-        created = await this.workflow.runWorkflow(def);
-      } else if (typeof this.workflow.run === 'function') {
-        created = await this.workflow.run(def);
-      } else if (typeof this.workflow.startTask === 'function') {
-        created = await this.workflow.startTask(def);
-      } else if (typeof this.workflow.start === 'function') {
-        created = await this.workflow.start(def);
-      } else {
-        throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Injected workflow has no task submission method', {
-          retryable: false,
-        });
-      }
-
-      let taskId: string;
-      let record: any = created;
-      if (typeof created === 'string') {
-        taskId = created;
-        record = null;
-      } else if (created && typeof created === 'object') {
-        taskId = String(created.taskId ?? created.id ?? requestedTaskId ?? `task_${randomUUID()}`);
-      } else {
-        taskId = requestedTaskId ?? `task_${randomUUID()}`;
-        record = null;
-      }
-
-      const latest = (await this.fetchWorkflowTask(taskId)) ?? record;
+      const created = await this.workflow.submitTask(def);
+      const taskId = typeof created === 'string' ? created : String(created?.taskId ?? created?.id ?? requestedTaskId ?? `task_${randomUUID()}`);
+      const latest = (await this.fetchWorkflowTask(taskId)) ?? created;
       if (latest && typeof latest === 'object') {
-        pigTask = { ...latest };
-        if (!pigTask.taskId && !pigTask.id) pigTask.taskId = taskId;
+        pigTask = { ...latest, taskId: latest.taskId || taskId };
         if (!pigTask.sessionId && !pigTask.contextId && contextId) pigTask.sessionId = contextId;
         if (!pigTask.status) pigTask.status = 'queued';
       } else {
-        pigTask = {
-          taskId,
-          ...(contextId ? { sessionId: contextId } : {}),
-          status: 'queued',
-          goal: text,
-          metadata,
-        };
+        pigTask = { taskId, ...(contextId ? { sessionId: contextId } : {}), status: 'queued', goal: text, metadata };
       }
-      if (!pigTask.metadata || typeof pigTask.metadata !== 'object') pigTask.metadata = { ...metadata };
+    } else if (this.workflow) {
+      throw new PigException(
+        'PIG_INVALID_ARGUMENT',
+        'message/send without capabilityId requires a non-empty params.dag, an agent runtime, or workflow.submitTask; refusing to create a 0-step empty DAG task',
+        { retryable: false },
+      );
     } else if (this.gateway && typeof this.gateway.invoke === 'function' && text) {
-      // Gateway-only fallback when a default capability was not supplied: explicit error is safer than guessing.
       throw new PigException(
         'PIG_INVALID_ARGUMENT',
         'message/send with gateway-only adapter requires params.capabilityId',
