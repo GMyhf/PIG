@@ -20,6 +20,8 @@ import type {
   ParsedObjectRef,
   PigObjectMeta,
   PinRecord,
+  PlacementSyncInfo,
+  AuthorizeSyncFn,
   ReadObjectResult,
   RecordPayloadRef,
   SearchHit,
@@ -125,6 +127,7 @@ export class DataCore {
   private publicKeyPem = '';
   private txDepth = 0;
   private deferredEvents: Array<{ type: string; payload: unknown }> = [];
+  private authorityKeyCache = new Map<string, KeyObject>();
 
   constructor(opts: DataCoreOptions = {} as DataCoreOptions) {
     this.opts = opts ?? {};
@@ -161,7 +164,9 @@ export class DataCore {
       set activeIndexEpoch(v: number) {
         coreRef.activeIndexEpoch = v;
       },
+      defaultEmbeddingModelId: this.opts.embeddingModelId,
       embedFn:
+        this.opts.embedFn ??
         this.opts.embed ??
         (this.opts as any).embedder ??
         (this.opts as any).embeddingFn,
@@ -222,6 +227,18 @@ export class DataCore {
 
   getPublicKeyPem(): string {
     return this.publicKeyPem;
+  }
+
+  getSyncOptions(): {
+    authorizeSync?: AuthorizeSyncFn;
+    requireSyncAuth?: boolean;
+    getAuthHeaders?: (method: string, urlPath: string, bodyObj?: unknown) => Record<string, string>;
+  } {
+    return {
+      ...(this.opts.authorizeSync ? { authorizeSync: this.opts.authorizeSync } : {}),
+      ...(this.opts.requireSyncAuth !== undefined ? { requireSyncAuth: this.opts.requireSyncAuth } : {}),
+      ...(this.opts.getAuthHeaders ? { getAuthHeaders: this.opts.getAuthHeaders } : {}),
+    };
   }
 
   private runTx<T>(fn: () => T): T {
@@ -502,10 +519,21 @@ export class DataCore {
     return { publicRead: nsAcl.publicRead, principals: new Set(list.map(String)) };
   }
 
+  private getEffectiveNsWritePrincipals(ns: string): Set<string> {
+    const nsAcl = this.getNsAcl(ns);
+    const list = nsAcl.writePrincipals ?? nsAcl.allowedPrincipals;
+    return new Set(list.map(String));
+  }
+
   private validateObjectAclTightening(ns: string, objAcl: ObjectAclSpec | null | undefined): void {
     if (!objAcl) return;
     const nsRead = this.getEffectiveNsReadPrincipals(ns);
-    const wantsPublic = objAcl.publicRead === true || objAcl.isPublic === true || (objAcl.allowedPrincipals as unknown) === '*';
+    const nsWrite = this.getEffectiveNsWritePrincipals(ns);
+    const wantsPublic =
+      objAcl.publicRead === true ||
+      objAcl.isPublic === true ||
+      (objAcl.allowedPrincipals as unknown) === '*' ||
+      (Array.isArray(objAcl.allowedPrincipals) && objAcl.allowedPrincipals.includes('*'));
     if (wantsPublic) {
       if (!nsRead.publicRead) {
         throw pigError('PIG_FORBIDDEN', `Object ACL override cannot broaden private namespace ${ns} to public read`, {
@@ -513,15 +541,37 @@ export class DataCore {
           namespace: ns,
         });
       }
-      return;
     }
-    if (Array.isArray(objAcl.allowedPrincipals)) {
-      for (const p of objAcl.allowedPrincipals) {
-        if (!nsRead.publicRead && !nsRead.principals.has(String(p))) {
-          throw pigError('PIG_FORBIDDEN', `Object ACL override principal ${p} is outside namespace ${ns} allowed principals`, {
+
+    const checkReadList = (list: unknown) => {
+      if (!Array.isArray(list)) return;
+      for (const p of list) {
+        if (String(p) === '*' && !nsRead.publicRead) {
+          throw pigError('PIG_FORBIDDEN', `Object ACL override cannot add wildcard reader in private namespace ${ns}`, {
             reason: 'acl_override_broadens_namespace',
             namespace: ns,
-            principal: p,
+          });
+        }
+        if (!nsRead.publicRead && !nsRead.principals.has(String(p))) {
+          throw pigError('PIG_FORBIDDEN', `Object ACL read principal ${p} is outside namespace ${ns} allowed read principals`, {
+            reason: 'acl_override_broadens_namespace',
+            namespace: ns,
+            principal: String(p),
+          });
+        }
+      }
+    };
+    checkReadList(objAcl.allowedPrincipals);
+    checkReadList(objAcl.readPrincipals);
+
+    // Write list can never broaden beyond namespace write principals (even in public-read namespaces).
+    if (Array.isArray(objAcl.writePrincipals)) {
+      for (const p of objAcl.writePrincipals) {
+        if (!nsWrite.has(String(p))) {
+          throw pigError('PIG_FORBIDDEN', `Object ACL write principal ${p} is outside namespace ${ns} write principals`, {
+            reason: 'acl_override_broadens_namespace_write',
+            namespace: ns,
+            principal: String(p),
           });
         }
       }
@@ -553,6 +603,10 @@ export class DataCore {
     return null;
   }
 
+  getObjectAclSpec(namespace: string, objectId: string): ObjectAclSpec | null {
+    return this.getObjectAcl(namespace, objectId, this.getMeta(namespace, objectId));
+  }
+
   checkAccess(callerPrincipal: unknown, namespace: string, objectId?: string | null, action: string = 'read'): boolean {
     // Support (principal, namespace, action) 3-arg form.
     if (objectId !== null && objectId !== undefined && ALL_ACTIONS.has(objectId) && arguments.length === 3) {
@@ -563,22 +617,24 @@ export class DataCore {
     const principal = normalizePrincipal(callerPrincipal);
     if (!principal) return false;
 
-    let allowed = this.internalCheckAccess(principal, namespace, objectId ?? undefined, action);
+    // Internal ACL is ALWAYS checked (namespace + object override); external policy is an additional veto gate.
+    const allowed = this.internalCheckAccess(principal, namespace, objectId ?? undefined, action);
+    if (!allowed) return false;
 
-    // Optional injected policy engine (sync checkAccess).
     const pol = this.opts.policy?.checkAccess ? this.opts.policy : this.opts.acl?.checkAccess ? this.opts.acl : undefined;
     if (pol?.checkAccess) {
       try {
-        const r = pol.checkAccess(principal, namespace, objectId ?? null, action);
-        if (typeof r === 'boolean') allowed = allowed && r;
-        else if (r && typeof r === 'object' && typeof (r as { allowed?: unknown }).allowed === 'boolean') {
-          allowed = allowed && ((r as { allowed: boolean }).allowed);
+        const r = pol.checkAccess(principal, namespace, objectId ?? undefined, action);
+        if (typeof r === 'boolean') return r;
+        if (r && typeof r === 'object' && typeof (r as { allowed?: unknown }).allowed === 'boolean') {
+          return (r as { allowed: boolean }).allowed;
         }
+        return true;
       } catch {
-        allowed = false;
+        return false;
       }
     }
-    return allowed;
+    return true;
   }
 
   private internalCheckAccess(principal: string, ns: string, objectId?: string, action: string = 'read'): boolean {
@@ -592,24 +648,45 @@ export class DataCore {
           : action === 'write'
             ? (nsAcl.writePrincipals ?? nsAcl.allowedPrincipals)
             : (nsAcl.readPrincipals ?? nsAcl.allowedPrincipals);
-      const set = new Set<string>(candidates.map(String));
-      if (!set.has(principal)) return false;
+      const set = new Set<string>((candidates ?? []).map(String));
+      if (!set.has(principal) && !(action !== 'admin' && set.has('*'))) return false;
     }
 
     if (!objectId) return true;
     const objAcl = this.getObjectAcl(ns, objectId, this.getMeta(ns, objectId));
     if (objAcl) {
       const isPub = objAcl.publicRead === true || objAcl.isPublic === true;
-      if (isPub) return action === 'read' ? true : this.internalCheckAccess(principal, ns, undefined, action);
-      const list = action === 'read' ? objAcl.allowedPrincipals : objAcl.writePrincipals ?? objAcl.allowedPrincipals;
-      if (Array.isArray(list)) return list.map(String).includes(principal);
+      if (isPub && action === 'read') return true;
+      const list =
+        action === 'read'
+          ? (objAcl.readPrincipals ?? objAcl.allowedPrincipals)
+          : action === 'write'
+            ? (objAcl.writePrincipals ?? objAcl.allowedPrincipals)
+            : undefined;
+      if (Array.isArray(list)) return list.map(String).includes(principal) || list.map(String).includes('*');
     }
     return true;
   }
 
-  setObjectAcl(objectIdOrRef: string | { namespace: string; objectId: string }, acl: ObjectAclSpec | string[] | 'public_read' | null, opts?: { namespace?: string }): PigObjectMeta {
+  setObjectAcl(
+    objectIdOrRef: string | { namespace: string; objectId: string },
+    acl: ObjectAclSpec | string[] | 'public_read' | null,
+    opts?: { namespace?: string; actor?: unknown; caller?: unknown; internal?: boolean },
+  ): PigObjectMeta {
     const meta = this.resolveMetaArg(objectIdOrRef, opts?.namespace);
     if (!meta) throw pigError('PIG_NOT_FOUND', `Object not found: ${String(objectIdOrRef)}`);
+    if (opts?.internal !== true) {
+      const callerRaw = opts?.caller !== undefined ? opts.caller : opts?.actor;
+      const principal = callerRaw !== undefined && callerRaw !== null ? principalFromActor(callerRaw, this.defaultPrincipal) : this.defaultPrincipal;
+      if (!principal || !this.checkAccess(principal, meta.namespace, undefined, 'admin')) {
+        throw pigError('PIG_FORBIDDEN', `Principal ${principal || '(none)'} lacks namespace:admin to set Object ACL`, {
+          namespace: meta.namespace,
+          objectId: meta.objectId,
+          principal,
+          action: 'admin',
+        });
+      }
+    }
     this.runTx(() => {
       if (acl === null) {
         meta.aclOverrideRef = undefined;
@@ -648,7 +725,11 @@ export class DataCore {
     return this.getMeta(meta.namespace, meta.objectId)!;
   }
 
-  updateObjectAcl(objectIdOrRef: string, acl: ObjectAclSpec | string[] | null, opts?: { namespace?: string }): PigObjectMeta {
+  updateObjectAcl(
+    objectIdOrRef: string,
+    acl: ObjectAclSpec | string[] | null,
+    opts?: { namespace?: string; actor?: unknown; caller?: unknown; internal?: boolean },
+  ): PigObjectMeta {
     return this.setObjectAcl(objectIdOrRef, acl, opts);
   }
 
@@ -656,7 +737,7 @@ export class DataCore {
     sourceRef: string,
     targetNamespace: string,
     actor?: unknown,
-    opts?: { confirm?: boolean; confirmPublic?: boolean; explicitConfirm?: boolean; confirmCrossNamespace?: boolean },
+    opts?: { confirm?: boolean; confirmPublic?: boolean; explicitConfirm?: boolean; confirmCrossNamespace?: boolean; caller?: unknown; internal?: boolean },
   ): PigObjectMeta {
     const parsed = parseObjectRef(sourceRef);
     const confirm =
@@ -670,15 +751,16 @@ export class DataCore {
         reason: 'explicit_confirm_required',
       });
     }
-    const principal = principalFromActor(actor, this.defaultPrincipal);
-    if (actor !== undefined && !this.checkAccess(principal, parsed.namespace, parsed.objectId, 'admin')) {
+    const effectiveActor = opts?.caller !== undefined ? opts.caller : actor;
+    const principal = principalFromActor(effectiveActor, this.defaultPrincipal);
+    if (opts?.internal !== true && !this.checkAccess(principal, parsed.namespace, parsed.objectId, 'admin')) {
       throw pigError('PIG_FORBIDDEN', `Principal ${principal} lacks namespace:admin to publish from ${parsed.namespace}`);
     }
     const sourceMeta = this.getMeta(parsed.namespace, parsed.objectId) ?? this.findMeta(parsed.objectId, parsed.namespace);
     if (!sourceMeta) throw pigError('PIG_NOT_FOUND', `Source object not found: ${sourceRef}`);
     const readRes = this.readObject(makePinnedRef(parsed.namespace, sourceMeta.objectId, sourceMeta.headVersionId), {
-      caller: actor !== undefined ? principal : undefined,
-      verifyAcl: false,
+      caller: principal,
+      verifyAcl: true,
     });
     // Ensure target namespace exists (publicRead only if caller explicitly configured target public beforehand).
     const targetExisted = this.getNsRow(targetNamespace) !== undefined;
@@ -695,7 +777,7 @@ export class DataCore {
         tags: sourceMeta.tags,
         attrs: { ...(sourceMeta.attrs ?? {}), publishedFrom: makeFloatingRef(sourceMeta.namespace, sourceMeta.objectId) },
       },
-      actor,
+      effectiveActor,
     );
     this.emitEvent('ObjectPublished', {
       sourceNamespace: sourceMeta.namespace,
@@ -1001,9 +1083,112 @@ export class DataCore {
       const existingPl = this.db.raw
         .prepare('SELECT role FROM placement WHERE namespace = ? AND version_id = ? AND node_id = ?')
         .get(opts.namespace, versionId, this.nodeId) as { role: string } | undefined;
-      this.upsertLocalPlacement(opts.namespace, versionId, existingPl?.role ?? opts?.role ?? 'primary', 'complete');
+      this.upsertLocalPlacement(opts.namespace, versionId, opts?.role ?? existingPl?.role ?? 'primary', 'complete');
     }
+    this.db.raw
+      .prepare("UPDATE placement SET state = 'complete', updated_at = ? WHERE version_id = ? AND node_id = ? AND state = 'corrupt'")
+      .run(new Date().toISOString(), versionId, this.nodeId);
     return { versionId, sha256Hex: hex, sizeBytes: buf.length, blobPath, path: blobPath, cid: versionId };
+  }
+
+  private getRemoteBlobHolders(versionId: string): Array<{ nodeId: string; role: string; namespace?: string }> {
+    const hex = versionId.replace(/^sha256:/i, '');
+    const vid = `sha256:${hex}`;
+    const rows = this.db.raw
+      .prepare("SELECT node_id, role, namespace FROM placement WHERE version_id IN (?, ?) AND node_id != ? AND state IN ('complete', 'unverified')")
+      .all(versionId, vid, this.nodeId) as Array<{ node_id: string; role: string; namespace: string }>;
+    return rows.map((r) => ({ nodeId: r.node_id, role: r.role, namespace: r.namespace }));
+  }
+
+  private markLocalBlobCorrupt(namespace: string | undefined, versionId: string, hex: string, filePath: string): void {
+    const vid = versionId.startsWith('sha256:') ? versionId : `sha256:${hex}`;
+    const nowIso = new Date().toISOString();
+    try {
+      const upd = this.db.raw
+        .prepare("UPDATE placement SET state = 'corrupt', updated_at = ? WHERE (version_id = ? OR version_id = ?) AND node_id = ?")
+        .run(nowIso, vid, `sha256:${hex}`, this.nodeId);
+      if (!Number(upd.changes)) {
+        this.upsertLocalPlacement(namespace ?? '', vid, 'cache', 'corrupt', this.nodeId);
+      }
+    } catch {
+      // best-effort placement state mark
+    }
+    // Move corrupt bytes aside so a healthy replica can be imported at the canonical CAS path.
+    try {
+      if (fs.existsSync(filePath)) {
+        const quarantinePath = `${filePath}.corrupt`;
+        try {
+          fs.rmSync(quarantinePath, { force: true });
+        } catch {
+          // ignore
+        }
+        fs.renameSync(filePath, quarantinePath);
+      }
+    } catch {
+      // ignore filesystem rename failure
+    }
+    this.emitEvent('BlobCorrupted', { namespace: namespace ?? null, versionId: vid, sha256Hex: hex, state: 'corrupt' });
+  }
+
+  private trySyncReplicaRepair(ns: string | undefined, versionId: string, hex: string): Buffer | null {
+    const fn = this.opts.fetchReplicaBlob;
+    if (!fn) return null;
+    try {
+      const res = fn({ versionId, sha256Hex: hex, ...(ns ? { namespace: ns } : {}), holders: this.getRemoteBlobHolders(versionId) });
+      if (!res || typeof (res as Promise<unknown>).then === 'function') return null;
+      const buf = Buffer.isBuffer(res) ? res : typeof res === 'string' ? Buffer.from(res, 'utf8') : Buffer.from(res as Uint8Array);
+      if (pureSha256(buf) !== hex) {
+        throw pigError('PIG_CONFLICT', 'Replica repair blob failed SHA-256 verification', {
+          reason: 'replica_hash_mismatch',
+          versionId,
+        });
+      }
+      this.importBlob(buf, { expectedHash: hex, namespace: ns, role: 'cache' });
+      return buf;
+    } catch (err) {
+      if (err && typeof err === 'object' && (err as { code?: string }).code === 'PIG_CONFLICT') throw err;
+      return null;
+    }
+  }
+
+  /** Asynchronously repair a missing or corrupt local blob from a healthy replica source and store it into CAS. */
+  async repairBlob(
+    versionId: string,
+    opts?: { namespace?: string; fetchReplicaBlob?: DataCoreOptions['fetchReplicaBlob'] },
+  ): Promise<Buffer> {
+    const vid = versionId.startsWith('sha256:') ? versionId : /^[0-9a-fA-F]{64}$/.test(versionId) ? `sha256:${versionId.toLowerCase()}` : versionId;
+    const hex = vid.replace(/^sha256:/, '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hex)) throw pigError('PIG_INVALID_ARGUMENT', `Invalid versionId for repairBlob: ${versionId}`);
+    const fn = opts?.fetchReplicaBlob ?? this.opts.fetchReplicaBlob;
+    if (!fn) {
+      throw pigError('PIG_CAPABILITY_UNAVAILABLE', 'No fetchReplicaBlob callback configured to repair blob', {
+        reason: 'no_replica_source',
+        versionId: vid,
+      });
+    }
+    const res = await fn({ versionId: vid, sha256Hex: hex, ...(opts?.namespace ? { namespace: opts.namespace } : {}), holders: this.getRemoteBlobHolders(vid) });
+    if (!res) {
+      throw pigError('PIG_CAPABILITY_UNAVAILABLE', 'Replica source did not return blob bytes for repair', {
+        reason: 'object_blob_offline',
+        versionId: vid,
+      });
+    }
+    const buf = Buffer.isBuffer(res) ? res : typeof res === 'string' ? Buffer.from(res, 'utf8') : Buffer.from(res as Uint8Array);
+    const imp = this.importBlob(buf, { expectedHash: hex, namespace: opts?.namespace ?? '', role: 'cache' });
+    this.db.raw.prepare("UPDATE placement SET state = 'complete', updated_at = ? WHERE version_id = ? AND node_id = ?").run(new Date().toISOString(), vid, this.nodeId);
+    this.emitEvent('BlobRepairedFromReplica', { namespace: opts?.namespace ?? null, versionId: imp.versionId, sha256Hex: hex });
+    return buf;
+  }
+
+  async getBlobByVersionAsync(
+    versionId: string,
+    opts?: { namespace?: string; allowUnpinned?: boolean; fetchReplicaBlob?: DataCoreOptions['fetchReplicaBlob'] },
+  ): Promise<Buffer> {
+    try {
+      return this.getBlobByVersion(versionId, opts);
+    } catch {
+      return this.repairBlob(versionId, opts);
+    }
   }
 
   private blobHexForVersion(v: ObjectVersion): string | null {
@@ -1028,7 +1213,12 @@ export class DataCore {
     const pl = this.db.raw
       .prepare('SELECT state FROM placement WHERE version_id = ? AND node_id = ?')
       .all(`sha256:${hex}`, this.nodeId) as Array<{ state: string }>;
-    if (pl.length > 0 && pl.every((r) => r.state !== 'complete')) return null;
+    if (pl.length > 0 && pl.every((r) => r.state !== 'complete')) {
+      if (pl.some((r) => r.state === 'corrupt')) {
+        return this.trySyncReplicaRepair(namespace, `sha256:${hex}`, hex);
+      }
+      return null;
+    }
 
     const candidatePaths = [path.join(this.blobsDir, hex.slice(0, 2), hex)];
     const ob = this.db.raw
@@ -1040,9 +1230,13 @@ export class DataCore {
       if (p && fs.existsSync(p) && fs.statSync(p).isFile()) {
         const buf = fs.readFileSync(p);
         if (pureSha256(buf) !== hex) {
+          this.markLocalBlobCorrupt(namespace, v.versionId, hex, p);
+          const repaired = this.trySyncReplicaRepair(namespace, `sha256:${hex}`, hex);
+          if (repaired) return repaired;
           throw pigError('PIG_CONFLICT', `Local blob hash mismatch (possible corruption): ${v.versionId}`, {
             reason: 'blob_hash_mismatch',
             versionId: v.versionId,
+            placementState: 'corrupt',
           });
         }
         return buf;
@@ -1088,7 +1282,14 @@ export class DataCore {
           if (p && fs.existsSync(p) && fs.statSync(p).isFile()) {
             const buf = fs.readFileSync(p);
             if (pureSha256(buf) !== hex) {
-              throw pigError('PIG_CONFLICT', 'Blob SHA-256 mismatch on read', { reason: 'blob_hash_mismatch', versionId: vid });
+              this.markLocalBlobCorrupt(opts?.namespace, `sha256:${hex}`, hex, p);
+              const repaired = this.trySyncReplicaRepair(opts?.namespace, `sha256:${hex}`, hex);
+              if (repaired) return repaired;
+              throw pigError('PIG_CONFLICT', 'Blob SHA-256 mismatch on read', {
+                reason: 'blob_hash_mismatch',
+                versionId: vid,
+                placementState: 'corrupt',
+              });
             }
             return buf;
           }
@@ -1154,6 +1355,199 @@ export class DataCore {
     return this.putBlob(buf, opts);
   }
 
+  /** Public helper: resolve any pinned ObjectRef (including @v<hash16>) to a full sha256:<64hex> versionId. */
+  resolvePinnedVersionId(ref: string, opts?: { namespace?: string }): string {
+    const meta = this.resolveMetaArg(ref, opts?.namespace);
+    if (!meta) throw pigError('PIG_NOT_FOUND', `Object not found for ref: ${ref}`);
+    const parsed = parseObjectRef(ref);
+    if (!parsed.pinned) return meta.headVersionId;
+    return this.resolvePinnedVersion(meta, parsed).versionId;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Storage policy inheritance & authority helpers
+  // ---------------------------------------------------------------------------
+
+  getNamespaceStoragePolicy(ns: string): StoragePolicySpec {
+    const row = this.getNsRow(ns);
+    if (row && typeof row.default_policy_json === 'string' && row.default_policy_json) {
+      try {
+        const parsed = JSON.parse(row.default_policy_json) as { storagePolicy?: StoragePolicySpec };
+        if (parsed.storagePolicy && typeof parsed.storagePolicy === 'object') return { ...parsed.storagePolicy };
+      } catch {
+        // fallback
+      }
+    }
+    return { defaultRole: 'primary' };
+  }
+
+  setNamespaceStoragePolicy(ns: string, policy: StoragePolicySpec): StoragePolicySpec {
+    this.ensureNamespace(ns);
+    const cur = this.getNamespaceStoragePolicy(ns);
+    const next: StoragePolicySpec = { ...cur, ...policy };
+    const row = this.getNsRow(ns)!;
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(String(row.default_policy_json ?? '{}')) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+    const defaultJson = JSON.stringify({ ...parsed, storagePolicy: next, acl: this.getNsAcl(ns) });
+    const storageHash = `sha256:${pureSha256(canonicalJsonStringify(next))}`;
+    this.db.raw.prepare('UPDATE namespaces SET default_policy_json = ?, storage_policy_hash = ? WHERE ns = ?').run(defaultJson, storageHash, ns);
+    this.commitManifestIfAuthority(ns);
+    return next;
+  }
+
+  setDirectoryPolicy(ns: string, dirPrefix: string, policy: StoragePolicySpec): StoragePolicySpec {
+    const cur = this.getNamespaceStoragePolicy(ns);
+    const directoryPolicies: Record<string, StoragePolicySpec> = {
+      ...((cur.directoryPolicies as Record<string, StoragePolicySpec> | undefined) ?? {}),
+      [dirPrefix]: policy,
+    };
+    return this.setNamespaceStoragePolicy(ns, { directoryPolicies });
+  }
+
+  /** Policy inheritance: Namespace default < logicalPath directory prefix (longest match) < Object storagePolicyOverride. */
+  resolveStoragePolicy(namespace: string, logicalPath?: string, storagePolicyOverride?: StoragePolicySpec): StoragePolicySpec {
+    const nsPolicy = this.getNamespaceStoragePolicy(namespace);
+    const dirMap =
+      (nsPolicy.directoryPolicies as Record<string, StoragePolicySpec> | undefined) ??
+      (nsPolicy.directories as Record<string, StoragePolicySpec> | undefined) ??
+      {};
+    const base: StoragePolicySpec = { ...nsPolicy };
+    delete base.directoryPolicies;
+    delete base.directories;
+    let merged: StoragePolicySpec = { ...base };
+    if (logicalPath && dirMap && typeof dirMap === 'object') {
+      const normPath = logicalPath.startsWith('/') ? logicalPath : `/${logicalPath}`;
+      const prefixes = Object.keys(dirMap)
+        .filter((p) => {
+          const np = p.startsWith('/') ? p : `/${p}`;
+          return normPath === np || normPath.startsWith(np.endsWith('/') ? np : `${np}/`);
+        })
+        .sort((a, b) => a.length - b.length);
+      for (const p of prefixes) merged = { ...merged, ...dirMap[p] };
+    }
+    if (storagePolicyOverride) merged = { ...merged, ...storagePolicyOverride };
+    return merged;
+  }
+
+  private resolvePlacementRole(defaultRole: unknown, fallback: 'primary' | 'replica' | 'cache' = 'primary'): 'primary' | 'replica' | 'cache' {
+    const r = String(defaultRole ?? '').toLowerCase();
+    if (r === 'cache' || r === 'on_demand' || r === 'cache_only') return 'cache';
+    if (r === 'replica' || r === 'archive') return 'replica';
+    if (r === 'primary') return 'primary';
+    return fallback;
+  }
+
+  getAuthoritativeNodeId(namespace: string): string {
+    return String(this.getNsRow(namespace)?.authoritative_node_id ?? this.nodeId);
+  }
+
+  private isLocalNamespaceAuthority(ns: string): boolean {
+    return this.getAuthoritativeNodeId(ns) === this.nodeId;
+  }
+
+  private commitManifestIfAuthority(ns: string): ManifestRoot | null {
+    if (this.isLocalNamespaceAuthority(ns)) return this.commitManifestTx(ns);
+    return null;
+  }
+
+  private getNonAuthorityWriteDisposition(ns: string): 'authority' | 'reject' | 'branch_queue' | 'unreplicated_branch' {
+    if (this.isLocalNamespaceAuthority(ns)) return 'authority';
+    const mode = this.opts.nonAuthorityWriteMode;
+    if (this.opts.enforceNamespaceAuthority === true) {
+      if (mode === 'unreplicated_branch') return 'unreplicated_branch';
+      if (mode === 'pending_branch' || mode === ('branch_queue' as string)) return 'branch_queue';
+      return 'reject';
+    }
+    if (mode === 'reject') return 'reject';
+    if (mode === 'unreplicated_branch') return 'unreplicated_branch';
+    return 'branch_queue';
+  }
+
+  private enqueuePendingProposal(ns: string, record: Record<string, unknown>): number {
+    const nsRow = this.getNsRow(ns);
+    const payload = {
+      ...record,
+      namespace: ns,
+      status: 'pending',
+      baseEpoch: record.baseEpoch ?? Number(nsRow?.epoch ?? 1),
+      baseManifestCommitSeq: record.baseManifestCommitSeq ?? Number(nsRow?.manifest_commit_seq ?? 0),
+      createdByNodeId: this.nodeId,
+    };
+    const info = this.db.raw
+      .prepare('INSERT INTO pending_changes(namespace, proposal_json, created_at) VALUES (?, ?, ?)')
+      .run(ns, JSON.stringify(payload), new Date().toISOString());
+    const id = Number(info.lastInsertRowid);
+    this.emitEvent('PendingChangeQueued', { namespace: ns, id, objectId: record.objectId ?? null, authoritativeNodeId: this.getAuthoritativeNodeId(ns) });
+    return id;
+  }
+
+  queuePendingProposal(namespace: string, record: Record<string, unknown>): number {
+    this.ensureNamespace(namespace);
+    return this.enqueuePendingProposal(namespace, record);
+  }
+
+  listPendingChanges(namespace?: string): Array<{ id: number; namespace: string; status: string; proposal: Record<string, unknown>; createdAt: string }> {
+    const rows = (namespace
+      ? this.db.raw.prepare('SELECT * FROM pending_changes WHERE namespace = ? ORDER BY id ASC').all(namespace)
+      : this.db.raw.prepare('SELECT * FROM pending_changes ORDER BY id ASC').all()) as Array<{
+      id: number;
+      namespace: string;
+      proposal_json: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => {
+      let proposal: Record<string, unknown> = {};
+      try {
+        proposal = JSON.parse(r.proposal_json) as Record<string, unknown>;
+      } catch {
+        proposal = {};
+      }
+      return { id: Number(r.id), namespace: r.namespace, status: String(proposal.status ?? 'pending'), proposal, createdAt: r.created_at };
+    });
+  }
+
+  private setPendingChangeStatus(id: number, status: string, extra?: Record<string, unknown>): void {
+    const row = this.db.raw.prepare('SELECT proposal_json FROM pending_changes WHERE id = ?').get(id) as { proposal_json?: string } | undefined;
+    if (!row?.proposal_json) return;
+    try {
+      const j = JSON.parse(row.proposal_json) as Record<string, unknown>;
+      j.status = status;
+      if (extra) Object.assign(j, extra);
+      this.db.raw.prepare('UPDATE pending_changes SET proposal_json = ? WHERE id = ?').run(JSON.stringify(j), id);
+    } catch {
+      // ignore malformed row
+    }
+  }
+
+  /** Replay locally queued pending proposals once local node is authority (or submit to authority via submitProposal). */
+  replayPendingChanges(opts?: { namespace?: string }): { replayed: number; mergedIds: number[]; failedIds: number[] } {
+    const pending = this.listPendingChanges(opts?.namespace).filter((p) => p.status === 'pending');
+    const mergedIds: number[] = [];
+    const failedIds: number[] = [];
+    for (const p of pending) {
+      try {
+        const ns = p.namespace;
+        if (this.isLocalNamespaceAuthority(ns)) {
+          const changes = Array.isArray(p.proposal.changes) ? (p.proposal.changes as ManifestChange[]) : [];
+          const baseSeq = Number(p.proposal.baseManifestCommitSeq ?? 0);
+          const baseEpoch = Number(p.proposal.baseEpoch ?? this.getNsRow(ns)?.epoch ?? 1);
+          if (changes.length > 0) {
+            this.submitProposal({ namespace: ns, baseManifestCommitSeq: baseSeq, baseEpoch, changes });
+          }
+          this.setPendingChangeStatus(p.id, 'merged', { mergedByNodeId: this.nodeId });
+          mergedIds.push(p.id);
+        }
+      } catch {
+        failedIds.push(p.id);
+      }
+    }
+    return { replayed: mergedIds.length, mergedIds, failedIds };
+  }
+
   // ---------------------------------------------------------------------------
   // Object & version API
   // ---------------------------------------------------------------------------
@@ -1207,6 +1601,11 @@ export class DataCore {
       storagePolicyOverride?: StoragePolicySpec;
       attrs?: Record<string, string | number | boolean>;
       namespaceAcl?: NamespaceAclConfig | string[] | 'public_read';
+      authoritativeNodeId?: string;
+      pin?: boolean;
+      pinForOffline?: boolean;
+      holderTaskId?: string;
+      pinTtlMs?: number;
     },
     actor?: unknown,
   ): PigObjectMeta {
@@ -1217,35 +1616,47 @@ export class DataCore {
       throw pigError('PIG_INVALID_ARGUMENT', `Invalid ObjectKind: ${input.kind}`);
     }
     this.validateAttrs(input.attrs);
+    if (this.opts.requireCallerForWrites === true && actor === undefined) {
+      throw pigError('PIG_FORBIDDEN', 'Explicit actor/caller is required for createObject on this node', { reason: 'caller_required' });
+    }
     const carrier = input.carrier ?? 'blob';
     const logicalPath = input.logicalPath || `/${input.kind}/${ulid()}`;
     const mimeType = inferMime(logicalPath, input.kind, input.data, input.mimeType);
-    const principalId = principalFromActor(actor, this.defaultPrincipal);
+    const principalId = actor !== undefined ? principalFromActor(actor, this.defaultPrincipal) : this.defaultPrincipal;
 
     const result = this.runTx(() => {
-      this.ensureNamespace(input.namespace, { ownerPrincipalId: principalId });
+      this.ensureNamespace(input.namespace, {
+        ownerPrincipalId: principalId,
+        ...(input.authoritativeNodeId ? { authoritativeNodeId: input.authoritativeNodeId } : {}),
+      });
       if (input.namespaceAcl) this.setNamespaceAcl(input.namespace, input.namespaceAcl);
-      if (this.opts.enforceNamespaceAuthority) {
-        const nsRow = this.getNsRow(input.namespace);
-        const authorityId = String(nsRow?.authoritative_node_id ?? this.nodeId);
-        if (authorityId !== this.nodeId) {
-          if ((this.opts.nonAuthorityWriteMode ?? 'reject') === 'unreplicated_branch') {
-            input = { ...input, attrs: { ...(input.attrs ?? {}), replicationState: 'unreplicated_branch' } };
-            this.emitEvent('UnreplicatedBranchWrite', { namespace: input.namespace, authoritativeNodeId: authorityId });
-          } else {
-            throw pigError(
-              'PIG_PRECONDITION_FAILED',
-              `Namespace ${input.namespace} authoritative node is ${authorityId}, not local node ${this.nodeId}; non-authority createObject rejected`,
-              {
-                reason: 'not_namespace_authority',
-                authoritativeNodeId: authorityId,
-                namespace: input.namespace,
-                localNodeId: this.nodeId,
-                unreplicatedBranch: true,
-              },
-            );
-          }
-        }
+
+      if (!this.checkAccess(principalId, input.namespace, undefined, 'write')) {
+        throw pigError('PIG_FORBIDDEN', `Principal ${principalId} lacks write permission in namespace ${input.namespace}`, {
+          namespace: input.namespace,
+          principal: principalId,
+          action: 'write',
+        });
+      }
+
+      const disposition = this.getNonAuthorityWriteDisposition(input.namespace);
+      const authorityId = this.getAuthoritativeNodeId(input.namespace);
+      if (disposition === 'reject') {
+        throw pigError(
+          'PIG_PRECONDITION_FAILED',
+          `Namespace ${input.namespace} authoritative node is ${authorityId}, not local node ${this.nodeId}; non-authority createObject rejected`,
+          {
+            reason: 'not_namespace_authority',
+            authoritativeNodeId: authorityId,
+            namespace: input.namespace,
+            localNodeId: this.nodeId,
+            unreplicatedBranch: true,
+          },
+        );
+      }
+      if (disposition === 'unreplicated_branch') {
+        input = { ...input, attrs: { ...(input.attrs ?? {}), replicationState: 'unreplicated_branch' } };
+        this.emitEvent('UnreplicatedBranchWrite', { namespace: input.namespace, authoritativeNodeId: authorityId });
       }
 
       const up = this.uniqueLogicalPath(input.namespace, logicalPath);
@@ -1343,18 +1754,37 @@ export class DataCore {
         deleted: false,
       };
 
+      const effectivePolicy = this.resolveStoragePolicy(input.namespace, up.logicalPath, input.storagePolicyOverride);
       this.saveMetaTx(meta);
       this.saveVersionTx(version, input.namespace);
       this.saveObjectAclAux(input.namespace, objectId, aclSpec, { removedTags: [], deletedAtMs: null, mergeConflicts: [] });
       if (carrier === 'blob' && input.data !== undefined) {
-        this.upsertLocalPlacement(input.namespace, versionId, 'primary', 'complete');
+        this.upsertLocalPlacement(input.namespace, versionId, this.resolvePlacementRole(effectivePolicy.defaultRole, 'primary'), 'complete');
       }
       if (typeof input.data === 'string' || (carrier === 'blob' && isTextMime(mimeType) && input.data)) {
         const text = typeof input.data === 'string' ? input.data : Buffer.from(input.data as Uint8Array).toString('utf8');
         this.refreshBacklinksFromText(input.namespace, objectId, versionId, text);
       }
+      if (input.pin === true || input.pinForOffline === true || effectivePolicy.pinForOfflineTasks === true) {
+        this.pin(versionId, {
+          holderTaskId: input.holderTaskId ?? 'policy:offline',
+          namespace: input.namespace,
+          ...(input.pinTtlMs !== undefined ? { ttlMs: input.pinTtlMs } : {}),
+        });
+      }
 
-      this.commitManifestTx(input.namespace);
+      if (disposition === 'authority') {
+        this.commitManifestTx(input.namespace);
+      } else {
+        this.enqueuePendingProposal(input.namespace, {
+          origin: 'local_non_authority_create',
+          op: 'create',
+          objectId,
+          localHeadVersionId: versionId,
+          authoritativeNodeId: authorityId,
+          changes: [{ type: 'upsert', objectId, headVersionId: versionId, meta, version }],
+        });
+      }
       return meta;
     });
 
@@ -1385,6 +1815,11 @@ export class DataCore {
       attrs?: Record<string, string | number | boolean>;
       storagePolicyOverride?: StoragePolicySpec;
       createdAt?: string;
+      resolveConflict?: boolean;
+      preserveConflict?: boolean;
+      pin?: boolean;
+      holderTaskId?: string;
+      pinTtlMs?: number;
     } | string = {},
     actor?: unknown,
   ): ObjectVersion {
@@ -1394,10 +1829,36 @@ export class DataCore {
     if (input.attrs) {
       this.validateAttrs(input.attrs);
     }
-    const principalId = principalFromActor(actor, this.defaultPrincipal);
+    if (this.opts.requireCallerForWrites === true && actor === undefined) {
+      throw pigError('PIG_FORBIDDEN', 'Explicit actor/caller is required for newVersion on this node', { reason: 'caller_required' });
+    }
+    const principalId = actor !== undefined ? principalFromActor(actor, this.defaultPrincipal) : this.defaultPrincipal;
     const isTombstone = input.deleted === true || input.tombstone === true || input.lifecycle === 'deleted_tombstone';
 
     const v = this.runTx(() => {
+      if (!this.checkAccess(principalId, meta.namespace, meta.objectId, 'write')) {
+        throw pigError('PIG_FORBIDDEN', `Principal ${principalId} lacks write permission for object ${meta.namespace}/${meta.objectId}`, {
+          namespace: meta.namespace,
+          objectId: meta.objectId,
+          principal: principalId,
+          action: 'write',
+        });
+      }
+      const disposition = this.getNonAuthorityWriteDisposition(meta.namespace);
+      const authorityId = this.getAuthoritativeNodeId(meta.namespace);
+      if (disposition === 'reject') {
+        throw pigError(
+          'PIG_PRECONDITION_FAILED',
+          `Namespace ${meta.namespace} authoritative node is ${authorityId}, not local node ${this.nodeId}; non-authority newVersion rejected`,
+          {
+            reason: 'not_namespace_authority',
+            authoritativeNodeId: authorityId,
+            namespace: meta.namespace,
+            localNodeId: this.nodeId,
+            unreplicatedBranch: true,
+          },
+        );
+      }
       const freshMeta = this.getMeta(meta.namespace, meta.objectId)!;
       const nowIso = input.createdAt ?? new Date().toISOString();
       const hlc = this.nowHlc();
@@ -1443,6 +1904,9 @@ export class DataCore {
       const removedSet = new Set<string>(input.removedTags ?? []);
       if (removedSet.size > 0) tags = tags.filter((t) => !removedSet.has(t));
 
+      const resolveConflict =
+        (!isTombstone && input.resolveConflict === true) ||
+        (!isTombstone && freshMeta.conflictStatus === 'conflicted' && (input.data !== undefined || input.payload !== undefined) && input.preserveConflict !== true);
       const lifecycle: Lifecycle = isTombstone ? 'deleted_tombstone' : (input.lifecycle ?? 'active');
       const nextMeta: PigObjectMeta = {
         ...freshMeta,
@@ -1451,12 +1915,12 @@ export class DataCore {
         sizeBytes,
         tags,
         lifecycle,
-        conflictStatus: isTombstone ? 'clean' : freshMeta.conflictStatus,
+        conflictStatus: isTombstone || resolveConflict ? 'clean' : freshMeta.conflictStatus,
         updatedAtHlc: hlc,
         ...(input.attrs ? { attrs: { ...(freshMeta.attrs ?? {}), ...input.attrs } } : {}),
         ...(input.storagePolicyOverride ? { storagePolicyOverride: input.storagePolicyOverride } : {}),
       };
-      if (isTombstone) nextMeta.conflictAlternatives = undefined;
+      if (isTombstone || resolveConflict) nextMeta.conflictAlternatives = undefined;
 
       let aclSpec: ObjectAclSpec | null | undefined = undefined;
       if (input.acl !== undefined) {
@@ -1498,17 +1962,37 @@ export class DataCore {
       this.saveObjectAclAux(nextMeta.namespace, nextMeta.objectId, aclSpec, {
         ...(input.removedTags ? { removedTags: [...new Set([...this.getRemovedTags(nextMeta.namespace, nextMeta.objectId), ...input.removedTags])] } : {}),
         ...(isTombstone ? { deletedAtMs: Date.parse(nowIso) } : { deletedAtMs: null }),
-        mergeConflicts: [],
+        ...((isTombstone || resolveConflict) ? { mergeConflicts: [] } : {}),
       });
+      const effectivePolicy = this.resolveStoragePolicy(nextMeta.namespace, nextMeta.logicalPath, nextMeta.storagePolicyOverride);
       if (!isTombstone && freshMeta.carrier === 'blob' && input.data !== undefined) {
-        this.upsertLocalPlacement(nextMeta.namespace, versionId, 'primary', 'complete');
+        this.upsertLocalPlacement(nextMeta.namespace, versionId, this.resolvePlacementRole(effectivePolicy.defaultRole, 'primary'), 'complete');
+      }
+      if (input.pin === true || effectivePolicy.pinForOfflineTasks === true) {
+        this.pin(versionId, {
+          holderTaskId: input.holderTaskId ?? 'policy:offline',
+          namespace: nextMeta.namespace,
+          ...(input.pinTtlMs !== undefined ? { ttlMs: input.pinTtlMs } : {}),
+        });
       }
       this.db.raw.prepare('DELETE FROM backlinks WHERE from_namespace = ? AND from_object_id = ?').run(nextMeta.namespace, nextMeta.objectId);
       if (!isTombstone && input.data) {
         const text = typeof input.data === 'string' ? input.data : Buffer.from(input.data).toString('utf8');
         this.refreshBacklinksFromText(nextMeta.namespace, nextMeta.objectId, versionId, text);
       }
-      this.commitManifestTx(nextMeta.namespace);
+      if (disposition === 'authority') {
+        this.commitManifestTx(nextMeta.namespace);
+      } else {
+        this.enqueuePendingProposal(nextMeta.namespace, {
+          origin: isTombstone ? 'local_non_authority_tombstone' : 'local_non_authority_new_version',
+          op: isTombstone ? 'tombstone' : 'newVersion',
+          objectId: nextMeta.objectId,
+          localHeadVersionId: versionId,
+          baseHeadVersionId: freshMeta.headVersionId,
+          authoritativeNodeId: authorityId,
+          changes: [{ type: 'upsert', objectId: nextMeta.objectId, headVersionId: versionId, meta: nextMeta, version }],
+        });
+      }
       Object.defineProperty(version, 'meta', { value: nextMeta, enumerable: false });
       return version;
     });
@@ -1614,6 +2098,7 @@ export class DataCore {
       metaOnly?: boolean;
       requireCaller?: boolean;
       recordResolver?: (p: RecordPayloadRef) => unknown;
+      fetchReplicaBlob?: DataCoreOptions['fetchReplicaBlob'];
     },
   ): ReadObjectResult {
     if ((opts?.requireCaller === true || this.opts.requireCallerForReads === true) && opts?.caller === undefined) {
@@ -1635,12 +2120,12 @@ export class DataCore {
       });
     }
 
-    // ACL independent re-check: caller supplied, verifyAcl requested, or external ACL policy attached.
-    const hasExternalPolicy = Boolean(this.opts.policy?.checkAccess || this.opts.acl?.checkAccess);
-    if (opts?.caller !== undefined || opts?.verifyAcl === true || (hasExternalPolicy && opts?.verifyAcl !== false)) {
+    // ACL independent re-check: internal Namespace/Object ACL is always enforced (defaultPrincipal when caller omitted),
+    // and external policy.checkAccess (when present) acts as an additional AND veto gate. verifyAcl:false is explicit internal opt-out.
+    if (opts?.verifyAcl !== false) {
       const principal = opts?.caller !== undefined ? normalizePrincipal(opts.caller) : this.defaultPrincipal;
-      if (!this.checkAccess(principal, meta.namespace, meta.objectId, 'read')) {
-        throw pigError('PIG_FORBIDDEN', `Caller ${principal} lacks read access to ${meta.namespace}/${meta.objectId}`, {
+      if (!principal || !this.checkAccess(principal, meta.namespace, meta.objectId, 'read')) {
+        throw pigError('PIG_FORBIDDEN', `Caller ${principal || '(none)'} lacks read access to ${meta.namespace}/${meta.objectId}`, {
           namespace: meta.namespace,
           objectId: meta.objectId,
           principal,
@@ -1666,7 +2151,8 @@ export class DataCore {
     let record: unknown;
     if (meta.carrier === 'record_set' || isPlainObj(version.payloadRef)) {
       const pr = version.payloadRef as RecordPayloadRef;
-      record = opts?.recordResolver ? opts.recordResolver(pr) : (pr ?? version.payloadRef);
+      const resolver = opts?.recordResolver ?? this.opts.recordResolver;
+      record = resolver ? resolver(pr) : (pr ?? version.payloadRef);
     } else {
       const buf = this.readLocalBlobForVersion(version, meta.namespace);
       if (buf) {
@@ -1734,8 +2220,11 @@ export class DataCore {
 
   getBacklinks(
     objectIdOrOpts: string | { objectId: string; namespace?: string; caller?: unknown; direction?: 'incoming' | 'outgoing' | 'both' },
-    opts?: { namespace?: string; caller?: unknown; direction?: 'incoming' | 'outgoing' | 'both' },
+    opts?: { namespace?: string; caller?: unknown; direction?: 'incoming' | 'outgoing' | 'both'; requireCaller?: boolean },
   ): Array<Record<string, unknown>> {
+    if ((opts?.requireCaller === true || this.opts.requireCallerForReads === true) && opts?.caller === undefined && (typeof objectIdOrOpts !== 'object' || objectIdOrOpts === null || objectIdOrOpts.caller === undefined)) {
+      throw pigError('PIG_FORBIDDEN', 'Explicit caller principal is required for getBacklinks on this node', { reason: 'caller_required' });
+    }
     let objectId: string;
     let namespace = opts?.namespace;
     let caller = opts?.caller;
@@ -1938,16 +2427,160 @@ export class DataCore {
     return row ? (JSON.parse(row.root_json) as ManifestRoot) : null;
   }
 
-  verifyManifest(root: ManifestRoot): boolean {
-    if (!root || !Array.isArray(root.bucketHashes) || root.bucketHashes.length !== 256) return false;
+  verifyManifest(root: ManifestRoot, publicKeyPem?: string): boolean {
+    if (!root || !Array.isArray(root.bucketHashes) || root.bucketHashes.length !== 256 || !root.signature) return false;
     const recomputed = computeManifestRootHash(root);
     const norm = (s: string) => s.replace(/^sha256:/, '').toLowerCase();
     if (norm(recomputed) !== norm(root.rootHash)) return false;
     try {
-      return cryptoVerify(null, Buffer.from(norm(root.rootHash), 'utf8'), this.publicKey, Buffer.from(root.signature, 'base64'));
+      let key: KeyObject = this.publicKey;
+      const pem = publicKeyPem ?? root.signerPublicKeyPem;
+      if (pem) {
+        const cached = this.authorityKeyCache.get(pem);
+        if (cached) key = cached;
+        else {
+          key = createPublicKey(pem);
+          this.authorityKeyCache.set(pem, key);
+        }
+      }
+      return cryptoVerify(null, Buffer.from(norm(root.rootHash), 'utf8'), key, Buffer.from(root.signature, 'base64'));
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Verify a ManifestRoot cryptographically and land it into local canonical manifest_commits / namespaces
+   * WITHOUT creating a divergent local commit or advancing canonical seq locally.
+   */
+  adoptCanonicalManifestRoot(root: ManifestRoot, opts?: { publicKeyPem?: string; authoritativeNodeId?: string }): ManifestRoot {
+    if (!root || !root.namespace || !Array.isArray(root.bucketHashes) || root.bucketHashes.length !== 256) {
+      throw pigError('PIG_INVALID_ARGUMENT', 'Invalid ManifestRoot structure');
+    }
+    const recomputed = computeManifestRootHash(root);
+    const norm = (s: string) => String(s).replace(/^sha256:/, '').toLowerCase();
+    if (norm(recomputed) !== norm(root.rootHash)) {
+      throw pigError('PIG_CONFLICT', 'ManifestRoot rootHash mismatch (JCS recompute differs)', {
+        reason: 'manifest_root_hash_mismatch',
+        expected: recomputed,
+        actual: root.rootHash,
+      });
+    }
+    const pub = opts?.publicKeyPem ?? root.signerPublicKeyPem;
+    if (!pub || !this.verifyManifest(root, pub)) {
+      throw pigError('PIG_CONFLICT', 'ManifestRoot Ed25519 signature verification failed', {
+        reason: 'manifest_signature_invalid',
+        rootHash: root.rootHash,
+      });
+    }
+    return this.runTx(() => {
+      this.ensureNamespace(root.namespace, { authoritativeNodeId: opts?.authoritativeNodeId ?? root.createdByAuthority });
+      const nsRow = this.getNsRow(root.namespace)!;
+      const localEpoch = Number(nsRow.epoch ?? 1);
+      if (root.epoch < localEpoch) {
+        throw pigError('PIG_PRECONDITION_FAILED', `Cannot adopt lower epoch ManifestRoot ${root.epoch} (local epoch ${localEpoch})`, {
+          reason: 'stale_epoch',
+          currentEpoch: localEpoch,
+          baseEpoch: root.epoch,
+        });
+      }
+      const authNode = opts?.authoritativeNodeId ?? root.createdByAuthority ?? String(nsRow.authoritative_node_id);
+      this.db.raw
+        .prepare('UPDATE namespaces SET manifest_commit_seq = ?, root_hash = ?, epoch = ?, authoritative_node_id = ? WHERE ns = ?')
+        .run(root.manifestCommitSeq, root.rootHash, root.epoch, authNode, root.namespace);
+      this.db.raw
+        .prepare('INSERT OR REPLACE INTO manifest_commits(namespace, seq, epoch, root_hash, root_json) VALUES (?, ?, ?, ?, ?)')
+        .run(root.namespace, root.manifestCommitSeq, root.epoch, root.rootHash, JSON.stringify(root));
+      return root;
+    });
+  }
+
+  updateLocalAuthorityPointer(ns: string, authoritativeNodeId: string, epoch?: number): void {
+    this.ensureNamespace(ns, { authoritativeNodeId });
+    this.db.raw.prepare('UPDATE namespaces SET authoritative_node_id = ? WHERE ns = ?').run(authoritativeNodeId, ns);
+    if (epoch !== undefined) {
+      const cur = Number(this.getNsRow(ns)?.epoch ?? 1);
+      if (epoch >= cur) this.db.raw.prepare('UPDATE namespaces SET epoch = ? WHERE ns = ?').run(epoch, ns);
+    }
+  }
+
+  applyRemoteNsPolicy(ns: string, opts: { acl?: NamespaceAclConfig; storagePolicy?: StoragePolicySpec }): void {
+    this.ensureNamespace(ns);
+    this.runTx(() => {
+      this.applySyncedNsConfig(ns, opts.acl, opts.storagePolicy);
+    });
+  }
+
+  /** Compute a signed, self-consistent snapshot of current buckets for sync without mutating seq or committing. */
+  snapshotManifestRootForSync(ns: string): ManifestRoot {
+    const nsRow = this.getNsRow(ns)!;
+    const rows = this.db.raw.prepare('SELECT object_id, meta_json FROM object_meta WHERE namespace = ?').all(ns) as Array<{
+      object_id: string;
+      meta_json: string;
+    }>;
+    const buckets: PigObjectMeta[][] = Array.from({ length: 256 }, () => []);
+    for (const r of rows) {
+      const m = JSON.parse(r.meta_json) as PigObjectMeta;
+      if (m.lifecycle === 'deleted_tombstone') {
+        const aux = this.db.raw.prepare('SELECT deleted_at_ms FROM object_aux WHERE namespace = ? AND object_id = ?').get(ns, m.objectId) as
+          | { deleted_at_ms?: number | null }
+          | undefined;
+        const delMs = aux?.deleted_at_ms ?? 0;
+        if (delMs && Date.now() - delMs > 30 * DAY_MS) continue;
+      }
+      buckets[bucketIndex(r.object_id)].push(m);
+    }
+    for (const b of buckets) b.sort((a, c) => cmpStr(a.objectId, c.objectId));
+    const bucketHashes = buckets.map((b) => computeBucketHash(b));
+    const epoch = Number(nsRow.epoch ?? 1);
+    const manifestCommitSeq = Number(nsRow.manifest_commit_seq ?? 0);
+    const prevRoot = this.getManifestRoot(ns);
+    const prevCommitHash = prevRoot ? prevRoot.rootHash : String(nsRow.root_hash ?? '');
+    const aclPolicyHash = String(nsRow.acl_policy_hash || `sha256:${pureSha256(canonicalJsonStringify(this.getNsAcl(ns)))}`);
+    const storagePolicyHash = String(nsRow.storage_policy_hash || '');
+    const rootHash = computeManifestRootHash({
+      namespace: ns,
+      manifestCommitSeq,
+      epoch,
+      prevCommitHash,
+      bucketHashes,
+      aclPolicyHash,
+      storagePolicyHash,
+    });
+    const signature = cryptoSign(null, Buffer.from(rootHash, 'utf8'), this.privateKey).toString('base64');
+    return {
+      namespace: ns,
+      manifestCommitSeq,
+      epoch,
+      prevCommitHash,
+      rootHash,
+      bucketHashes,
+      aclPolicyHash,
+      storagePolicyHash,
+      createdByAuthority: String(nsRow.authoritative_node_id ?? this.nodeId),
+      hlc: this.nowHlc(),
+      signature,
+      signerPublicKeyPem: this.publicKeyPem,
+    };
+  }
+
+  private applySyncedNsConfig(ns: string, nsAcl?: NamespaceAclConfig, storagePolicy?: StoragePolicySpec): void {
+    if (nsAcl) {
+      this.setKv(`ns_acl:${ns}`, nsAcl);
+    }
+    if (storagePolicy) {
+      const row = this.getNsRow(ns)!;
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(String(row.default_policy_json ?? '{}')) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      const defaultJson = JSON.stringify({ ...parsed, storagePolicy, acl: this.getNsAcl(ns) });
+      const storageHash = `sha256:${pureSha256(canonicalJsonStringify(storagePolicy))}`;
+      this.db.raw.prepare('UPDATE namespaces SET default_policy_json = ?, storage_policy_hash = ? WHERE ns = ?').run(defaultJson, storageHash, ns);
+    }
+    this.refreshPolicyHashes(ns, true);
   }
 
   private commitManifestTx(ns: string): ManifestRoot {
@@ -2025,6 +2658,7 @@ export class DataCore {
       createdByAuthority: String(nsRow.authoritative_node_id ?? this.nodeId),
       hlc,
       signature,
+      signerPublicKeyPem: this.publicKeyPem,
     };
 
     this.db.raw
@@ -2044,7 +2678,7 @@ export class DataCore {
     baseSeq?: number;
     baseEpoch?: number;
     changes?: ManifestChange[];
-  }): { namespace: string; manifestCommitSeq: number; epoch: number; rootHash: string; root: ManifestRoot; applied: number; replayedFromSeq?: number } {
+  }): { namespace: string; manifestCommitSeq: number; epoch: number; rootHash: string; root: ManifestRoot; applied: number; replayedFromSeq?: number; queued?: boolean } {
     const ns = proposal.namespace;
     this.ensureNamespace(ns);
     const nsRow = this.getNsRow(ns)!;
@@ -2072,6 +2706,16 @@ export class DataCore {
     }
 
     const changes = proposal.changes ?? [];
+
+    // Non-authority node receiving a proposal locally: queue into pending_changes (never advance canonical seq locally).
+    if (!this.isLocalNamespaceAuthority(ns)) {
+      return this.runTx(() => {
+        for (const ch of changes) this.applyManifestChange(ns, ch);
+        this.enqueuePendingProposal(ns, { ...proposal, origin: 'submitProposal_non_authority', changes });
+        const fallbackRoot = this.getManifestRoot(ns) ?? this.buildUnsignedPreviewRoot(ns, currentEpoch, currentSeq);
+        return { namespace: ns, manifestCommitSeq: currentSeq, epoch: currentEpoch, rootHash: fallbackRoot.rootHash, root: fallbackRoot, applied: 0, queued: true };
+      });
+    }
     return this.runTx(() => {
       // Replaying onto latest buckets: object_meta/object_versions tables hold the latest committed state,
       // so applying changes directly on top of current DB rows is an exact replay from baseSeq to currentSeq.
@@ -2101,6 +2745,25 @@ export class DataCore {
       if (baseSeq < currentSeq) res.replayedFromSeq = baseSeq;
       return res;
     });
+  }
+
+  private buildUnsignedPreviewRoot(ns: string, epoch: number, seq: number): ManifestRoot {
+    const prev = this.getManifestRoot(ns);
+    const buckets: PigObjectMeta[][] = Array.from({ length: 256 }, () => []);
+    for (const m of this.getAllActiveMetas(ns)) buckets[bucketIndex(m.objectId)].push(m);
+    return {
+      namespace: ns,
+      manifestCommitSeq: seq,
+      epoch,
+      prevCommitHash: prev?.rootHash ?? '',
+      rootHash: prev?.rootHash ?? '',
+      bucketHashes: buckets.map((b) => computeBucketHash(b.sort((a, c) => cmpStr(a.objectId, c.objectId)))),
+      aclPolicyHash: '',
+      storagePolicyHash: '',
+      createdByAuthority: String(this.getNsRow(ns)?.authoritative_node_id ?? this.nodeId),
+      hlc: this.nowHlc(),
+      signature: '',
+    };
   }
 
   private applyManifestChange(ns: string, ch: ManifestChange): void {
@@ -2184,13 +2847,65 @@ export class DataCore {
     }
   }
 
+  static authorityCertSignPayload(fields: {
+    namespace: string;
+    oldAuthorityNodeId: string;
+    newAuthorityNodeId: string;
+    newEpoch: number;
+    baseManifestCommitSeq: number;
+  }): string {
+    return canonicalJsonStringify({
+      namespace: fields.namespace,
+      oldAuthorityNodeId: fields.oldAuthorityNodeId,
+      newAuthorityNodeId: fields.newAuthorityNodeId,
+      newEpoch: fields.newEpoch,
+      baseManifestCommitSeq: fields.baseManifestCommitSeq,
+    });
+  }
+
+  /** Verify a certSignature (base64 Ed25519 signature over canonical cert payload) against signerPublicKeyPem. */
+  verifyAuthorityCert(cert: AuthorityTransferCert, signerPublicKeyPem?: string): boolean {
+    if (!cert || typeof cert.certSignature !== 'string' || !cert.certSignature) return false;
+    const pem = signerPublicKeyPem ?? cert.signerPublicKeyPem;
+    if (!pem) return false;
+    try {
+      const sigBuf = Buffer.from(cert.certSignature, 'base64');
+      if (sigBuf.length !== 64) return false;
+      const payload = DataCore.authorityCertSignPayload({
+        namespace: cert.namespace,
+        oldAuthorityNodeId: cert.oldAuthorityNodeId,
+        newAuthorityNodeId: cert.newAuthorityNodeId,
+        newEpoch: cert.newEpoch,
+        baseManifestCommitSeq: cert.baseManifestCommitSeq,
+      });
+      const key = createPublicKey(pem);
+      return cryptoVerify(null, Buffer.from(payload, 'utf8'), key, sigBuf);
+    } catch {
+      return false;
+    }
+  }
+
+  getAuthorityCert(namespace: string): AuthorityTransferCert | null {
+    return this.getKv<AuthorityTransferCert>(`authority_cert:${namespace}`) ?? null;
+  }
+
+  exportAuthorityCert(namespace: string): (AuthorityTransferCert & { signerPublicKeyPem?: string }) | null {
+    return this.getAuthorityCert(namespace);
+  }
+
   transferAuthority(opts: {
     namespace: string;
     newAuthorityNodeId: string;
     certSignature?: string;
+    signerPublicKeyPem?: string;
+    certPublicKeyPem?: string;
     approve: boolean;
     caller?: unknown;
     actor?: unknown;
+    signedByUserGrant?: string;
+    targetManifestCommitSeq?: number;
+    targetSeq?: number;
+    force?: boolean;
   }): AuthorityTransferCert & { manifestRoot: ManifestRoot } {
     if (!opts?.namespace || !opts?.newAuthorityNodeId) {
       throw pigError('PIG_INVALID_ARGUMENT', 'namespace and newAuthorityNodeId are required');
@@ -2215,6 +2930,59 @@ export class DataCore {
       const oldAuthority = String(nsRow.authoritative_node_id ?? this.nodeId);
       const newEpoch = oldEpoch + 1;
       const baseSeq = Number(nsRow.manifest_commit_seq ?? 0);
+      const targetSeq = opts.targetManifestCommitSeq ?? opts.targetSeq;
+      const warnings: string[] = [];
+      if (targetSeq !== undefined && targetSeq < baseSeq) {
+        if (opts.force !== true) {
+          throw pigError(
+            'PIG_PRECONDITION_FAILED',
+            `Target node manifestCommitSeq ${targetSeq} has not caught up to baseManifestCommitSeq ${baseSeq}`,
+            {
+              reason: 'target_not_caught_up',
+              targetSeq,
+              baseManifestCommitSeq: baseSeq,
+            },
+          );
+        }
+        warnings.push(`target_seq_lagging: target=${targetSeq} base=${baseSeq} (forced transfer)`);
+      }
+
+      const payloadForSig = DataCore.authorityCertSignPayload({
+        namespace: opts.namespace,
+        oldAuthorityNodeId: oldAuthority,
+        newAuthorityNodeId: opts.newAuthorityNodeId,
+        newEpoch,
+        baseManifestCommitSeq: baseSeq,
+      });
+
+      let certSignature: string;
+      let signerPem: string;
+      if (opts.certSignature !== undefined) {
+        if (typeof opts.certSignature !== 'string' || opts.certSignature.trim().length === 0) {
+          throw pigError('PIG_FORBIDDEN', 'certSignature must be a base64 Ed25519 signature string', { reason: 'invalid_cert_signature' });
+        }
+        const pem = opts.signerPublicKeyPem ?? opts.certPublicKeyPem ?? this.publicKeyPem;
+        const candidatePems = [...new Set([pem, opts.certPublicKeyPem, opts.signerPublicKeyPem, this.publicKeyPem].filter(Boolean) as string[])];
+        const verifiedPem = candidatePems.find((p) => {
+          try {
+            const sigBuf = Buffer.from(opts.certSignature!, 'base64');
+            if (sigBuf.length !== 64) return false;
+            return cryptoVerify(null, Buffer.from(payloadForSig, 'utf8'), createPublicKey(p), sigBuf);
+          } catch {
+            return false;
+          }
+        });
+        if (!verifiedPem) {
+          throw pigError('PIG_FORBIDDEN', 'AuthorityTransferCert certSignature failed Ed25519 verification', {
+            reason: 'invalid_cert_signature',
+          });
+        }
+        certSignature = opts.certSignature;
+        signerPem = verifiedPem;
+      } else {
+        certSignature = cryptoSign(null, Buffer.from(payloadForSig, 'utf8'), this.privateKey).toString('base64');
+        signerPem = this.publicKeyPem;
+      }
 
       this.db.raw
         .prepare('UPDATE namespaces SET authoritative_node_id = ?, epoch = ? WHERE ns = ?')
@@ -2226,15 +2994,8 @@ export class DataCore {
           .run(new Date().toISOString(), opts.namespace, oldAuthority);
       }
 
-      const payloadForSig = canonicalJsonStringify({
-        namespace: opts.namespace,
-        oldAuthorityNodeId: oldAuthority,
-        newAuthorityNodeId: opts.newAuthorityNodeId,
-        newEpoch,
-        baseManifestCommitSeq: baseSeq,
-      });
-      const certSignature =
-        opts.certSignature ?? cryptoSign(null, Buffer.from(payloadForSig, 'utf8'), this.privateKey).toString('base64');
+      const signerPrincipal = normalizePrincipal(caller) || this.defaultPrincipal;
+      const signedByUserGrant = opts.signedByUserGrant ?? signerPrincipal;
       const cert: AuthorityTransferCert = {
         namespace: opts.namespace,
         oldAuthorityNodeId: oldAuthority,
@@ -2243,15 +3004,117 @@ export class DataCore {
         epoch: newEpoch,
         baseManifestCommitSeq: baseSeq,
         certSignature,
+        signedByUserGrant,
         timestamp: new Date().toISOString(),
+        signerPublicKeyPem: signerPem,
+        ...(warnings.length > 0 ? { warning: warnings.join('; '), warnings, force: opts.force === true } : {}),
       };
       this.db.raw
         .prepare('INSERT OR REPLACE INTO authority_certs(namespace, epoch, cert_json) VALUES (?, ?, ?)')
         .run(opts.namespace, newEpoch, JSON.stringify(cert));
       this.setKv(`authority_cert:${opts.namespace}`, cert);
       const root = this.commitManifestTx(opts.namespace);
-      this.emitEvent('AuthorityTransferred', { namespace: opts.namespace, oldAuthorityNodeId: oldAuthority, newAuthorityNodeId: opts.newAuthorityNodeId, newEpoch });
+      this.emitEvent('AuthorityTransferred', { namespace: opts.namespace, oldAuthorityNodeId: oldAuthority, newAuthorityNodeId: opts.newAuthorityNodeId, newEpoch, signedByUserGrant });
+      if (warnings.length > 0) this.emitEvent('AuthorityTransferWarning', { namespace: opts.namespace, warnings });
       return Object.assign(cert, { manifestRoot: root });
+    });
+  }
+
+  /**
+   * Adopt a higher epoch / authority from a verified sync peer:
+   * - demotes local node placements to replica when no longer authority
+   * - records unpushed local branch versions into pending_changes (status 'pending') for proposal merge
+   * - updates local epoch + authoritative_node_id and adopts verified ManifestRoot
+   */
+  applyHigherEpochAuthority(info: {
+    namespace: string;
+    epoch: number;
+    authoritativeNodeId: string;
+    authorityCert?: AuthorityTransferCert;
+    manifestRoot?: ManifestRoot;
+    publicKeyPem?: string;
+    remoteHeads?: Record<string, string>;
+  }): { epoch: number; authoritativeNodeId: string; queuedLocalBranches: number } {
+    const ns = info.namespace;
+    this.ensureNamespace(ns);
+    const nsRow = this.getNsRow(ns)!;
+    const localEpoch = Number(nsRow.epoch ?? 1);
+    if (info.epoch <= localEpoch) {
+      return { epoch: localEpoch, authoritativeNodeId: String(nsRow.authoritative_node_id ?? this.nodeId), queuedLocalBranches: 0 };
+    }
+    if (info.authorityCert) {
+      if (info.authorityCert.newEpoch !== info.epoch || !this.verifyAuthorityCert(info.authorityCert)) {
+        throw pigError('PIG_FORBIDDEN', 'Higher-epoch authority transfer certificate failed Ed25519 signature verification', {
+          reason: 'authority_cert_signature_invalid',
+          epoch: info.epoch,
+        });
+      }
+    }
+    if (info.manifestRoot) {
+      // Verify root integrity & signature before mutating authority state.
+      const recomputed = computeManifestRootHash(info.manifestRoot);
+      const norm = (s: string) => String(s).replace(/^sha256:/, '').toLowerCase();
+      if (norm(recomputed) !== norm(info.manifestRoot.rootHash) || !this.verifyManifest(info.manifestRoot, info.manifestRoot.signerPublicKeyPem ?? info.publicKeyPem)) {
+        throw pigError('PIG_CONFLICT', 'Higher-epoch ManifestRoot failed signature/hash verification', { reason: 'manifest_signature_invalid' });
+      }
+    }
+
+    return this.runTx(() => {
+      let queuedLocalBranches = 0;
+      const existingPending = new Set(
+        this.listPendingChanges(ns)
+          .filter((p) => p.status === 'pending')
+          .map((p) => String(p.proposal.localHeadVersionId ?? '')),
+      );
+      // Collect unpushed local-authored branch heads that would otherwise become a competing canonical head.
+      const localRows = this.db.raw.prepare('SELECT object_id, meta_json FROM object_meta WHERE namespace = ?').all(ns) as Array<{
+        object_id: string;
+        meta_json: string;
+      }>;
+      for (const r of localRows) {
+        const m = JSON.parse(r.meta_json) as PigObjectMeta;
+        if (!m.headVersionId || existingPending.has(m.headVersionId)) continue;
+        const hv = this.getVersion(ns, m.objectId, m.headVersionId);
+        if (!hv || hv.createdBy.nodeId !== this.nodeId) continue;
+        const differsFromRemote = !info.remoteHeads || info.remoteHeads[m.objectId] !== m.headVersionId;
+        if (differsFromRemote) {
+          this.enqueuePendingProposal(ns, {
+            origin: 'higher_epoch_local_branch_demoted',
+            op: 'branch_proposal',
+            objectId: m.objectId,
+            localHeadVersionId: m.headVersionId,
+            oldEpoch: localEpoch,
+            baseEpoch: info.epoch,
+            newEpoch: info.epoch,
+            baseManifestCommitSeq: Number(nsRow.manifest_commit_seq ?? 0),
+            authoritativeNodeId: info.authoritativeNodeId,
+            changes: [{ type: 'upsert', objectId: m.objectId, headVersionId: m.headVersionId, meta: m, version: hv }],
+          });
+          queuedLocalBranches++;
+        }
+      }
+
+      if (info.authoritativeNodeId !== this.nodeId) {
+        this.db.raw
+          .prepare("UPDATE placement SET role = 'replica', updated_at = ? WHERE namespace = ? AND node_id = ? AND role = 'primary'")
+          .run(new Date().toISOString(), ns, this.nodeId);
+      }
+      this.db.raw
+        .prepare('UPDATE namespaces SET epoch = ?, authoritative_node_id = ? WHERE ns = ?')
+        .run(info.epoch, info.authoritativeNodeId, ns);
+      if (info.authorityCert) {
+        this.db.raw
+          .prepare('INSERT OR REPLACE INTO authority_certs(namespace, epoch, cert_json) VALUES (?, ?, ?)')
+          .run(ns, info.epoch, JSON.stringify(info.authorityCert));
+        this.setKv(`authority_cert:${ns}`, info.authorityCert);
+      }
+      if (info.manifestRoot && info.manifestRoot.epoch === info.epoch) {
+        this.adoptCanonicalManifestRoot(info.manifestRoot, { authoritativeNodeId: info.authoritativeNodeId });
+      } else {
+        this.commitManifestIfAuthority(ns);
+      }
+      this.emitEvent('AuthorityEpochAdvanced', { namespace: ns, oldEpoch: localEpoch, newEpoch: info.epoch, authoritativeNodeId: info.authoritativeNodeId, queuedLocalBranches });
+      return { epoch: info.epoch, authoritativeNodeId: info.authoritativeNodeId, queuedLocalBranches };
     });
   }
 
@@ -2369,7 +3232,7 @@ export class DataCore {
     }));
   }
 
-  getRetainedVersionIds(namespace?: string): string[] {
+  getRetainedVersionIds(namespace?: string, opts?: { pinRetain?: boolean }): string[] {
     const set = new Set<string>();
     const now = Date.now();
     const pinRows = (namespace
@@ -2391,25 +3254,27 @@ export class DataCore {
       if (m.lifecycle === 'active') activeObjKeys.add(`${r.namespace}:${m.objectId}`);
     }
 
-    // Active Pinned backlinks retain target pinned versions.
-    const backlinkRows = (namespace
-      ? this.db.raw.prepare("SELECT * FROM backlinks WHERE ref_kind = 'pinned' AND status = 'ok' AND from_namespace = ?").all(namespace)
-      : this.db.raw.prepare("SELECT * FROM backlinks WHERE ref_kind = 'pinned' AND status = 'ok'").all()) as Array<Record<string, unknown>>;
-    for (const b of backlinkRows) {
-      if (!activeObjKeys.has(`${b.from_namespace}:${b.from_object_id}`)) continue;
-      const toRef = String(b.to_ref ?? '');
-      try {
-        const p = parseObjectRef(toRef);
-        const tMeta = this.getMeta(p.namespace, p.objectId) ?? this.findMeta(p.objectId, p.namespace);
-        if (tMeta) {
-          if (p.versionId) set.add(p.versionId);
-          else if (p.rev !== undefined) {
+    // Active Pinned backlinks retain target pinned versions (resolve @v<hash16> / @v<rev> shorthand to full sha256:<64hex>).
+    const pinRetain = opts?.pinRetain ?? this.opts.pinRetain ?? true;
+    if (pinRetain) {
+      const backlinkRows = (namespace
+        ? this.db.raw.prepare("SELECT * FROM backlinks WHERE ref_kind = 'pinned' AND status = 'ok' AND from_namespace = ?").all(namespace)
+        : this.db.raw.prepare("SELECT * FROM backlinks WHERE ref_kind = 'pinned' AND status = 'ok'").all()) as Array<Record<string, unknown>>;
+      for (const b of backlinkRows) {
+        if (!activeObjKeys.has(`${b.from_namespace}:${b.from_object_id}`)) continue;
+        const toRef = String(b.to_ref ?? '');
+        try {
+          const p = parseObjectRef(toRef);
+          if (!p.pinned) continue;
+          const tMeta = this.getMeta(p.namespace, p.objectId) ?? this.findMeta(p.objectId, p.namespace);
+          if (tMeta) {
             const pv = this.resolvePinnedVersionSafe(tMeta, p);
             if (pv) set.add(pv.versionId);
+            else if (p.versionId && p.versionId.startsWith('sha256:')) set.add(p.versionId);
           }
+        } catch {
+          // ignore unresolvable backlink ref
         }
-      } catch {
-        // ignore unresolvable backlink ref
       }
     }
     return [...set].sort();
@@ -2438,29 +3303,39 @@ export class DataCore {
     role?: string;
     pinned: boolean;
     sizeBytes?: number;
+    desiredReplicaCount?: number;
+    persistentReplicaCount?: number;
   } {
     const meta = this.resolveMetaArg(objectId, namespace);
     if (!meta || meta.namespace !== namespace) return { status: 'not_found', localizedReady: false, pinned: false };
     const vid = meta.headVersionId;
+    const policy = this.resolveStoragePolicy(namespace, meta.logicalPath, meta.storagePolicyOverride);
+    const desiredReplicaCount = Number(policy.replicaCount ?? 0);
     const pl = this.db.raw
       .prepare('SELECT role, state FROM placement WHERE namespace = ? AND version_id = ? AND node_id = ?')
       .get(namespace, vid, this.nodeId) as { role: string; state: string } | undefined;
+    const persistentReplicaCount = Number(
+      (this.db.raw
+        .prepare("SELECT COUNT(DISTINCT node_id) AS c FROM placement WHERE version_id = ? AND state = 'complete' AND role != 'cache'")
+        .get(vid) as { c: number } | undefined)?.c ?? 0,
+    );
     const pinned = this.isPinned(vid);
     let blobLocal = false;
     const v = this.getVersion(namespace, meta.objectId, vid);
     if (v) blobLocal = this.readLocalBlobForVersion(v, namespace) !== null;
 
     const role = pl?.role;
+    const extra = { desiredReplicaCount, persistentReplicaCount };
     const ready = Boolean(pl && pl.state === 'complete' && (pinned || role === 'primary' || role === 'replica') && (meta.carrier !== 'blob' || blobLocal));
-    if (ready) return { status: 'localized_ready', localizedReady: true, versionId: vid, role, pinned, sizeBytes: meta.sizeBytes };
+    if (ready) return { status: 'localized_ready', localizedReady: true, versionId: vid, role, pinned, sizeBytes: meta.sizeBytes, ...extra };
     if (pl?.state === 'complete' && (meta.carrier !== 'blob' || blobLocal)) {
-      return { status: 'cached_unpinned', localizedReady: false, versionId: vid, role, pinned, sizeBytes: meta.sizeBytes };
+      return { status: 'cached_unpinned', localizedReady: false, versionId: vid, role, pinned, sizeBytes: meta.sizeBytes, ...extra };
     }
-    return { status: 'remote_unavailable', localizedReady: false, versionId: vid, role, pinned, sizeBytes: meta.sizeBytes };
+    return { status: 'remote_unavailable', localizedReady: false, versionId: vid, role, pinned, sizeBytes: meta.sizeBytes, ...extra };
   }
 
-  runSafeGC(opts?: { retentionDaysDefault?: number; now?: number }): GcReport {
-    const retentionDays = opts?.retentionDaysDefault ?? 30;
+  runSafeGC(opts?: { retentionDaysDefault?: number; now?: number; pinRetain?: boolean }): GcReport {
+    const retentionDays = opts?.retentionDaysDefault ?? this.opts.defaultRetentionDays ?? 30;
     const windowMs = retentionDays * DAY_MS;
     const now = opts?.now ?? Date.now();
 
@@ -2479,7 +3354,7 @@ export class DataCore {
       }
       for (const alt of m.conflictAlternatives ?? []) conflictAlts.add(alt);
     }
-    const retainedSet = new Set(this.getRetainedVersionIds());
+    const retainedSet = new Set(this.getRetainedVersionIds(undefined, { ...(opts?.pinRetain !== undefined ? { pinRetain: opts.pinRetain } : {}) }));
 
     const vRows = this.db.raw.prepare('SELECT version_id, object_id, namespace, version_json FROM object_versions').all() as Array<{
       version_id: string;
@@ -2551,7 +3426,7 @@ export class DataCore {
       const allPl = this.db.raw
         .prepare(`SELECT node_id, role, state FROM placement WHERE version_id IN (${ph})`)
         .all(...vidVariants) as Array<{ node_id: string; role: string; state: string }>;
-      const otherCompleteAny = allPl.filter((p) => p.node_id !== this.nodeId && p.state === 'complete');
+      const otherCompleteAny = this.filterVerifiedRemotePlacements(allPl);
       const otherCompletePersistent = otherCompleteAny.filter((p) => p.role !== 'cache');
       const localRole = localPl[0]?.role;
       const fifthOk =
@@ -2585,7 +3460,7 @@ export class DataCore {
         .prepare('SELECT node_id, role, state FROM placement WHERE version_id = ?')
         .all(vid) as Array<{ node_id: string; role: string; state: string }>;
       const localRole = plRows.find((p) => p.node_id === this.nodeId)?.role;
-      const otherComplete = plRows.filter((p) => p.node_id !== this.nodeId && p.state === 'complete');
+      const otherComplete = this.filterVerifiedRemotePlacements(plRows);
       const otherPersistent = otherComplete.filter((p) => p.role !== 'cache');
       if (!(otherPersistent.length > 0 || (localRole === 'cache' && otherComplete.length > 0))) {
         reasons.push('unique_local_original_no_persistent_replica');
@@ -2628,6 +3503,24 @@ export class DataCore {
 
     const keptVersions = Object.keys(keptReasons).filter((v) => !deletedSet.has(v));
     return { deletedVersions, keptVersions, keptReasons };
+  }
+
+  /** Filter remote placement rows to verified, online persistent holders (never count unverified/offline replicas). */
+  private filterVerifiedRemotePlacements<T extends { node_id: string; state: string }>(rows: T[]): T[] {
+    const onlineMap = this.getKv<Record<string, string>>('node_online_status') ?? {};
+    return rows.filter(
+      (p) =>
+        p.node_id !== this.nodeId &&
+        (p.state === 'complete' || p.state === 'verified') &&
+        (onlineMap[p.node_id] === undefined || onlineMap[p.node_id] === 'online'),
+    );
+  }
+
+  /** Mark a remote node's placement visibility (online/offline/unverified) used by GC safety checks. */
+  setNodeOnlineStatus(nodeId: string, status: 'online' | 'offline' | 'unverified'): void {
+    const cur = this.getKv<Record<string, string>>('node_online_status') ?? {};
+    cur[nodeId] = status;
+    this.setKv('node_online_status', cur);
   }
 
   // ---------------------------------------------------------------------------
@@ -2893,7 +3786,7 @@ export class DataCore {
         this.refreshBacklinksFromText(ns, freshMeta.objectId, headVersionId, mergedData.toString('utf8'));
       }
 
-      this.commitManifestTx(ns);
+      this.commitManifestIfAuthority(ns);
       for (const n of notifications) {
         this.emitEvent('ObjectResurrectedFromDeleteConflict', n);
         try {
@@ -2904,9 +3797,9 @@ export class DataCore {
         }
       }
 
-      // Refresh search index for clean resolutions.
+      // Refresh derived index (search read-time filters conflicted by default; clean resolutions become searchable immediately).
       try {
-        if (conflictStatus === 'clean' && lifecycle === 'active') this.searchIndex.indexObject(freshMeta.objectId, ns);
+        if (lifecycle === 'active') this.searchIndex.indexObject(freshMeta.objectId, ns);
       } catch {
         // ignore derived index errors
       }
@@ -2938,12 +3831,126 @@ export class DataCore {
    * - fast-forwards when remote head strictly descends from local head
    * - runs three-way mergeObject (preserving conflict alternatives) on divergent heads
    */
+  getNamespaceEpochInfo(ns: string): {
+    epoch: number;
+    manifestCommitSeq: number;
+    authoritativeNodeId: string;
+    acl: NamespaceAclConfig;
+    storagePolicy: StoragePolicySpec;
+  } {
+    const row = this.getNsRow(ns);
+    return {
+      epoch: Number(row?.epoch ?? 1),
+      manifestCommitSeq: Number(row?.manifest_commit_seq ?? 0),
+      authoritativeNodeId: String(row?.authoritative_node_id ?? this.nodeId),
+      acl: this.getNsAcl(ns),
+      storagePolicy: this.getNamespaceStoragePolicy(ns),
+    };
+  }
+
+  listObjectPlacements(ns: string, objectId: string): PlacementSyncInfo[] {
+    const versions = this.listVersions(ns, objectId).map((v) => v.versionId);
+    if (versions.length === 0) return [];
+    const rows = this.db.raw
+      .prepare(`SELECT namespace, version_id, node_id, role, state, updated_at FROM placement WHERE namespace = ?`)
+      .all(ns) as Array<{ namespace: string; version_id: string; node_id: string; role: string; state: string; updated_at: string }>;
+    const vset = new Set(versions);
+    return rows
+      .filter((r) => vset.has(r.version_id))
+      .map((r) => ({ versionId: r.version_id, nodeId: r.node_id, role: r.role, state: r.state, updatedAt: r.updated_at }));
+  }
+
+  isAncestorVersion(ns: string, objectId: string, anc: string, desc: string): boolean {
+    if (anc === desc) return true;
+    const byId = new Map<string, ObjectVersion>();
+    for (const v of this.listVersions(ns, objectId)) byId.set(v.versionId, v);
+    const seen = new Set<string>();
+    const queue = [desc];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      for (const p of byId.get(cur)?.parents ?? []) {
+        if (p === anc) return true;
+        if (!seen.has(p)) queue.push(p);
+      }
+    }
+    return false;
+  }
+
+  private sanitizeSyncedAcl(ns: string, spec: ObjectAclSpec): ObjectAclSpec {
+    const nsRead = this.getEffectiveNsReadPrincipals(ns);
+    const nsWrite = this.getEffectiveNsWritePrincipals(ns);
+    const out: ObjectAclSpec = { ...spec };
+    if (Array.isArray(out.allowedPrincipals)) {
+      out.allowedPrincipals = nsRead.publicRead
+        ? out.allowedPrincipals.filter((p) => String(p) !== '*')
+        : out.allowedPrincipals.map(String).filter((p) => nsRead.principals.has(p));
+    }
+    if (Array.isArray(out.readPrincipals)) {
+      out.readPrincipals = nsRead.publicRead
+        ? out.readPrincipals.map(String)
+        : out.readPrincipals.map(String).filter((p) => nsRead.principals.has(p));
+    }
+    if (Array.isArray(out.writePrincipals)) {
+      out.writePrincipals = out.writePrincipals.map(String).filter((p) => nsWrite.has(p));
+    }
+    out.isPublic = Boolean((spec.isPublic || spec.publicRead) && nsRead.publicRead);
+    out.publicRead = out.isPublic;
+    return out;
+  }
+
+  private persistObjectAclSpecTx(ns: string, objectId: string, spec: ObjectAclSpec | null, meta: PigObjectMeta): void {
+    const gKey = `${ns}/${objectId}`;
+    if (spec === null) {
+      meta.aclOverrideRef = undefined;
+      this.saveObjectAclAux(ns, objectId, null);
+      this.db.raw.prepare('DELETE FROM object_grants WHERE object_key = ?').run(gKey);
+      return;
+    }
+    const clean = this.sanitizeSyncedAcl(ns, spec);
+    this.db.raw
+      .prepare('INSERT OR REPLACE INTO object_grants(object_key, allow_principals_json, is_public) VALUES (?, ?, ?)')
+      .run(gKey, JSON.stringify(clean.allowedPrincipals ?? clean.readPrincipals ?? []), clean.isPublic || clean.publicRead ? 1 : 0);
+    meta.aclOverrideRef = gKey;
+    this.saveObjectAclAux(ns, objectId, clean);
+  }
+
+  /** Land metadata + version DAG (+ placement + ACL) without requiring blobs to be present locally (Meta-first). */
+  landSyncedMetadataOnly(input: {
+    namespace: string;
+    meta: PigObjectMeta;
+    versions: ObjectVersion[];
+    acl?: ObjectAclSpec | null;
+    placements?: PlacementSyncInfo[];
+    authoritativeNodeId?: string;
+    baseEpoch?: number;
+    baseManifestCommitSeq?: number;
+    epoch?: number;
+    manifestRoot?: ManifestRoot;
+    authorityCert?: AuthorityTransferCert;
+    publicKeyPem?: string;
+  }): SyncApplyResult {
+    return this.applySyncedObject({ ...input, deferMerge: true, deferCommit: true });
+  }
+
   applySyncedObject(input: {
     namespace: string;
     meta: PigObjectMeta;
     versions: ObjectVersion[];
     blobsBase64?: Record<string, string>;
     authoritativeNodeId?: string;
+    acl?: ObjectAclSpec | null;
+    placements?: PlacementSyncInfo[];
+    baseEpoch?: number;
+    baseManifestCommitSeq?: number;
+    epoch?: number;
+    sourceNodeId?: string;
+    authorityCert?: AuthorityTransferCert;
+    manifestRoot?: ManifestRoot;
+    publicKeyPem?: string;
+    deferMerge?: boolean;
+    deferCommit?: boolean;
   }): SyncApplyResult {
     const ns = input.meta?.namespace || input.namespace;
     if (!ns || !input.meta?.objectId) {
@@ -2952,17 +3959,52 @@ export class DataCore {
     const objectId = input.meta.objectId;
     const versions = Array.isArray(input.versions) ? input.versions : [];
 
+    // Epoch fencing BEFORE any blob/meta write: stale-epoch pushes never land or advance state.
+    if (!this.getNsRow(ns)) {
+      this.ensureNamespace(ns, { authoritativeNodeId: input.authoritativeNodeId ?? this.nodeId });
+    }
+    const nsRowBefore = this.getNsRow(ns)!;
+    const currentEpoch = Number(nsRowBefore.epoch ?? 1);
+    const writerEpoch = input.baseEpoch ?? input.epoch;
+    if (writerEpoch !== undefined && Number(writerEpoch) < currentEpoch) {
+      throw pigError('PIG_PRECONDITION_FAILED', `Synced package epoch ${writerEpoch} is behind current namespace epoch ${currentEpoch} (fencing)`, {
+        reason: 'stale_epoch',
+        currentEpoch,
+        baseEpoch: Number(writerEpoch),
+        epoch: Number(writerEpoch),
+      });
+    }
+    const higherEpochCandidate = input.manifestRoot?.epoch ?? input.authorityCert?.newEpoch ?? (input.epoch !== undefined && input.epoch > currentEpoch ? input.epoch : undefined);
+    if (higherEpochCandidate !== undefined && Number(higherEpochCandidate) > currentEpoch) {
+      const nextAuth =
+        input.manifestRoot?.createdByAuthority ??
+        input.authorityCert?.newAuthorityNodeId ??
+        (input.authoritativeNodeId && input.authoritativeNodeId !== nsRowBefore.authoritative_node_id ? input.authoritativeNodeId : undefined) ??
+        this.getAuthoritativeNodeId(ns);
+      const remoteHeads: Record<string, string> = {};
+      for (const m of this.getAllActiveMetas(ns)) remoteHeads[m.objectId] = m.headVersionId;
+      this.applyHigherEpochAuthority({
+        namespace: ns,
+        epoch: Number(higherEpochCandidate),
+        authoritativeNodeId: nextAuth === nsRowBefore.authoritative_node_id && input.authorityCert?.newAuthorityNodeId ? input.authorityCert.newAuthorityNodeId : nextAuth,
+        ...(input.authorityCert ? { authorityCert: input.authorityCert } : {}),
+        ...(input.manifestRoot ? { manifestRoot: input.manifestRoot } : {}),
+        ...(input.publicKeyPem ? { publicKeyPem: input.publicKeyPem } : {}),
+        remoteHeads,
+      });
+    }
+
     if (input.blobsBase64 && typeof input.blobsBase64 === 'object') {
       for (const [rawHex, b64] of Object.entries(input.blobsBase64)) {
         const hex = String(rawHex).replace(/^sha256:/i, '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(hex) || typeof b64 !== 'string') continue;
         const buf = Buffer.from(b64, 'base64');
-        this.importBlob(buf, { expectedHash: hex, namespace: ns, mimeType: input.meta.mimeType });
+        this.importBlob(buf, { expectedHash: hex, namespace: ns, mimeType: input.meta.mimeType, role: 'replica' });
       }
     }
 
     const status: SyncApplyResult['status'] = this.runTx((): SyncApplyResult['status'] => {
-      this.ensureNamespace(ns, { authoritativeNodeId: input.authoritativeNodeId ?? this.nodeId });
+      this.ensureNamespace(ns, { authoritativeNodeId: input.authoritativeNodeId ?? this.getAuthoritativeNodeId(ns) });
       let insertedVersions = 0;
       for (const v of versions) {
         if (!v || !v.versionId) continue;
@@ -2972,34 +4014,60 @@ export class DataCore {
           insertedVersions++;
         }
         const hex = this.blobHexForVersion(versionRow);
-        if (hex && fs.existsSync(path.join(this.blobsDir, hex.slice(0, 2), hex))) {
+        const filePath = hex ? path.join(this.blobsDir, hex.slice(0, 2), hex) : '';
+        if (hex && filePath && fs.existsSync(filePath)) {
           const curPl = this.db.raw
-            .prepare('SELECT role FROM placement WHERE namespace = ? AND version_id = ? AND node_id = ?')
-            .get(ns, versionRow.versionId, this.nodeId) as { role?: string } | undefined;
-          this.upsertLocalPlacement(ns, versionRow.versionId, curPl?.role ?? 'replica', 'complete');
+            .prepare('SELECT role, state FROM placement WHERE namespace = ? AND version_id = ? AND node_id = ?')
+            .get(ns, versionRow.versionId, this.nodeId) as { role?: string; state?: string } | undefined;
+          this.upsertLocalPlacement(ns, versionRow.versionId, curPl?.role ?? 'replica', curPl?.state === 'corrupt' ? 'corrupt' : 'complete');
         }
       }
 
+      // Land remote Placement Registry rows for their respective nodeIds (do not clobber local complete rows).
+      if (Array.isArray(input.placements)) {
+        for (const p of input.placements) {
+          if (!p || !p.versionId || !p.nodeId) continue;
+          if (p.nodeId === this.nodeId) continue;
+          this.db.raw
+            .prepare('INSERT OR REPLACE INTO placement(namespace, version_id, node_id, role, state, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(ns, p.versionId, p.nodeId, p.role ?? 'replica', p.state ?? 'complete', p.updatedAt ?? new Date().toISOString());
+        }
+      }
+
+      // Only apply a concrete ACL spec (never clear local override on null/undefined from peer).
+      const aclSpec: ObjectAclSpec | null = isPlainObj(input.acl) ? (input.acl as ObjectAclSpec) : null;
+      const aclProvided = aclSpec !== null;
       const localMeta = this.getMeta(ns, objectId);
       if (!localMeta) {
         const desiredPath = input.meta.logicalPath || `/${objectId}`;
         const owner = this.resolvePath(ns, desiredPath);
         const logicalPath = owner && owner !== objectId ? this.uniqueLogicalPath(ns, desiredPath).logicalPath : desiredPath;
         const cleanMeta: PigObjectMeta = { ...input.meta, namespace: ns, logicalPath };
-        if (cleanMeta.aclOverrideRef) {
-          const g = this.db.raw.prepare('SELECT 1 AS x FROM object_grants WHERE object_key = ?').get(cleanMeta.aclOverrideRef);
-          if (!g) delete cleanMeta.aclOverrideRef;
+        if (aclSpec) {
+          this.persistObjectAclSpecTx(ns, objectId, aclSpec, cleanMeta);
+          this.saveObjectAclAux(ns, objectId, undefined, { removedTags: [], deletedAtMs: cleanMeta.lifecycle === 'deleted_tombstone' ? Date.now() : null, mergeConflicts: [] });
+        } else {
+          if (cleanMeta.aclOverrideRef) {
+            const g = this.db.raw.prepare('SELECT 1 AS x FROM object_grants WHERE object_key = ?').get(cleanMeta.aclOverrideRef);
+            if (!g) delete cleanMeta.aclOverrideRef;
+          }
+          this.saveObjectAclAux(ns, objectId, null, { removedTags: [], deletedAtMs: cleanMeta.lifecycle === 'deleted_tombstone' ? Date.now() : null, mergeConflicts: [] });
         }
         this.saveMetaTx(cleanMeta);
-        this.saveObjectAclAux(ns, objectId, null, { removedTags: [], deletedAtMs: cleanMeta.lifecycle === 'deleted_tombstone' ? Date.now() : null, mergeConflicts: [] });
-        this.commitManifestTx(ns);
+        if (!input.deferCommit) this.commitManifestIfAuthority(ns);
         return 'inserted';
       }
 
       const localHead = localMeta.headVersionId;
       const remoteHead = input.meta.headVersionId || cleanHeadFallback(versions);
       if (!remoteHead || localHead === remoteHead) {
-        if (insertedVersions > 0) this.commitManifestTx(ns);
+        if (aclSpec) {
+          const updatedMeta: PigObjectMeta = { ...localMeta };
+          this.persistObjectAclSpecTx(ns, objectId, aclSpec, updatedMeta);
+          updatedMeta.updatedAtHlc = this.nowHlc();
+          this.saveMetaTx(updatedMeta);
+        }
+        if (!input.deferCommit && (insertedVersions > 0 || aclProvided)) this.commitManifestIfAuthority(ns);
         return 'noop';
       }
 
@@ -3023,6 +4091,13 @@ export class DataCore {
       };
 
       if (isAncestor(remoteHead, localHead)) {
+        if (aclSpec) {
+          const updatedMeta: PigObjectMeta = { ...localMeta };
+          this.persistObjectAclSpecTx(ns, objectId, aclSpec, updatedMeta);
+          updatedMeta.updatedAtHlc = this.nowHlc();
+          this.saveMetaTx(updatedMeta);
+          if (!input.deferCommit) this.commitManifestIfAuthority(ns);
+        }
         return 'local_ahead';
       }
 
@@ -3038,19 +4113,34 @@ export class DataCore {
           tags: input.meta.tags ?? localMeta.tags,
           updatedAtHlc: this.nowHlc(),
         };
+        if (aclSpec) {
+          this.persistObjectAclSpecTx(ns, objectId, aclSpec, nextMeta);
+        } else if (input.meta.aclOverrideRef) {
+          const g = this.db.raw.prepare('SELECT 1 AS x FROM object_grants WHERE object_key = ?').get(input.meta.aclOverrideRef);
+          if (!g) nextMeta.aclOverrideRef = undefined;
+        }
         if (!nextMeta.conflictAlternatives) nextMeta.conflictAlternatives = undefined;
         this.saveMetaTx(nextMeta);
-        this.commitManifestTx(ns);
+        if (!input.deferCommit) this.commitManifestIfAuthority(ns);
         return 'fast_forwarded';
       }
 
       if (!byId.has(remoteHead)) {
         return 'noop';
       }
+      if (input.deferMerge) {
+        return 'local_ahead';
+      }
       const merged = this.mergeObject(objectId, localHead, remoteHead, {
         namespace: ns,
         message: 'data-core sync three-way merge',
       });
+      if (aclSpec) {
+        const m = this.getMeta(ns, objectId)!;
+        this.persistObjectAclSpecTx(ns, objectId, aclSpec, m);
+        this.saveMetaTx(m);
+        if (!input.deferCommit) this.commitManifestIfAuthority(ns);
+      }
       return merged.conflictStatus === 'conflicted' ? 'conflicted' : 'merged';
     });
 
@@ -3082,7 +4172,7 @@ export class DataCore {
   indexObject(
     target: string | PigObjectMeta | { namespace: string; objectId: string },
     opts?: string | { namespace?: string; embeddingModelId?: string },
-  ): { indexed: boolean; versionId?: string; chunks?: number; pending?: boolean } {
+  ): { indexed: boolean; versionId?: string; chunks?: number; pending?: boolean; conflicted?: boolean } {
     const namespace = typeof opts === 'string' ? opts : opts?.namespace;
     let objectId: string;
     if (typeof target === 'string') objectId = target;
@@ -3106,6 +4196,14 @@ export class DataCore {
     return this.searchIndex.getStatus();
   }
 
+  async flushPendingEmbeddings(): Promise<void> {
+    return this.searchIndex.flushPendingEmbeddings();
+  }
+
+  async flushIndexWrites(): Promise<void> {
+    return this.searchIndex.flushPendingEmbeddings();
+  }
+
   search(opts: {
     namespace?: string;
     query?: string;
@@ -3115,6 +4213,8 @@ export class DataCore {
     embedding?: Float32Array | number[];
     embeddingModelId?: string;
     includeStale?: boolean;
+    includeConflicted?: boolean;
+    requireCaller?: boolean;
   }): SearchHit[] {
     const query = opts?.query ?? opts?.text ?? '';
     return this.searchIndex.search({ ...opts, query });
@@ -3143,7 +4243,14 @@ export class DataCore {
 
     const v = this.getVersion(meta.namespace, meta.objectId, meta.headVersionId);
     if (meta.carrier === 'record_set') {
-      const recText = v ? JSON.stringify(v.payloadRef) : '';
+      let recText = '';
+      try {
+        const pr = v?.payloadRef as RecordPayloadRef | undefined;
+        const rec = pr && this.opts.recordResolver ? this.opts.recordResolver(pr) : (pr ?? v?.payloadRef);
+        recText = JSON.stringify(rec) ?? '';
+      } catch {
+        recText = v ? JSON.stringify(v.payloadRef) : '';
+      }
       return { text: `${metaText} ${recText}`.trim(), pendingFetch: false };
     }
     if (isTextMime(meta.mimeType) || meta.kind === 'note' || meta.kind === 'document') {

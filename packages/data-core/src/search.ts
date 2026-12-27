@@ -8,6 +8,7 @@ export interface SearchHost {
   readonly dir: string;
   readonly nodeId: string;
   readonly defaultPrincipal: string;
+  readonly defaultEmbeddingModelId?: string;
   activeIndexEpoch: number;
   embedFn?: (texts: string[], modelId?: string) => Promise<number[][]> | number[][];
   listNamespaces(): string[];
@@ -40,6 +41,8 @@ export class SearchIndexManager {
   readonly searchRoot: string;
   private handles = new Map<string, SqliteDb>();
   private host: SearchHost;
+  private pendingEmbeddings = new Set<Promise<void>>();
+  private closed = false;
 
   constructor(host: SearchHost) {
     this.host = host;
@@ -129,24 +132,51 @@ CREATE TABLE IF NOT EXISTS index_meta(
     return chunks;
   }
 
+  private removeVectorsForObject(db: SqliteDb, objectId: string): void {
+    try {
+      const tables = db.raw
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'embeddings_%'")
+        .all() as Array<{ name: string }>;
+      for (const t of tables) {
+        db.raw.prepare(`DELETE FROM ${t.name} WHERE object_id = ?`).run(objectId);
+      }
+    } catch {
+      // best-effort cleanup of derived vectors
+    }
+  }
+
   private writeObjectChunks(db: SqliteDb, meta: PigObjectMeta, text: string, modelId?: string): number {
+    const effectiveModelId = modelId ?? this.host.defaultEmbeddingModelId;
     const versionId = meta.headVersionId;
     const pieces = this.chunkText(text);
     const tokenizedPieces = pieces.map((p) => tokenizeForFts(p));
-    let vectors: number[][] | null = null;
+    let vectors: Array<number[] | Float32Array> | null = null;
+    let pendingVectorsPromise: Promise<unknown> | null = null;
     let modelTable: string | null = null;
-    if (modelId && this.host.embedFn) {
+
+    if (effectiveModelId && this.host.embedFn) {
       try {
-        const res = this.host.embedFn(pieces, modelId);
-        if (Array.isArray(res)) vectors = res;
+        const res = this.host.embedFn(pieces, effectiveModelId);
+        if (Array.isArray(res)) {
+          vectors = res as Array<number[] | Float32Array>;
+        } else if (res && typeof (res as Promise<unknown>).then === 'function') {
+          pendingVectorsPromise = Promise.resolve(res);
+        }
       } catch {
         vectors = null;
+        pendingVectorsPromise = null;
       }
-      if (vectors) modelTable = this.ensureModelTable(db, modelId);
+      if (vectors || pendingVectorsPromise) modelTable = this.ensureModelTable(db, effectiveModelId);
     }
+
     db.tx(() => {
       db.raw.prepare('DELETE FROM chunks WHERE object_id = ?').run(meta.objectId);
       db.raw.prepare('DELETE FROM chunks_fts WHERE object_id = ?').run(meta.objectId);
+      if (modelTable) {
+        db.raw.prepare(`DELETE FROM ${modelTable} WHERE object_id = ?`).run(meta.objectId);
+      } else {
+        this.removeVectorsForObject(db, meta.objectId);
+      }
       const insChunk = db.raw.prepare(
         'INSERT INTO chunks(object_id, namespace, indexed_version_id, chunk_id, text, tokenized, ordinal) VALUES (?, ?, ?, ?, ?, ?, ?)',
       );
@@ -158,18 +188,67 @@ CREATE TABLE IF NOT EXISTS index_meta(
         const cid = `${meta.objectId}#${i}`;
         insChunk.run(meta.objectId, meta.namespace, versionId, cid, pieces[i], tokenizedPieces[i], i);
         insFts.run(tokenizedPieces[i], meta.objectId, cid);
-        if (insVec && vectors && vectors[i] && modelId) {
-          insVec.run(cid, meta.objectId, modelId as string, JSON.stringify(vectors[i]));
+        const vec = vectors?.[i];
+        if (insVec && vec && effectiveModelId) {
+          const arr = vec instanceof Float32Array ? Array.from(vec) : vec;
+          if (Array.isArray(arr)) insVec.run(cid, meta.objectId, effectiveModelId, JSON.stringify(arr));
         }
       }
       db.raw
         .prepare('INSERT OR REPLACE INTO index_meta(key, value) VALUES (?, ?)')
         .run(`indexed_version:${meta.objectId}`, versionId);
     });
+
+    if (pendingVectorsPromise && effectiveModelId) {
+      const mId = effectiveModelId;
+      const chunkIds = pieces.map((_, i) => `${meta.objectId}#${i}`);
+      const task: Promise<void> = pendingVectorsPromise
+        .then((raw) => {
+          if (this.closed || !Array.isArray(raw) || raw.length === 0) return;
+          db.tx(() => {
+            const tbl = this.ensureModelTable(db, mId);
+            const insVec = db.raw.prepare(
+              `INSERT OR REPLACE INTO ${tbl}(chunk_id, object_id, model_id, vector_json) VALUES (?, ?, ?, ?)`,
+            );
+            for (let i = 0; i < chunkIds.length; i++) {
+              const v = raw[i] as number[] | Float32Array | undefined;
+              if (!v) continue;
+              const arr = v instanceof Float32Array ? Array.from(v) : Array.isArray(v) ? v : null;
+              if (!arr) continue;
+              const row = db.raw
+                .prepare('SELECT object_id FROM chunks WHERE chunk_id = ?')
+                .get(chunkIds[i]) as { object_id?: string } | undefined;
+              if (row?.object_id === meta.objectId) {
+                insVec.run(chunkIds[i], meta.objectId, mId, JSON.stringify(arr));
+              }
+            }
+          });
+        })
+        .catch(() => {
+          // Embedding failure never corrupts FTS or creates unhandled rejections.
+        })
+        .finally(() => {
+          this.pendingEmbeddings.delete(task);
+        });
+      this.pendingEmbeddings.add(task);
+    }
+
     return pieces.length;
   }
 
-  indexObject(objectId: string, namespace?: string, opts?: { embeddingModelId?: string }): { indexed: boolean; versionId?: string; chunks?: number; pending?: boolean } {
+  /** Wait for all outstanding async embedding vector writes to commit to SQLite. */
+  async flushPendingEmbeddings(): Promise<void> {
+    while (this.pendingEmbeddings.size > 0) {
+      await Promise.all([...this.pendingEmbeddings]);
+    }
+  }
+
+  /** Alias used by preflight / shutdown hooks. */
+  async flushIndexWrites(): Promise<void> {
+    return this.flushPendingEmbeddings();
+  }
+
+  indexObject(objectId: string, namespace?: string, opts?: { embeddingModelId?: string }): { indexed: boolean; versionId?: string; chunks?: number; pending?: boolean; conflicted?: boolean } {
     let meta: PigObjectMeta | null = namespace ? this.host.getObjectMeta(namespace, objectId) : null;
     if (!meta) {
       for (const ns of this.host.listNamespaces()) {
@@ -203,6 +282,7 @@ CREATE TABLE IF NOT EXISTS index_meta(
     db.tx(() => {
       db.raw.prepare('DELETE FROM chunks WHERE object_id = ?').run(objectId);
       db.raw.prepare('DELETE FROM chunks_fts WHERE object_id = ?').run(objectId);
+      this.removeVectorsForObject(db, objectId);
     });
   }
 
@@ -379,7 +459,12 @@ CREATE TABLE IF NOT EXISTS index_meta(
     embedding?: Float32Array | number[];
     embeddingModelId?: string;
     includeStale?: boolean;
+    includeConflicted?: boolean;
+    requireCaller?: boolean;
   }): SearchHit[] {
+    if (opts?.requireCaller === true && (opts.caller === undefined || opts.caller === null)) {
+      return [];
+    }
     const query = opts?.query ?? '';
     const ftsQuery = buildFtsQuery(query);
     if (!ftsQuery) return [];
@@ -495,6 +580,8 @@ CREATE TABLE IF NOT EXISTS index_meta(
       const meta = this.host.getObjectMeta(c.namespace, c.objectId);
       // Real-time manifest meta lifecycle + ACL + current headVersionId checks (never trust index).
       if (!meta || meta.lifecycle !== 'active') continue;
+      const isConflicted = meta.conflictStatus === 'conflicted';
+      if (isConflicted && !opts.includeConflicted) continue;
       if (!this.host.checkAccess(principal, c.namespace, c.objectId, 'read')) continue;
       if (meta.headVersionId !== c.indexedVersionId) {
         if (!opts.includeStale) continue;
@@ -518,12 +605,20 @@ CREATE TABLE IF NOT EXISTS index_meta(
         logicalPath: meta.logicalPath,
         ...(title !== undefined ? { title } : {}),
         meta,
+        ...(isConflicted
+          ? {
+              conflict: true,
+              conflictStatus: 'conflicted' as const,
+              conflictWarning: `Object ${meta.objectId} has unresolved merge conflicts — do not treat content as established fact.`,
+            }
+          : {}),
       });
     }
     return hits;
   }
 
   closeAll(): void {
+    this.closed = true;
     for (const db of this.handles.values()) {
       try {
         db.close();

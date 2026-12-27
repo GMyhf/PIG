@@ -189,16 +189,16 @@ describe('DataCore — Blob, ObjectId/VersionId, ObjectRef, ACL', () => {
     expect(core.checkAccess('stranger', 'nsA', aDoc.objectId, 'read')).toBe(false);
 
     // Override cannot broaden private namespace to public or non-member principals.
-    expect(() => core.setObjectAcl(aDoc.objectId, { isPublic: true })).toThrowError(expect.objectContaining({ code: 'PIG_FORBIDDEN' }));
-    expect(() => core.setObjectAcl(aDoc.objectId, { allowedPrincipals: ['alice', 'stranger'] })).toThrowError(
+    expect(() => core.setObjectAcl(aDoc.objectId, { isPublic: true }, { actor: 'alice' })).toThrowError(expect.objectContaining({ code: 'PIG_FORBIDDEN' }));
+    expect(() => core.setObjectAcl(aDoc.objectId, { allowedPrincipals: ['alice', 'stranger'] }, { actor: 'alice' })).toThrowError(
       expect.objectContaining({ code: 'PIG_FORBIDDEN' }),
     );
     expect(() => core.createObject({ namespace: 'nsA', logicalPath: '/bad.md', kind: 'note', data: 'x', acl: { allowedPrincipals: ['eve_outsider'] } }, 'alice')).toThrowError(
       expect.objectContaining({ code: 'PIG_FORBIDDEN' }),
     );
 
-    // Tightening override to only alice: passes; bob loses access on this object only.
-    core.setObjectAcl(aDoc.objectId, { allowedPrincipals: ['alice'] });
+    // Tightening override to only alice (explicit namespace admin actor): passes; bob loses access on this object only.
+    core.setObjectAcl(aDoc.objectId, { allowedPrincipals: ['alice'] }, { actor: 'alice' });
     expect(core.checkAccess('bob', 'nsA', aDoc.objectId, 'read')).toBe(false);
     expect(() => core.readObject(makeFloatingRef('nsA', aDoc.objectId), { caller: 'bob' })).toThrowError(
       expect.objectContaining({ code: 'PIG_FORBIDDEN' }),
