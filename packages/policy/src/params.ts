@@ -1,15 +1,17 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { canonicalJsonStringify, sha256Hex } from '@pig/storage';
 
 export interface NormalizeParamsOptions {
+  /** 默认 true：存在的路径解析 realpath 防软链 TOCTOU；不存在路径保留原始形态。 */
   resolvePaths?: boolean;
+  /** 展示/落库脱敏用：剔除 URL userinfo（默认 false：哈希绑定完整规范化 userinfo）。 */
+  redactUserInfo?: boolean;
 }
 
 const PATH_KEY_RE = /(path|filepath|dir|directory|folder|filename|file)$/i;
 const URL_KEY_RE = /(url|uri|origin|endpoint)$/i;
 
-function normalizeUrlString(value: string): string {
+function normalizeUrlString(value: string, redactUserInfo = false): string {
   try {
     const u = new URL(value);
     u.protocol = u.protocol.toLowerCase();
@@ -17,8 +19,10 @@ function normalizeUrlString(value: string): string {
     if ((u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80')) {
       u.port = '';
     }
-    u.username = '';
-    u.password = '';
+    if (redactUserInfo) {
+      u.username = '';
+      u.password = '';
+    }
     return u.toString();
   } catch {
     return value.normalize('NFC');
@@ -30,31 +34,34 @@ function normalizePathString(value: string, resolvePaths: boolean): string {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) {
     return normalizeUrlString(value);
   }
-  let out: string;
+  let out = value;
+  let resolvedReal = false;
   if (resolvePaths) {
     try {
       out = fs.realpathSync(value);
+      resolvedReal = true;
     } catch {
-      out = path.resolve(value);
+      // 不存在的路径保持原值（仅做分隔符与 NFC 归一），避免把相对路径意外转成 cwd 绝对路径。
+      out = value;
     }
-  } else {
-    out = value;
   }
   out = out.normalize('NFC').replace(/\\/g, '/');
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && resolvedReal) {
     out = out.toLowerCase();
   }
   return out;
 }
 
 export function normalizeParamsInternal(params: unknown, opts?: NormalizeParamsOptions, keyHint?: string): unknown {
-  const resolvePaths = opts?.resolvePaths ?? false;
+  const resolvePaths = opts?.resolvePaths ?? true;
   if (params === null || params === undefined) return params ?? null;
   if (typeof params === 'string') {
     const nfc = params.normalize('NFC');
-    if (/^https?:\/\//i.test(nfc)) return normalizeUrlString(nfc);
-    if (resolvePaths && keyHint && PATH_KEY_RE.test(keyHint)) return normalizePathString(nfc, true);
-    if (keyHint && URL_KEY_RE.test(keyHint) && nfc.includes('://')) return normalizeUrlString(nfc);
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(nfc) && URL_KEY_RE.test(keyHint ?? '')) {
+      return normalizeUrlString(nfc, opts?.redactUserInfo);
+    }
+    if (/^https?:\/\//i.test(nfc)) return normalizeUrlString(nfc, opts?.redactUserInfo);
+    if (keyHint && PATH_KEY_RE.test(keyHint)) return normalizePathString(nfc, resolvePaths);
     return nfc;
   }
   if (typeof params === 'number') {
@@ -88,7 +95,7 @@ export function normalizeParams(params: unknown, opts?: NormalizeParamsOptions):
 }
 
 export function canonicalParamsHash(params: unknown, opts?: NormalizeParamsOptions): string {
-  return sha256Hex(canonicalJsonStringify(normalizeParams(params, opts)));
+  return sha256Hex(canonicalJsonStringify(normalizeParams(params, { ...opts, redactUserInfo: false })));
 }
 
 const KNOWN_NUMERIC_KEYS = new Set([
