@@ -232,7 +232,8 @@ function resolveReqCaller(
   const hdrRaw = req.headers ? (req.headers['x-pig-principal'] ?? req.headers['X-PIG-Principal']) : undefined;
   const hdr = Array.isArray(hdrRaw) ? String(hdrRaw[0] ?? '') : hdrRaw !== undefined ? String(hdrRaw) : '';
   const b = req.body && typeof req.body === 'object' ? (req.body.principal ?? (typeof req.body.caller === 'string' ? req.body.caller : undefined)) : undefined;
-  const v = q || hdr || (typeof b === 'string' && b ? b : undefined) || req.principal;
+  // Server-injected verified principal (req.principal) always takes precedence over client-supplied query/header/body values.
+  const v = req.principal || q || hdr || (typeof b === 'string' && b ? b : undefined);
   return v && String(v).length > 0 ? String(v) : undefined;
 }
 

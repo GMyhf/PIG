@@ -136,6 +136,15 @@ function makeDeviceCaller(devAuth: any): Record<string, unknown> {
   };
 }
 
+function resolveHttpDataPrincipal(req: http.IncomingMessage, isLoopback: boolean, requestedCaller?: unknown): string | undefined {
+  const nodeId = (req as any)._pigNodeAuth?.nodeId;
+  if (nodeId) return 'core';
+  const deviceId = (req as any)._pigDeviceAuth?.deviceId;
+  if (deviceId) return `device:${deviceId}`;
+  if (isLoopback) return requestedCaller ? String(requestedCaller) : undefined;
+  return 'unauthenticated-remote';
+}
+
 function writeSseResyncError(res: http.ServerResponse, code: string, message: string): void {
   if (res.writableEnded || res.destroyed) return;
   res.statusCode = 200;
@@ -309,7 +318,9 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           try { parsedBody = JSON.parse(rawSync); } catch { throw new PigException('PIG_INVALID_ARGUMENT', '同步请求 body 不是合法 JSON'); }
         }
         const syncHandler = createSyncHttpHandler(runtime.data);
-        const out = await syncHandler({ method, url: req.url || pathname, body: parsedBody });
+        // Authenticated SAS peer nodes act as the trusted grid 'core' principal for shared namespaces; never trust query/body principal spoofing.
+        const syncPrincipal = v.nodeId ? 'core' : undefined;
+        const out = await syncHandler({ method, url: req.url || pathname, body: parsedBody, headers: req.headers as Record<string, unknown>, principal: syncPrincipal });
         sendJson(res, out.status, out.body);
         return;
       }
@@ -428,15 +439,17 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         if (input.data === undefined && input.payload === undefined && input.carrier !== 'record_set') {
           input.data = '';
         }
-        const meta = runtime.data.createObject(input as any, actor);
+        const meta = runtime.data.createObject(input as any, resolveHttpDataPrincipal(req, isLoopback, actor));
         sendJson(res, 200, { ...meta, ref: makeFloatingRef(meta.namespace, meta.objectId) });
         return;
       }
       if (method === 'GET' && pathname === '/v1/data/object') {
         const ref = url.searchParams.get('ref');
         if (!ref) throw new PigException('PIG_INVALID_ARGUMENT', 'query parameter ref is required');
+        const callerPrincipal = resolveHttpDataPrincipal(req, isLoopback, url.searchParams.get('caller'));
         const result = runtime.data.readObject(ref, {
-          ...(url.searchParams.get('caller') ? { caller: url.searchParams.get('caller') } : {}),
+          ...(callerPrincipal ? { caller: callerPrincipal } : {}),
+          ...(callerPrincipal || !isLoopback ? { verifyAcl: true } : {}),
         });
         const { data, ...rest } = result;
         sendJson(res, 200, {
@@ -447,7 +460,8 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       }
       if (method === 'POST' && pathname === '/v1/data/search') {
         const body = await readJsonBody(req);
-        const out = await Promise.resolve(runtime.data.search(body as any));
+        const searchCaller = resolveHttpDataPrincipal(req, isLoopback, body.caller ?? body.principal);
+        const out = await Promise.resolve(runtime.data.search({ ...body, ...(searchCaller ? { caller: searchCaller } : {}) } as any));
         const results = Array.isArray(out) ? out : ((out as any)?.results ?? (out as any)?.items ?? []);
         sendJson(res, 200, { ok: true, results, items: results });
         return;
