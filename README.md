@@ -1,6 +1,7 @@
 # PIG — Personal Intelligence Grid
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![CI](https://github.com/Very12345/PIG/actions/workflows/ci.yml/badge.svg)](https://github.com/Very12345/PIG/actions/workflows/ci.yml)
 
 PIG（Personal Intelligence Grid，个人智能网格）是一个跨设备、模块化、能源感知、离线自治并具备受控自我演进能力的个人智能基础设施。它把多台设备组织为独立协同的 **Node**，通过统一的 **18 个 Core**、可组合 **Unit**、外部 **Connector** 与沙箱化 **Plugin** 接入模型、数据、长期记忆、权限和工作流。
 
@@ -342,7 +343,7 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 6. **Calc / Energy / 离线与工作流**：PowerSnapshot 缺失标 `unknown`、保守区间估算与账本预留、六层优先级与 L2 LLM 排序真实注入、OfflinePreflight 9 项检查与 ADR-0038 Task 票；Workflow 持久状态机、租约续约 fencing、检查点 Pin、外部副作用超时/丢失标 `uncertain` 并暂停等待人工核对（绝不盲重发）；跨机 `compute.code.exec` 真实执行与超时树杀。
 7. **插件生态与场景桥接**：6 个官方插件（speech-suite、feishu、email、ics-calendar、rss-reader、web-clipper）真实协议实现与安全修正；15 个场景在 `/console` 场景 Studio 与 CLI 可统一调度，诚实区分 `autonomous_full` 与替代/夹具模式。
 8. **多端与桌宠**：Web 控制台（Core 拓扑/内部视图/实时配置、插件市场）、移动/平板 PWA（quad3 壳、语音输入与通话、SAS 配对）、Windows 桌面四足/分层小猪与 3D 查看器；Android Debug APK 可真实 Gradle 编译，HarmonyOS 未签名 HAP 可脚本编译。
-9. **最近一次完整全量官方验收**：`verify-all.mjs` 结果 `ok: true`（build 0、typecheck 0、Vitest **667 通过 / 0 失败 / 0 跳过**、CLI 冒烟 0），报告见 `docs/impl/verification-report.json`。该结果是特定执行时刻的快照（此后对 DSH Go Host 事件解析、UI 与文档的增量改动已通过对应针对性测试集与类型检查），最新改动请以重新运行 `node scripts/verify-all.mjs` 的结果为准。
+9. **最近一次完整全量官方验收与 CI**：合并外部贡献 PR #1、#2 后的 `main`（`180b79a`）在 Windows 上运行 `verify-all.mjs` 结果为 `ok: true`（build 0、typecheck 0、lint-imports 0、Vitest **681 通过 / 0 失败 / 0 跳过**、CLI 冒烟 0），报告见 `docs/impl/verification-report.json`；GitHub Actions CI（Ubuntu 核心测试子集）已在云端首次运行通过（`success`）。后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果与最新 CI 状态为准。
 
 ---
 

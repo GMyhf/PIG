@@ -64,6 +64,16 @@ node scripts/audit-adr.mjs --json # ADR 静态审计（--json 只写 stdout，�
 
 ## 3. 可认领的待开发任务包（可直接修改并提 PR）
 
+> **最新状态（PR #1、#2 已合并入 `main`）**：以下任务**已完成并合并，请勿重复认领**：
+> - **T-01（Workflow 同层并发）** ✅ 已合并（PR #2）
+> - **T-03（SSE 续流与断线重连一致性）** ✅ 已合并（PR #2，保持原 `attempt_id` 契约下的连接连续与 `lastSeq` 回放）
+> - **T-04（流式 `.part` blob 同步与断点续传）** ✅ 主体已合并（PR #2；剩余可做的可选项仅为超大规模下 256 桶增量清单优化）
+> - **T-11（Keychain Vault 桥）** 的 **macOS Keychain 部分** ✅ 已合并（PR #1）；**Linux Secret Service（`secret-tool`）子任务仍可认领**
+> - **T-12（CI 与跨平台测试）** 的**首版 Ubuntu CI** ✅ 已合并（PR #1）；剩余的 **“清理测试硬编码盘符路径、开启 macOS/Windows CI 矩阵”** 仍可认领（见下方补充任务 T-15）
+>
+> **仍可认领的主线任务**：T-02、T-05、T-06、T-07、T-08、T-09、T-10、T-14、T-13（以及 T-11 的 Linux 部分、T-15）。
+> 认领前建议先拉最新 `main`（`git pull --ff-only origin main`），分支必须从最新 `main` 切出。
+
 > 认领规则：每个任务独立一个分支（建议 `feat/tXX-简短描述`），**一个 PR 只做一个任务**（小任务 S 约 0.5~1 天，M 约 1~3 天，L 约 3~7 天净工作量）。所有 PR 必须附带新增测试并通过 `pnpm build`、`pnpm typecheck`、`pnpm lint:imports` 以及相关测试文件；纯前端改动请附无头 Chrome/Edge 截图或测试断言证明无控制台报错。
 
 ### P1 优先级（核心机制与体验深水区）
@@ -155,6 +165,12 @@ node scripts/audit-adr.mjs --json # ADR 静态审计（--json 只写 stdout，�
 - **建议范围**：`packages/policy/`（撤销存储与同步消息）+ `packages/runtime/src/events`/`node-runtime.ts` 同步钩子（只做撤销 gossip 子集也可独立成 PR，在 PR 标题注明范围）。
 - **要求**：SAS 互信节点间同步撤销令牌 ID/序列号与吊销时间，带签名防伪造撤销攻击（不能任意广播撤销别人的正常票造成 DoS——必须验证只有签发者或具备权限主体能吊销）；持久化重启不丢；收到旧乱序撤销消息幂等。
 - **验收标准**：双节点测试：A 吊销一张跨机票后，B 收到同步且用该票调用被拒；非签发者伪造吊销消息被拒绝；重启后吊销依然生效。
+
+#### T-15 测试硬编码路径清理与扩展 GitHub Actions 矩阵（good first issue / S）
+- **背景**：首版 CI（PR #1）目前仅覆盖 `ubuntu-latest` 的核心子集；仓库部分测试仍有开发机盘符探测路径（如 `tests/new-model-pipeline.test.ts` 的 `D:/Code/anaconda/python.exe`）。
+- **建议范围**：相关测试文件与 `.github/workflows/ci.yml`（**注意：修改前先确认首版 Ubuntu CI 已在 GitHub Actions 上跑绿**）。
+- **要求**：将盘符硬编码改为环境变量（如 `PIG_PYTHON`）+ `python3`/`python` PATH 探测（保留 Windows 上现有可用候选）；实测通过后把 CI 增加 `windows-latest` 或 `macos-latest` 的已验证测试子集（可先跑与 Ubuntu 相同的核心子集，不要未实测直接开三平台全量 `pnpm test`）。
+- **验收标准**：本地对应测试通过且无不必要的 skip 增加；PR 中附 CI 运行结果说明（若 fork PR 需维护者批准 workflow 运行，在评论里提醒维护者批准）。
 
 ---
 
