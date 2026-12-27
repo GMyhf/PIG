@@ -3,6 +3,8 @@
  * 仅使用 node: 内置模块。
  */
 import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export function parseWavPcm16(buffer) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
@@ -81,6 +83,68 @@ export function encodeWavPcm16(pcmBuffer, sampleRate = 16000, numChannels = 1) {
   header.write('data', 36, 'ascii');
   header.writeUInt32LE(pcm.length, 40);
   return Buffer.concat([header, pcm]);
+}
+
+/**
+ * 拼接多段 16-bit PCM WAV（解析各自 RIFF fmt / data chunk，要求采样率/声道/位深一致），
+ * 重新生成唯一合法的 RIFF/WAVE 头（正确的 RIFF size 与 data chunk size）。
+ */
+export function concatWavPcm16(wavBuffers) {
+  const list = Array.isArray(wavBuffers) ? wavBuffers : [];
+  if (!list.length) throw new Error('concatWavPcm16 需要至少一段 WAV');
+  let sampleRate = 0;
+  let numChannels = 0;
+  const pcms = [];
+  for (const b of list) {
+    const parsed = parseWavPcm16(Buffer.isBuffer(b) ? b : Buffer.from(b));
+    if (parsed.bitsPerSample !== 16) throw new Error(`concatWavPcm16 仅支持 PCM16（收到 ${parsed.bitsPerSample} bit）`);
+    if (!sampleRate) {
+      sampleRate = parsed.sampleRate;
+      numChannels = parsed.numChannels;
+    } else if (parsed.sampleRate !== sampleRate || parsed.numChannels !== numChannels) {
+      throw new Error(`concatWavPcm16 WAV 参数不一致：${parsed.sampleRate}Hz/${parsed.numChannels}ch 与 ${sampleRate}Hz/${numChannels}ch 不一致`);
+    }
+    pcms.push(Buffer.from(parsed.pcmBytes));
+  }
+  const total = Buffer.concat(pcms);
+  return encodeWavPcm16(total, sampleRate, numChannels);
+}
+
+/**
+ * 校验用户传入的 wavPath 不是敏感凭据/配置文件，且扩展名为 .wav/.wave。
+ * 防止 read_only 转写能力被用于读取 node-identity.json、vault/ 或 .env 私钥文件。
+ */
+export function assertSafeAudioPath(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw Object.assign(new Error('wavPath 必须为非空字符串'), { code: 'PIG_INVALID_ARGUMENT' });
+  }
+  const abs = path.resolve(filePath);
+  const norm = abs.replace(/\\/g, '/').toLowerCase();
+  const base = path.basename(abs).toLowerCase();
+  if (norm.split('/').includes('vault') || norm.endsWith('/vault')) {
+    throw Object.assign(new Error('禁止通过 wavPath 访问 vault 凭据目录'), { code: 'PIG_FORBIDDEN' });
+  }
+  if (
+    base === 'node-identity.json' || base === '.env' || base.startsWith('.env.') ||
+    base.endsWith('.pem') || base.endsWith('.key') || base.endsWith('.p12') || base.endsWith('.pfx') ||
+    base === 'id_rsa' || base === 'id_ed25519' || base === 'credentials'
+  ) {
+    throw Object.assign(new Error(`禁止通过 wavPath 读取敏感文件（${base}）`), { code: 'PIG_FORBIDDEN' });
+  }
+  const ext = path.extname(abs).toLowerCase();
+  if (ext !== '.wav' && ext !== '.wave') {
+    throw Object.assign(new Error(`wavPath 扩展名必须是音频 .wav 文件（收到 ${ext || '(无扩展名)'}）`), { code: 'PIG_INVALID_ARGUMENT' });
+  }
+  return abs;
+}
+
+export function readSafeWavFile(filePath) {
+  const abs = assertSafeAudioPath(filePath);
+  const buf = fs.readFileSync(abs);
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    throw Object.assign(new Error('wavPath 文件不是有效的 RIFF/WAVE 音频'), { code: 'PIG_INVALID_ARGUMENT' });
+  }
+  return buf;
 }
 
 /**

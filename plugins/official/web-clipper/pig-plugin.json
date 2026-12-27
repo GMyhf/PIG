@@ -7,24 +7,42 @@
   "deliveryClass": "official_plugin",
   "description": "抓取网页并剔除脚本与导航噪音提取干净正文，自动归档 Markdown 到 DataCore 并支持带来源摘要。",
   "defaultEnabled": true,
-  "permissions": ["network:external", "vault:write"],
+  "permissions": [
+    "network:external",
+    "vault:write",
+    "data:write"
+  ],
   "configSchema": [
-    { "key": "namespace", "label": "DataCore 归档命名空间", "type": "string", "default": "knowledge", "help": "剪藏正文 Markdown 写入的 DataCore namespace" }
+    {
+      "key": "namespace",
+      "label": "DataCore 归档命名空间",
+      "type": "string",
+      "default": "knowledge",
+      "help": "剪藏正文 Markdown 写入的 DataCore namespace"
+    }
   ],
   "capabilities": [
     {
       "capabilityId": "web.extract",
       "script": "adapters/extract.mjs",
-      "riskClass": "read_only",
+      "riskClass": "local_write",
       "description": "提取网页干净正文并归档 Markdown 到 DataCore（归档失败不阻断返回）",
       "timeoutMs": 30000,
-      "defaultConfig": { "namespace": "knowledge" },
+      "defaultConfig": {
+        "namespace": "knowledge"
+      },
       "inputSchema": {
         "type": "object",
         "properties": {
-          "url": { "type": "string" },
-          "html": { "type": "string" },
-          "namespace": { "type": "string" }
+          "url": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          }
         }
       }
     },
@@ -38,8 +56,12 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "url": { "type": "string" },
-          "html": { "type": "string" }
+          "url": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          }
         }
       }
     }

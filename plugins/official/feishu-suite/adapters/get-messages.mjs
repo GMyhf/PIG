@@ -15,11 +15,14 @@ export async function run(input = {}, ctx = {}) {
   const body = await feishuApiRequest(cfg, ctx, {
     method: 'GET',
     path: '/im/v1/messages',
-    query: { container_id_type: 'chat', container_id: chatId, page_size: limit },
+    query: { container_id_type: 'chat', container_id: chatId, page_size: limit, sort_type: 'ByCreateTimeDesc' },
     token,
     input: { ...input, appSecret },
   });
-  const rawItems = Array.isArray(body.data?.items) ? body.data.items : [];
+  const rawItems = (Array.isArray(body.data?.items) ? body.data.items : [])
+    .slice()
+    .sort((a, b) => (Number(b?.create_time || 0) - Number(a?.create_time || 0)))
+    .slice(0, limit);
   const items = rawItems.map((m) => {
     const rawContent = m.body?.content ?? m.content ?? '';
     let summary = '';

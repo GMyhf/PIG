@@ -11,7 +11,7 @@ export async function run(input = {}, ctx = {}) {
   const res = await sendSmtp({
     host: c.smtpHost,
     port: c.smtpPort,
-    secure: c.secure,
+    secure: c.smtpSecure,
     user: c.user,
     pass: c.pass,
     from: c.from || c.user,
@@ -20,6 +20,9 @@ export async function run(input = {}, ctx = {}) {
     subject: input.subject || '',
     text: input.text ?? '',
     html: input.html,
+    allowPlaintextAuth: c.allowPlaintextAuth,
+    requireStarttls: c.requireStarttls,
+    rejectUnauthorized: c.rejectUnauthorizedSmtp,
     timeoutMs: Number(input.timeoutMs || cfg.timeoutMs || 20000),
   });
   return {

@@ -10,13 +10,32 @@ export function notConfiguredError(message, missing = []) {
 }
 
 export function getFetch(ctx) {
-  const f = ctx?.services?.fetch;
-  if (typeof f === 'function') return (url, init) => f(url, init);
-  return (url, init) => globalThis.fetch(url, init);
+  // 直连 global fetch 并禁止自动跟随 3xx，避免 app_secret / Bearer token 被重定向转发到第三方主机；
+  // 同时支持本地回环模拟服务器（不依赖 ctx.services.fetch 的回环白名单策略）。
+  return (url, init = {}) => globalThis.fetch(url, { ...init, redirect: 'manual' });
+}
+
+export function isLoopbackUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h.startsWith('127.');
+  } catch {
+    return false;
+  }
 }
 
 export function getBaseUrl(cfg = {}, input = {}) {
-  return String(input.baseUrl || cfg.baseUrl || 'https://open.feishu.cn/open-apis').replace(/\/+$/, '');
+  const configured = String(cfg.baseUrl || 'https://open.feishu.cn/open-apis').replace(/\/+$/, '');
+  const rawOverride = input?.baseUrl !== undefined && input?.baseUrl !== null ? String(input.baseUrl).trim() : '';
+  if (!rawOverride) return configured;
+  const candidate = rawOverride.replace(/\/+$/, '');
+  if (candidate === configured) return configured;
+  if (cfg.allowEndpointOverride === true) return candidate;
+  if (isLoopbackUrl(candidate)) return candidate;
+  const err = new Error('拒绝通过 input.baseUrl 覆盖非回环飞书接口地址（防止 app_secret / tenant token 泄露到未授权主机）');
+  err.code = 'PIG_FORBIDDEN';
+  throw err;
 }
 
 export function redact(text, secrets = []) {
@@ -81,9 +100,10 @@ export function assertFeishuCodeOk(body, secrets = [], label = '飞书接口') {
 export async function getTenantAccessToken(cfg, ctx, input = {}) {
   const { appId, appSecret } = requireAppCredentials(cfg, input);
   const baseUrl = getBaseUrl(cfg, input);
+  const secretFingerprint = crypto.createHash('sha256').update(String(appSecret)).digest('hex').slice(0, 16);
   const cacheKey = crypto
     .createHash('sha256')
-    .update(`${baseUrl}|${appId}`)
+    .update(`${baseUrl}|${appId}|${secretFingerprint}`)
     .digest('hex')
     .slice(0, 24);
   const now = Date.now();
