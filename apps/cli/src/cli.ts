@@ -28,6 +28,8 @@ const BOOLEAN_FLAGS = new Set([
   'allow-unverified-lock',
   'allowUnverifiedLock',
   'pretty',
+  'legacy-tech',
+  'legacyTech',
 ]);
 
 function camelCase(key: string): string {
@@ -214,6 +216,24 @@ async function loadScenariosModule(): Promise<{ runScenario?: any; runAllScenari
   throw new Error('无法加载场景模块 scenarios（runScenario / runAllScenarios）：' + errors.join(' | '));
 }
 
+async function getScenarioBridge(runtime: any): Promise<any> {
+  if (runtime?.scenarioBridge && typeof runtime.scenarioBridge.executeBridge === 'function') {
+    return runtime.scenarioBridge;
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, '../../../packages/runtime/dist/scenario-bridge.js'),
+    path.resolve(here, '../../packages/runtime/dist/scenario-bridge.js'),
+  ];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    const mod: any = await import(/* @vite-ignore */ pathToFileURL(file).href);
+    const Ctor = mod?.ScenarioBridgeEngine ?? mod?.default?.ScenarioBridgeEngine ?? mod?.default;
+    if (typeof Ctor === 'function') return new Ctor({ runtime, pluginEcosystem: runtime.pluginEcosystem });
+  }
+  throw new Error('无法加载 ScenarioBridgeEngine（请确认 packages/runtime 已构建）');
+}
+
 function defaultTaskDag(goal: string): Record<string, unknown> {
   return {
     name: 'cli-default-demo',
@@ -247,8 +267,11 @@ export const CLI_HELP = `PIG 命令行 (pig)
   pig task run --dir <dataDir> --goal "..." [--dag <file.json>] [--sync] [--url <httpUrl>]
   pig preflight --dir <dataDir> [--offline <mode>]
   pig health [--dir <dataDir>] [--url <httpUrl>]
-  pig scenario <1..15> [--dir <dataDir>] [--json]
-  pig demo [--dir <dataDir>] [--all] [--json]
+  pig scenario <1..15> [--dir <dataDir>] [--input '{"key":"value"}'] [--json]
+  pig scenario run <1..15> [--dir <dataDir>] [--json]
+  pig techcheck [1..15] [--dir <dataDir>] [--json]   # 旧技术验证套件 T01..T15（非矩阵场景）
+  pig demo [--dir <dataDir>] [--all] [--json]        # 默认跑应用场景矩阵 1..15
+  pig demo --legacy-tech | pig scenario <n> --legacy-tech  # 运行旧技术验证脚本
 `;
 
 export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<number> {
@@ -310,7 +333,10 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
         await runtime.stop();
       };
       try {
-        const port = flags.port !== undefined ? Number(flags.port) : 0;
+        const cfgDefaultPort = Number(cfg?.listen?.port);
+        const port = flags.port !== undefined
+          ? Number(flags.port)
+          : (Number.isFinite(cfgDefaultPort) && cfgDefaultPort >= 0 && cfgDefaultPort <= 65535 ? cfgDefaultPort : 17890);
         const host = flagStr(flags, 'host') || '127.0.0.1';
         const serverInfo = await runtime.startHttpServer(port, host);
         const url = serverInfo?.url || `http://${serverInfo?.host || host}:${serverInfo?.port}`;
@@ -646,26 +672,52 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
       }
     }
 
-    if (cmd === 'scenario') {
-      const nRaw = positionals[1] ?? flagStr(flags, 'n', 'id');
+    if (cmd === 'scenario' || cmd === 'techcheck') {
+      const isTechCheck = cmd === 'techcheck';
+      const legacyTech = isTechCheck || flagBool(flags, 'legacy-tech', 'legacyTech');
+      const nRaw = cmd === 'scenario' && positionals[1] === 'run'
+        ? (positionals[2] ?? flagStr(flags, 'n', 'id'))
+        : (positionals[1] ?? flagStr(flags, 'n', 'id'));
+      if (isTechCheck && nRaw === undefined) {
+        // techcheck 不带编号：运行完整旧技术验证套件 T01..T15
+        const mod = await loadScenariosModule();
+        const dirFlag = flagStr(flags, 'dir', 'data-dir', 'dataDir');
+        const summary = await mod.runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag), dir: path.resolve(dirFlag) } : {});
+        emitJson({ ...summary, suite: 'technical_verification', note: '技术验证套件 T01..T15，非应用场景能力覆盖矩阵' });
+        return Number(summary?.failed ?? 0) > 0 ? 1 : 0;
+      }
       const n = Number(nRaw);
       if (!Number.isInteger(n) || n < 1 || n > 15) {
-        err(`scenario 需要 1..15 的整数编号，收到: ${String(nRaw)}`);
+        err(`${cmd} 需要 1..15 的整数编号，收到: ${String(nRaw)}`);
         return 1;
-      }
-      const mod = await loadScenariosModule();
-      if (typeof mod.runScenario !== 'function') {
-        throw new Error('scenarios 模块未导出 runScenario');
       }
       const explicitDir = flagStr(flags, 'dir', 'data-dir', 'dataDir');
       const dataDir = explicitDir
         ? path.resolve(explicitDir)
-        : fs.mkdtempSync(path.join(os.tmpdir(), 'pig-scenario-'));
+        : fs.mkdtempSync(path.join(os.tmpdir(), legacyTech ? 'pig-techcheck-' : 'pig-scenario-'));
       const runtime = await createStartedRuntime(dataDir);
       let report: any;
       try {
-        const mockUrl = flagStr(flags, 'mock-url', 'mockProviderUrl');
-        report = await mod.runScenario(runtime, n, mockUrl ? { mockProviderUrl: mockUrl } : undefined);
+        if (legacyTech) {
+          const mod = await loadScenariosModule();
+          if (typeof mod.runScenario !== 'function') throw new Error('scenarios 模块未导出 runScenario');
+          const mockUrl = flagStr(flags, 'mock-url', 'mockProviderUrl');
+          const techReport = await mod.runScenario(runtime, n, mockUrl ? { mockProviderUrl: mockUrl } : undefined);
+          report = { ...techReport, note: '旧技术验证脚本（非《应用场景能力覆盖矩阵》编号；矩阵场景请去掉 --legacy-tech 或使用 pig scenario）' };
+        } else {
+          const sb = await getScenarioBridge(runtime);
+          const inputRaw = flagStr(flags, 'input');
+          const scenarioInput = inputRaw ? JSON.parse(inputRaw) : {};
+          const autoEnsure = flags.autoEnsure === undefined && flags['auto-ensure'] === undefined
+            ? true
+            : flagBool(flags, 'autoEnsure', 'auto-ensure');
+          const bridgeReport = await sb.executeBridge(n, scenarioInput, { autoEnsurePlugins: autoEnsure });
+          report = {
+            suite: 'matrix_scenarios',
+            title: bridgeReport.scenarioTitle,
+            ...bridgeReport,
+          };
+        }
       } finally {
         await runtime.stop();
         if (!explicitDir) {
@@ -681,42 +733,70 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
     }
 
     if (cmd === 'demo') {
-      const mod = await loadScenariosModule();
       const dirFlag = flagStr(flags, 'dir', 'data-dir', 'dataDir');
-      const summary = typeof mod.runAllScenarios === 'function'
-        ? await mod.runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag), dir: path.resolve(dirFlag) } : {})
-        : await (async () => {
-            if (typeof mod.runScenario !== 'function') throw new Error('未导出 runAllScenarios / runScenario');
-            const reports: any[] = [];
-            for (let i = 1; i <= 15; i++) {
-              const dataDir = dirFlag
-                ? path.join(path.resolve(dirFlag), `scenario-${i}`)
-                : fs.mkdtempSync(path.join(os.tmpdir(), `pig-scenario-${i}-`));
-              const rt = await createStartedRuntime(dataDir);
-              try {
-                reports.push(await mod.runScenario(rt, i));
-              } finally {
-                await rt.stop();
-                if (!dirFlag) {
-                  try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* ignore */ }
+      if (flagBool(flags, 'legacy-tech', 'legacyTech')) {
+        const mod = await loadScenariosModule();
+        const summary = typeof mod.runAllScenarios === 'function'
+          ? await mod.runAllScenarios(dirFlag ? { dataDir: path.resolve(dirFlag), dir: path.resolve(dirFlag) } : {})
+          : await (async () => {
+              const reports: any[] = [];
+              for (let i = 1; i <= 15; i++) {
+                const dataDir = dirFlag
+                  ? path.join(path.resolve(dirFlag), `tech-${i}`)
+                  : fs.mkdtempSync(path.join(os.tmpdir(), `pig-tech-${i}-`));
+                const rt = await createStartedRuntime(dataDir);
+                try { reports.push(await mod.runScenario(rt, i)); }
+                finally {
+                  await rt.stop();
+                  if (!dirFlag) { try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }); } catch { /* ignore */ } }
                 }
               }
-            }
-            const passed = reports.filter((r) => r.status === 'passed').length;
-            const failed = reports.filter((r) => r.status === 'failed').length;
-            const partial = reports.length - passed - failed;
-            return { total: reports.length, passed, partial, failed, reports };
-          })();
+              return { suite: 'technical_verification', total: reports.length, passed: reports.filter((r) => r.status === 'passed').length, failed: reports.filter((r) => r.status === 'failed').length, reports };
+            })();
+        if (!flagBool(flags, 'json')) {
+          for (const r of (summary?.reports ?? [])) out(`[${r.technicalId || r.scenarioId}] ${r.title} -> ${r.status}`);
+        }
+        emitJson({ ...summary, suite: 'technical_verification' });
+        return Number(summary?.failed ?? 0) > 0 ? 1 : 0;
+      }
 
-      const reports: any[] = Array.isArray(summary?.reports) ? summary.reports : [];
-      if (!flagBool(flags, 'json')) {
-        for (const r of reports) {
-          const ext = Array.isArray(r.externalParams) && r.externalParams.length > 0 ? r.externalParams.join(', ') : '无外部参数依赖';
-          out(`[${r.scenarioId}] ${r.title} -> ${r.status} (${ext})`);
+      // 默认 demo：按《应用场景能力覆盖矩阵》1..15 编号执行 ScenarioBridgeEngine
+      const explicitDir = dirFlag ? path.resolve(dirFlag) : undefined;
+      const dataDir = explicitDir || fs.mkdtempSync(path.join(os.tmpdir(), 'pig-matrix-demo-'));
+      const runtime = await createStartedRuntime(dataDir);
+      const reports: any[] = [];
+      try {
+        const sb = await getScenarioBridge(runtime);
+        const catalog = typeof sb.listCatalog === 'function' ? await sb.listCatalog() : [];
+        for (let n = 1; n <= 15; n++) {
+          const metaTitle = catalog.find((c: any) => Number(c.scenarioId) === n)?.title;
+          const r = await sb.executeBridge(n, {}, { autoEnsurePlugins: true });
+          reports.push({ suite: 'matrix_scenarios', ...r, title: r.scenarioTitle || metaTitle });
+        }
+      } finally {
+        await runtime.stop();
+        if (!explicitDir) {
+          try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore */ }
         }
       }
+      const summary = {
+        suite: 'matrix_scenarios',
+        total: reports.length,
+        passed: reports.filter((r) => r.status === 'succeeded').length,
+        partial: reports.filter((r) => r.status === 'partial').length,
+        paused: reports.filter((r) => r.status === 'paused_input_required').length,
+        failed: reports.filter((r) => r.status === 'failed').length,
+        bridgeModes: {
+          autonomous_full: reports.filter((r) => r.bridgeMode === 'autonomous_full').length,
+          bridged_with_sandbox_fixture: reports.filter((r) => r.bridgeMode === 'bridged_with_sandbox_fixture').length,
+        },
+        reports,
+      };
+      if (!flagBool(flags, 'json')) {
+        for (const r of reports) out(`[${r.scenarioId}] ${r.title} -> ${r.status} (${r.bridgeMode})`);
+      }
       emitJson(summary);
-      const code = Number(summary?.failed ?? 0) > 0 ? 1 : 0;
+      const code = summary.failed > 0 ? 1 : 0;
       process.exitCode = code;
       return code;
     }

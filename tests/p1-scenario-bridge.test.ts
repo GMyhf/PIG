@@ -43,10 +43,15 @@ function workflowTaskStatus(taskId?: string): string | undefined {
 }
 
 function expectBridgeModeConsistent(r: any): void {
-  if (r.mockUsed.length > 0 || r.steps.some((s: any) => s.mockOrFixture)) {
-    expect(r.bridgeMode, `用到 mock/fixture 时绝不返回 autonomous_full (scenario ${r.scenarioId}, mockUsed=${JSON.stringify(r.mockUsed)})`).toBe('bridged_with_sandbox_fixture');
+  const nonFullStep = r.steps.some((s: any) => ['partial', 'skipped', 'failed', 'paused_input_required'].includes(s.status));
+  if (r.bridgeMode === 'autonomous_full') {
+    expect(r.status, `autonomous_full 必须 status=succeeded (scenario ${r.scenarioId})`).toBe('succeeded');
+    expect(r.mockUsed.length, `autonomous_full 不得有 mockUsed (scenario ${r.scenarioId})`).toBe(0);
+    expect(r.steps.some((s: any) => s.mockOrFixture)).toBe(false);
+    expect(nonFullStep, `autonomous_full 不得含 partial/skipped/failed/paused 步骤`).toBe(false);
+    expect(r.missingExternalParams.length).toBe(0);
   } else {
-    expect(r.bridgeMode).toBe('autonomous_full');
+    expect(r.bridgeMode).toBe('bridged_with_sandbox_fixture');
   }
   for (const s of r.steps) {
     if (s.outputSummary !== undefined) expect(Array.from(s.outputSummary).length).toBeLessThanOrEqual(500);
@@ -218,7 +223,7 @@ describe('ScenarioBridgeEngine：目录、动态计划与插件自桥接', () =>
       const autoPlanned = await sbCustom.planBridge(6);
       expect(calls.length).toBe(1);
       expect(calls[0]!.pluginId).toBe('test.official-mini-speech');
-      expect(calls[0]!.opts.approvedBy).toBe('scenario-bridge');
+      expect(calls[0]!.opts?.approvedBy).toBeUndefined();
       const transcribeBinding = autoPlanned.capabilityBindings.find((b) => b.role === 'audio_transcribe');
       expect(transcribeBinding?.capabilityId).toBe('speech.transcribe_file');
       expect(transcribeBinding?.providerType).toBe('official_plugin');
@@ -304,7 +309,7 @@ describe('ScenarioBridgeEngine：核心场景端到端真实 Workflow 桥接', (
     expect(r.mockUsed).toEqual([]);
     expect(workflowTaskStatus(r.workflowTaskId)).toBe('succeeded');
     expect(r.steps[0]?.outputSummary).toContain('全部通过=true');
-    expect(r.steps[0]?.capabilityId).toBe('routine.evaluateProactive');
+    expect(r.steps[0]?.capabilityId).toBe('internal:routine.evaluateProactive');
     readArchivedText(r.resultObjectRef);
   });
 
@@ -381,9 +386,11 @@ describe('ScenarioBridgeEngine：核心场景端到端真实 Workflow 桥接', (
     console.log(`[scenario-6-evidence] status=${r.status} bridgeMode=${r.bridgeMode} asr=${r.steps[0]?.capabilityId} mockUsed=${JSON.stringify(r.mockUsed)}`);
     const md = readArchivedText(r.resultObjectRef);
     expect(md).toContain('转写');
-    // 若本机真实 Paraformer 与语音插件可用且无 mock 标记，允许 autonomous_full；否则必须诚实标 fixture
-    if (r.mockUsed.length === 0 && r.status === 'succeeded') {
+    // 仓库默认短 TTS 样例音频属于样例输入夹具，必须诚实标非 full；仅用户真实音频且无 mock 时才允许 full
+    if (r.mockUsed.length === 0 && r.status === 'succeeded' && !r.steps.some((s: any) => s.mockOrFixture)) {
       expect(r.bridgeMode).toBe('autonomous_full');
+    } else {
+      expect(r.bridgeMode).toBe('bridged_with_sandbox_fixture');
     }
   }, 120_000);
 });
@@ -413,8 +420,10 @@ describe('ScenarioBridgeEngine：其余场景全覆盖、审批暂停与持久�
 
     // 关键场景语义抽查
     const r11 = await sb.executeBridge(11, { targetScreen: 'tablet-target-check' });
-    expect(r11.bridgeMode).toBe('autonomous_full');
+    expect(r11.bridgeMode).toBe('bridged_with_sandbox_fixture');
+    expect(r11.missingExternalParams).toContain('tablet_node_endpoint');
     expect(r11.steps[1]?.outputSummary).toContain('tablet-target-check');
+    expect(r11.steps[1]?.outputSummary).toContain('presentReceiptVerified=false');
 
     const r15 = await sb.executeBridge(15);
     expect(r15.bridgeMode).toBe('bridged_with_sandbox_fixture');

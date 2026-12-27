@@ -4,6 +4,19 @@
 > 对照基线：`docs/PIG-总体架构-v1.2.md` 第 4 章与第 21 部分、`docs/PIG-总体架构-v1.3.md` §4.1 Core 总表与相关 ADR。
 > 本文件坚持：**外部模型权重（LLM/ASR/BGE）只是可替换的外部执行资源，不计作 Core 的实现**；单测全过也不等同于线上主链路走通。
 
+> **⚠️ 2026-12-27 核实修订说明（对照 `docs/impl/22-任务计划书与实际实现不符审计报告.md` V-4 及 P0/P1 条目）**：
+> 本文件正文保留 2026-12-25 当时记录，下列“现在是否真走/已补齐”表述存在过度声明或已被后续整改改变。各修复分支的最终合并验收以主代理 Wave 2/3 报告与最新一次 `verification-report.json` 为准，未合并项不提前宣称修好：
+> 1. **`user_stated` 记忆护栏（正文 :42）**：12-25 只改了网关默认分支为 `tool_derived`，HTTP `/v1/memory/propose` 仍默认 `user_stated` 且核心接受显式 `sourceKind:'user_stated'` 击穿护栏。Wave 1 `fix/w1-memctx`（已合入）新增 `requireVerifiedUserSource` 与 `verifiedUserStated` Host 上下文、DataFlow 默认 Gate 等护栏；HTTP `/v1/memory/propose` 与网关真实 caller 接线由 Wave 2 R1/R2 在 `node-runtime.ts`/`http-server.ts` 完成，合并后以最终安全测试为准。
+> 2. **DataCore policy 与向量 Promise（正文 :44）**：原“NodeRuntime 已传 policy 与真实向量 embed”在审计时不成立——`PolicyEngine` 当时缺 `checkAccess` 导致外部 Policy 0 调用，`async embed` 返回 Promise 被同步判 `Array.isArray` 导致向量 0 写入。Wave 1 `fix/w1-policy`（补 `checkAccess`）与 `fix/w1-data`（支持异步向量落库 + `flushPendingEmbeddings`）已在各自包内修复并合入 integration，NodeRuntime 的 `embedFn`/`recordResolver`/`getAuthHeaders` 等装配注入属 W2-R1 接线范围，以合并后最终验收为准。
+> 3. **LanDiscovery 与跨机同步出站签名**：正文称 Runtime 启动开启 `LanDiscovery`；审计发现 CLI 默认配置下未生效。Wave 2 NodeRuntime 接线由 R1 统一收口，本分支未改 `node-runtime.ts`，最终是否默认启用以合并后源码为准。
+> 4. **Camera 抓帧后端（正文 :51）**：审计 P1-RTC-10 证实 `FfmpegCameraBackend` 与 `PythonOpenCvCameraBackend` 全仓 0 实例化，因此“已真实接线、仅无硬件才报不可用”当时不成立（任何机器都报不可用）。后端实例化接线属于 Wave 2/3 待收尾项（对应 `node-runtime.ts` 归 R1），验收以主代理最终报告为准。
+> 5. **`/v1/chat` 404 与模型边界（正文 :36）**：审计时 `POST /v1/chat` 路由不存在返回 404（P1-RTC-5）。该路由补建由并行分支 **W2-R2** 负责；本分支（W2-S2）生成 OpenAPI 时已让脚本支持自动扫描 `http-server.ts`/`ui-api.ts`/`ecosystem-api.ts` 源码路由，但当前分支尚未合入 R2 的 `/v1/chat`，故当前 `openapi.json` 如实暂未含 `POST /v1/chat`——**合并 R2 后需主代理再运行一次 `node scripts/generate-openapi.mjs`**。另正文提到的 Anthropic `image` 块转换已由 W1-7 支持。
+> 6. **Calc L2 开关与能量门控（正文 :37-38）**：审计指出 `placementL2Enabled` 曾为不控真链路的空旋钮。W1-7 已在 Calc 包内补 `llmRanker` 等支持，NodeRuntime 注入由 W2-R1 完成（以最终报告为准）；Gateway 能量检查异步化（`assertEnergyAllowedAsync`）同属 W2 接线项。
+> 7. **Search 联邦（正文 :45）**：构造时快照 `connectorManager` 只能纳入当时已有连接器，后装插件/热装源不进联邦，且直调 `executeOp` 丢 caller（P1-RTC-4）——仍待 Wave 2/3 对应负责人收口，本分支未改 `search-core.ts`。
+> 8. **Workflow / Routine 事件触发与跨设备同步（正文 :46-48）**：W1-8 已为 Workflow 补 `scheduleTrigger`/租约续约/预检端口与失败/暂停信封（`__bridgeStepFailed`、`pausedForApproval`），W1-2 补了步骤风险合并过 Policy；但 Routine 规则写 DataCore 跨设备同步（P1-WFE-4）、Event 订阅驱动完整闭环仍须结合 W2-R1 装配核验，不提前写死全修好。
+> 9. **Display 阅读器 / Pet / 硬件权限（正文 :49-50）**：审计确认 Display 阅读器缺口在 Web 前端文稿投送/patch 渲染而非“独立进程”（P1-RTC-9）；`SoftwarePetAdapter.floatingInput` 原样回显输入、`voiceTurn` 丢 `sessionId` 且无 TTS（P1-RTC-5）；硬件权限依赖调用方自报 `cmd.hardware`（默认 undefined 可绕过，P0/RTC 硬件门控项）。上述文件不在本 S2 分支所有权内，对应修复状态以负责分支与主代理最终报告为准。
+> 10. **Evolution 沙箱与回滚（正文 :43）**：子进程 fixtures 属实且后续 W1-3 又把插件子进程 `ctx` 收敛为 RPC 代理；W1-4 起 L2 无 `shadowRun` 不自动热换（返回 `requires_human_approval`/`shadow_run_required`），`evolution.rollback` 已改 **async**（必须 `await`）。本分支 `scenarios.ts` 技术套件场景 14（T14）在 R1 注入真实 `shadowRun` 前如实失败为 `shadow_run_required`，属预期的待合并收尾项，未塞 mock 伪造通过。
+
 ---
 
 ## 1. 交付物分类标记体系（在代码与 HTTP 接口中机器可读）
