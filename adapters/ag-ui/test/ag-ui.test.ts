@@ -170,4 +170,61 @@ describe('@pig/adapter-ag-ui agUiEventToDisplayHint', () => {
     expect(custom.kind).toBe('interrupt');
     expect(custom.downgradeWarnings).toEqual(['w']);
   });
+
+  it('preserves cancelled/failed/rejected terminal status instead of fake RUN_FINISHED success', () => {
+    const cancelled = streamChunkToAgUi({ chunkSeq: 1, type: 'end', payload: { status: 'cancelled' }, status: 'cancelled' }, ctx);
+    expect(cancelled).toMatchObject({ type: 'RUN_ERROR', code: 'PIG_CANCELLED', status: 'cancelled', threadId: 'thread-1', runId: 'run-1' });
+    expect(agUiEventToDisplayHint(cancelled as any).status).toBe('cancelled');
+
+    const failed = streamChunkToAgUi({ chunkSeq: 2, type: 'end', payload: { status: 'failed', error: { code: 'PIG_TIMEOUT', message: 'step timed out' } } }, ctx);
+    expect(failed).toMatchObject({ type: 'RUN_ERROR', code: 'PIG_TIMEOUT', status: 'failed', message: 'step timed out' });
+
+    const rejected = streamChunkToAgUi({ chunkSeq: 3, type: 'end', payload: { status: 'rejected', reason: 'user_denied' } }, ctx);
+    expect(rejected).toMatchObject({ type: 'RUN_ERROR', code: 'PIG_FORBIDDEN', status: 'rejected' });
+
+    const m = new AgUiStreamMapper(ctx);
+    m.mapChunk({ chunkSeq: 1, type: 'text_delta', payload: { delta: 'partial' } });
+    const out = m.mapChunk({ chunkSeq: 2, type: 'end', status: 'cancelled', payload: { status: 'cancelled' } } as any);
+    expect(out.map((e) => e.type)).toEqual(['TEXT_MESSAGE_END', 'RUN_ERROR']);
+    expect(out[1]).toMatchObject({ code: 'PIG_CANCELLED', status: 'cancelled' });
+    expect(m.isFinished).toBe(true);
+    expect(m.mapChunk({ chunkSeq: 3, type: 'end', payload: {} })).toEqual([]);
+  });
+
+  it('maps paused_input_required / paused_auth_required / uncertain / state_delta with structured status and hints', () => {
+    const m = new AgUiStreamMapper(ctx);
+    m.mapChunk({ chunkSeq: 1, type: 'text_delta', payload: { delta: 'x', messageId: 'm-p' } });
+    const paused = m.mapChunk({
+      chunkSeq: 2,
+      type: 'interrupt',
+      status: 'paused_auth_required',
+      payload: { interruptId: 'int-auth-1', reason: 'need_auth' },
+    } as any);
+    expect(paused[0]).toMatchObject({ type: 'TEXT_MESSAGE_END', messageId: 'm-p' });
+    expect(paused[1]).toMatchObject({
+      type: 'CUSTOM',
+      name: 'pig.interrupt',
+      status: 'paused_auth_required',
+      interruptId: 'int-auth-1',
+    });
+    expect(m.isFinished).toBe(false); // 持久中断可恢复，不伪造终态
+    expect(m.currentStatus).toBe('paused_auth_required');
+    const hint = agUiEventToDisplayHint(paused[1]!);
+    expect(hint).toMatchObject({ kind: 'interrupt', status: 'paused_auth_required', interruptId: 'int-auth-1' });
+
+    const unc = streamChunkToAgUi({ chunkSeq: 3, type: 'uncertain', payload: { stepIndex: 2, reason: 'uncertain_side_effect' } }, ctx);
+    expect(unc).toMatchObject({ name: 'pig.interrupt', status: 'uncertain', category: 'uncertain' });
+
+    const inputRequired = streamChunkToAgUi({ chunkSeq: 4, type: 'paused_input_required', payload: { interruptId: 'int-in' } }, ctx);
+    expect(inputRequired).toMatchObject({ status: 'paused_input_required', interruptId: 'int-in' });
+
+    expect(streamChunkToAgUi({ chunkSeq: 5, type: 'state_delta', payload: { delta: [{ op: 'replace', path: '/progress', value: 50 }] } }, ctx)).toEqual({
+      type: 'STATE_DELTA',
+      delta: [{ op: 'replace', path: '/progress', value: 50 }],
+    });
+
+    const progPaused = m.mapChunk({ chunkSeq: 6, type: 'progress', status: 'paused_input_required', payload: { status: 'paused_input_required', stepIndex: 1 } } as any);
+    expect(progPaused[progPaused.length - 1]).toMatchObject({ type: 'CUSTOM', name: 'pig.task.status', status: 'paused_input_required' });
+    expect(agUiEventToDisplayHint(progPaused[progPaused.length - 1]!).status).toBe('paused_input_required');
+  });
 });

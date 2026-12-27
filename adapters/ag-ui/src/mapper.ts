@@ -3,7 +3,9 @@ import type { AgUiEvent, AgUiMapperContext, DisplayHint } from './events.js';
 
 export type StreamChunkLike =
   | StreamChunk
-  | { streamId?: string; chunkSeq?: number; type: string; payload: any; taskId?: string };
+  | { streamId?: string; chunkSeq?: number; type: string; payload: any; taskId?: string; status?: string };
+
+export const CANCELLED_CODE = 'PIG_CANCELLED';
 
 export const INTERRUPT_DOWNGRADE_WARNING =
   'interrupt mapped to CUSTOM pig.interrupt (AG-UI native interrupt outcome not assumed; lossy)';
@@ -68,12 +70,74 @@ function mapProgress(chunk: StreamChunkLike): AgUiEvent {
   return { type: 'CUSTOM', name: 'pig.progress', value: chunk.payload };
 }
 
-function mapInterrupt(chunk: StreamChunkLike): AgUiEvent {
-  return {
+function extractStatus(chunk: StreamChunkLike): string | undefined {
+  const p = asRecord(chunk.payload);
+  const raw = (chunk as { status?: unknown }).status ?? p.status;
+  return typeof raw === 'string' && raw ? raw : undefined;
+}
+
+function mapInterrupt(chunk: StreamChunkLike, explicitStatus?: string): AgUiEvent {
+  const status = explicitStatus ?? extractStatus(chunk);
+  const p = asRecord(chunk.payload);
+  const isUncertain =
+    chunk.type === 'uncertain' ||
+    status === 'uncertain' ||
+    p.reason === 'uncertain_side_effect' ||
+    p.stepStatus === 'uncertain';
+  const event: AgUiEvent = {
     type: 'CUSTOM',
     name: 'pig.interrupt',
     value: chunk.payload ?? null,
     downgradeWarnings: [INTERRUPT_DOWNGRADE_WARNING],
+  };
+  if (status) event.status = status;
+  if (p.interruptId !== undefined) event.interruptId = p.interruptId;
+  if (isUncertain) event.category = 'uncertain';
+  return event;
+}
+
+function mapRunEnd(chunk: StreamChunkLike, ctx: AgUiMapperContext): AgUiEvent {
+  const p = asRecord(chunk.payload);
+  const status = extractStatus(chunk) ?? 'succeeded';
+  if (status === 'cancelled') {
+    return {
+      type: 'RUN_ERROR',
+      code: CANCELLED_CODE,
+      message: typeof p.message === 'string' ? p.message : 'Run cancelled',
+      status: 'cancelled',
+      threadId: ctx.threadId,
+      runId: ctx.runId,
+    };
+  }
+  if (status === 'failed') {
+    const errObj = p.error && typeof p.error === 'object' ? (p.error as Record<string, unknown>) : undefined;
+    const code = String(p.code ?? errObj?.code ?? 'PIG_INTERNAL');
+    const message = String(p.message ?? errObj?.message ?? 'Run failed');
+    return { type: 'RUN_ERROR', code, message, status: 'failed', threadId: ctx.threadId, runId: ctx.runId };
+  }
+  if (status === 'rejected') {
+    return {
+      type: 'RUN_ERROR',
+      code: 'PIG_FORBIDDEN',
+      message: typeof p.reason === 'string' ? p.reason : 'Run rejected',
+      status: 'rejected',
+      threadId: ctx.threadId,
+      runId: ctx.runId,
+    };
+  }
+  return { type: 'RUN_FINISHED', threadId: ctx.threadId, runId: ctx.runId };
+}
+
+function mapTaskStatus(chunk: StreamChunkLike, ctx: AgUiMapperContext, forcedStatus?: string): AgUiEvent {
+  const status = forcedStatus ?? extractStatus(chunk) ?? 'unknown';
+  return {
+    type: 'CUSTOM',
+    name: 'pig.task.status',
+    status,
+    value: chunk.payload ?? null,
+    threadId: ctx.threadId,
+    runId: ctx.runId,
+    ...(chunk.taskId ? { taskId: chunk.taskId } : {}),
   };
 }
 
@@ -117,19 +181,51 @@ export function streamChunkToAgUi(
       return { type: 'TOOL_CALL_ARGS', toolCallId, delta };
     }
 
-    case 'progress':
+    case 'progress': {
+      const st = extractStatus(chunk);
+      if (st && ['paused_input_required', 'paused_auth_required', 'uncertain', 'cancelled', 'paused_checkpoint'].includes(st)) {
+        if (st === 'cancelled') return mapRunEnd({ ...chunk, type: 'end' }, ctx);
+        return mapTaskStatus(chunk, ctx, st);
+      }
       return mapProgress(chunk);
+    }
 
     case 'checkpoint_notice':
     case 'state_snapshot':
       return { type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload };
 
+    case 'state_delta':
+      return { type: 'STATE_DELTA', delta: p.delta ?? p.patch ?? chunk.payload };
+
     case 'interrupt':
       return mapInterrupt(chunk);
 
+    case 'paused_input_required':
+    case 'paused_auth_required':
+      return mapInterrupt(chunk, chunk.type);
+
+    case 'uncertain':
+      return mapInterrupt(chunk, 'uncertain');
+
+    case 'task_status':
+    case 'status':
+      return mapTaskStatus(chunk, ctx);
+
+    case 'cancelled':
+    case 'run_cancelled':
+    case 'cancel':
+      return {
+        type: 'RUN_ERROR',
+        code: CANCELLED_CODE,
+        message: typeof p.message === 'string' ? p.message : 'Run cancelled',
+        status: 'cancelled',
+        threadId: ctx.threadId,
+        runId: ctx.runId,
+      };
+
     case 'end':
     case 'run_finished':
-      return { type: 'RUN_FINISHED', threadId: ctx.threadId, runId: ctx.runId };
+      return mapRunEnd(chunk, ctx);
 
     case 'error':
     case 'run_error': {
@@ -158,6 +254,8 @@ export class AgUiStreamMapper {
   private activeMessageId: string | null = null;
   private readonly openMessages = new Set<string>();
   private readonly openToolCalls = new Set<string>();
+  private readonly context: AgUiMapperContext;
+  private lastStatus?: string;
 
   constructor(opts: AgUiMapperContext) {
     if (!opts || typeof opts.threadId !== 'string' || !opts.threadId) {
@@ -168,6 +266,12 @@ export class AgUiStreamMapper {
     }
     this.threadId = opts.threadId;
     this.runId = opts.runId;
+    this.context = { threadId: opts.threadId, runId: opts.runId };
+  }
+
+  /** 最近一次映射出的任务业务状态（如 paused_input_required / cancelled / succeeded）。 */
+  get currentStatus(): string | undefined {
+    return this.lastStatus;
   }
 
   get isFinished(): boolean {
@@ -317,24 +421,71 @@ export class AgUiStreamMapper {
         return out;
       }
 
-      case 'progress':
+      case 'progress': {
+        const st = extractStatus(chunk);
+        if (st && ['paused_input_required', 'paused_auth_required', 'uncertain', 'paused_checkpoint'].includes(st)) {
+          return [...this.closeAllMessages(), mapTaskStatus(chunk, this.context, st)];
+        }
+        if (st === 'cancelled') {
+          if (this.finished) return [];
+          this.finished = true;
+          return [
+            ...this.closeAllToolCalls(),
+            ...this.closeAllMessages(),
+            mapRunEnd({ ...chunk, type: 'end' }, this.context),
+          ];
+        }
         return [mapProgress(chunk)];
+      }
 
       case 'checkpoint_notice':
       case 'state_snapshot':
         return [{ type: 'STATE_SNAPSHOT', snapshot: p.snapshot !== undefined ? p.snapshot : chunk.payload }];
 
+      case 'state_delta':
+        return [{ type: 'STATE_DELTA', delta: p.delta ?? p.patch ?? chunk.payload }];
+
       case 'interrupt':
+        this.lastStatus = extractStatus(chunk) ?? 'paused_input_required';
         return [...this.closeAllMessages(), mapInterrupt(chunk)];
+
+      case 'paused_input_required':
+      case 'paused_auth_required':
+      case 'uncertain': {
+        this.lastStatus = chunk.type === 'uncertain' ? 'uncertain' : chunk.type;
+        return [...this.closeAllMessages(), mapInterrupt(chunk, this.lastStatus)];
+      }
+
+      case 'task_status':
+      case 'status': {
+        const st = extractStatus(chunk);
+        this.lastStatus = st ?? this.lastStatus;
+        return st ? [...this.closeAllMessages(), mapTaskStatus(chunk, this.context, st)] : [mapTaskStatus(chunk, this.context)];
+      }
+
+      case 'cancelled':
+      case 'run_cancelled':
+      case 'cancel': {
+        if (this.finished) return [];
+        this.finished = true;
+        this.lastStatus = 'cancelled';
+        return [
+          ...this.closeAllToolCalls(),
+          ...this.closeAllMessages(),
+          streamChunkToAgUi({ ...chunk, type: 'cancelled' }, this.context) as AgUiEvent,
+        ];
+      }
 
       case 'end':
       case 'run_finished': {
         if (this.finished) return [];
         this.finished = true;
+        const ev = mapRunEnd(chunk, this.context);
+        this.lastStatus = extractStatus(chunk) ?? 'succeeded';
         return [
           ...this.closeAllToolCalls(),
           ...this.closeAllMessages(),
-          { type: 'RUN_FINISHED', threadId: this.threadId, runId: this.runId },
+          ev,
         ];
       }
 
@@ -374,8 +525,18 @@ export function agUiEventToDisplayHint(event: AgUiEvent): DisplayHint {
       return { kind: 'status', status: 'running', label: 'Run started', threadId: event.threadId, runId: event.runId };
     case 'RUN_FINISHED':
       return { kind: 'status', status: 'completed', label: 'Run finished', threadId: event.threadId, runId: event.runId };
-    case 'RUN_ERROR':
-      return { kind: 'error', severity: 'error', message: String(event.message ?? 'Run error'), code: event.code };
+    case 'RUN_ERROR': {
+      const isCancel = event.code === CANCELLED_CODE || event.status === 'cancelled';
+      return {
+        kind: isCancel ? 'status' : 'error',
+        severity: isCancel ? 'warning' : 'error',
+        status: isCancel ? 'cancelled' : (event.status as string | undefined),
+        message: String(event.message ?? 'Run error'),
+        code: event.code,
+        threadId: event.threadId,
+        runId: event.runId,
+      };
+    }
     case 'TEXT_MESSAGE_START':
       return { kind: 'text_message', phase: 'start', messageId: event.messageId, data: { role: event.role } };
     case 'TEXT_MESSAGE_CONTENT':
@@ -401,11 +562,28 @@ export function agUiEventToDisplayHint(event: AgUiEvent): DisplayHint {
     case 'STATE_SNAPSHOT':
       return { kind: 'state_snapshot', data: { snapshot: event.snapshot } };
     case 'CUSTOM': {
+      if (event.name === 'pig.task.status') {
+        return {
+          kind: 'status',
+          status: String(event.status ?? (asRecord(event.value).status) ?? 'unknown'),
+          value: event.value,
+          threadId: event.threadId,
+          runId: event.runId,
+          taskId: event.taskId,
+        };
+      }
+      const v = asRecord(event.value);
       const hint: DisplayHint = {
         kind: event.name === 'pig.interrupt' ? 'interrupt' : 'custom',
         name: event.name,
         value: event.value,
+        threadId: event.threadId,
+        runId: event.runId,
       };
+      const st = event.status ?? v.status;
+      if (typeof st === 'string') hint.status = st;
+      if (event.interruptId ?? v.interruptId) hint.interruptId = event.interruptId ?? v.interruptId;
+      if (event.category) hint.category = event.category;
       if (Array.isArray(event.downgradeWarnings)) {
         hint.downgradeWarnings = event.downgradeWarnings;
       }
