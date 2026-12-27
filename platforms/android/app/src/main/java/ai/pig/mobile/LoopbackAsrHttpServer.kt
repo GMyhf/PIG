@@ -51,7 +51,7 @@ class LoopbackAsrHttpServer(
         "capabilityId" to SherpaAsrBridge.CAPABILITY_ID,
         "nodeId" to "android-local",
         "networkDependency" to "offline_capable",
-        "modelReady" to true,
+        "modelReady" to bridge.isReady,
         "descriptor" to bridge.capabilityDescriptor()
     )
 
@@ -86,16 +86,29 @@ class LoopbackAsrHttpServer(
                 }
 
                 if (method == "GET" && path == "/health") {
-                    writeJsonResponse(output, 200, "{\"ok\":true,\"capabilityId\":\"${SherpaAsrBridge.CAPABILITY_ID}\"}")
+                    val status = if (bridge.isReady) 200 else 503
+                    writeJsonResponse(output, status, "{\"ok\":${bridge.isReady},\"modelReady\":${bridge.isReady},\"capabilityId\":\"${SherpaAsrBridge.CAPABILITY_ID}\"}")
                     return
                 }
 
                 val body = readExact(input, contentLength.coerceAtMost(32 * 1024 * 1024))
                 if (method == "POST" && path == "/v1/asr/transcribe") {
+                    if (!bridge.isReady) {
+                        writeJsonResponse(output, 503, "{\"error\":\"asr_model_not_ready\"}")
+                        return
+                    }
                     val samples = parseSamplesField(body)
-                    val text = bridge.transcribe(samples, 16000)
-                    val escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
-                    writeJsonResponse(output, 200, "{\"text\":\"$escaped\",\"modelId\":\"paraformer-zh-int8\"}")
+                    if (samples.isEmpty()) {
+                        writeJsonResponse(output, 400, "{\"error\":\"pcmFloat32Base64_required\"}")
+                        return
+                    }
+                    try {
+                        val text = bridge.transcribe(samples, 16000)
+                        val escaped = text.replace("\\", "\\\\").replace("\"", "\\\"")
+                        writeJsonResponse(output, 200, "{\"text\":\"$escaped\",\"modelId\":\"paraformer-zh-int8\"}")
+                    } catch (_: Exception) {
+                        writeJsonResponse(output, 503, "{\"error\":\"asr_transcribe_failed\"}")
+                    }
                     return
                 }
                 writeJsonResponse(output, 404, "{\"error\":\"not_found\"}")
@@ -150,7 +163,7 @@ class LoopbackAsrHttpServer(
 
     private fun writeJsonResponse(out: java.io.OutputStream, status: Int, json: String) {
         val body = json.toByteArray(Charsets.UTF_8)
-        val reason = when (status) { 200 -> "OK"; 401 -> "Unauthorized"; 400 -> "Bad Request"; else -> "Error" }
+        val reason = when (status) { 200 -> "OK"; 401 -> "Unauthorized"; 400 -> "Bad Request"; 503 -> "Service Unavailable"; else -> "Error" }
         val headers = "HTTP/1.1 $status $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
         out.write(headers.toByteArray(Charsets.US_ASCII))
         out.write(body)
