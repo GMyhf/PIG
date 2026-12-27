@@ -1,5 +1,7 @@
 # PIG — Personal Intelligence Grid
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
 PIG（Personal Intelligence Grid，个人智能网格）是一个跨设备、模块化、能源感知、离线自治并具备受控自我演进能力的个人智能基础设施。它把多台设备组织为独立协同的 **Node**，通过统一的 **18 个 Core**、可组合 **Unit**、外部 **Connector** 与沙箱化 **Plugin** 接入模型、数据、长期记忆、权限和工作流。
 
 - **唯一权威总体规划**：[PLAN.md](./PLAN.md)（已合并原 v1.2 总体计划书、v1.3 架构修订与 ADR-0001~0044 决策）
@@ -428,6 +430,6 @@ node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
 
 ## 10. 许可证
 
-**当前未指定开源许可证（默认保留所有权利，All Rights Reserved）。**
+本项目基于 **[MIT License](./LICENSE)** 开源（`Copyright (c) 2026 Very12345`）。
 
-仓库公开仅用于源码查看与学术交流；在未添加明确 LICENSE 文件前，他人复制、修改、再分发或用于商业用途需先征得作者许可。后续计划补充正式开源许可证（候选：MIT 或 Apache-2.0，待作者最终确认后添加到根目录 `LICENSE`）。
+你可以自由使用、复制、修改、合并、发布、分发及商用本软件，但须在软件副本或实质部分中保留上述版权声明与许可声明。软件按“原样”提供，不附带任何明示或默示担保。
