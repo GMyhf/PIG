@@ -7,7 +7,7 @@
  *   node scripts/audit-adr.mjs --json     # 仅向 stdout 输出完整 JSON
  *   node scripts/audit-adr.mjs --strict   # 有 WARN 也以退出码 1 结束（默认仅有 FAIL 时退出码 1）
  *
- * 只读扫描，除写出 docs/impl/audit-adr-result.json 外不修改任何文件。
+ * 只读扫描；默认模式写出 docs/impl/audit-adr-result.json，--json 模式只向 stdout 输出 JSON、不写文件。
  * 默认不扫描 dist/ 与 node_modules/（dist 单独做一次废弃标签与 node:vm 复核，避免陈旧构建产物干扰源码结论）。
  */
 import fs from 'node:fs';
@@ -19,7 +19,7 @@ const args = new Set(process.argv.slice(2));
 const ONLY_JSON = args.has('--json');
 const STRICT = args.has('--strict');
 
-const SCAN_GROUPS = ['packages', 'units', 'adapters', 'apps'];
+const SCAN_GROUPS = ['packages', 'units', 'adapters', 'apps', 'plugins'];
 const EXTRA_SRC_DIRS = ['tests'];
 const SRC_EXT = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs']);
 
@@ -285,6 +285,18 @@ for (const dir of EXTRA_SRC_DIRS) {
 const nonTestFiles = files.filter((f) => !f.isTest);
 const srcOnlyNonTest = files.filter((f) => !f.isTest && /\/src\//.test(f.rel));
 
+// 官方插件 JSON 清单（pig-plugin.json 等）单独纳入扫描统计（不混入 Unit package.json 原生依赖规则）
+function walkJsonFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkJsonFiles(full, out);
+    else if (ent.name.endsWith('.json')) out.push(full);
+  }
+  return out;
+}
+const pluginJsonFiles = walkJsonFiles(path.join(ROOT, 'plugins', 'official')).map((abs) => ({ abs, rel: toRel(abs), src: fs.readFileSync(abs, 'utf8') }));
+
 const pkgJsonPaths = [];
 for (const grp of SCAN_GROUPS) {
   const gdir = path.join(ROOT, grp);
@@ -482,22 +494,46 @@ function addRule(id, title, status, summary, details, recommendation) {
       return new RegExp(`(^|\\s|'")${esc}[:@/'"]`, 'm').test(lockTxt);
     });
   }
+  // 从实际源码动态提取运行时动态加载证据（createRequire / 动态 import(...)），不写死文件与行号
+  const dynamicLoadingEvidence = [];
+  for (const f of nonTestFiles) {
+    f.lex.codeLines.forEach((ln, idx) => {
+      if (dynamicLoadingEvidence.length >= 40) return;
+      const hasCreateRequire = /\bcreateRequire\s*\(/.test(ln);
+      const hasDynImport = /\bimport\s*\(/.test(ln);
+      if (!hasCreateRequire && !hasDynImport) return;
+      const mentionsNative = FORBIDDEN_NATIVE.some((name) => ln.includes(name));
+      const variableSpecifier = /\bimport\s*\(\s*[a-zA-Z_$][\w$]*\s*[,)]/.test(ln) || hasCreateRequire;
+      if (!mentionsNative && !variableSpecifier) return;
+      dynamicLoadingEvidence.push({
+        file: f.rel,
+        line: idx + 1,
+        mechanism: hasCreateRequire ? 'createRequire' : 'dynamic import()',
+        snippet: f.lex.rawLines[idx].trim().slice(0, 180),
+      });
+    });
+  }
+  const pluginManifestNativeMentions = [];
+  for (const pj of pluginJsonFiles) {
+    for (const dep of FORBIDDEN_NATIVE) {
+      if (pj.src.includes(dep)) pluginManifestNativeMentions.push({ file: pj.rel, dep });
+    }
+  }
   addRule(
     'NATIVE-ISOLATION',
     '原生依赖隔离：核心/CLI/Unit package.json 均不得直接声明原生 .node 依赖（运行时动态 import）',
     depViolations.length ? 'FAIL' : 'PASS',
-    `检查 ${pkgs.length} 个 package.json（packages/*、units/*、adapters/*、apps/*、根包）。dependencies/optionalDependencies 违规 ${depViolations.length} 处；peer/dev 依赖提及 ${optionalOrDevNotes.length} 处；pnpm-lock.yaml 中原生包命中 ${lockfileNative.length} 个（${lockfileNative.join(', ') || '无'}）。`,
+    `检查 ${pkgs.length} 个 package.json（packages/*、units/*、adapters/*、apps/*、根包）与 ${pluginJsonFiles.length} 个官方插件 JSON 清单（原生包提及 ${pluginManifestNativeMentions.length} 处）。dependencies/optionalDependencies 违规 ${depViolations.length} 处；peer/dev 依赖提及 ${optionalOrDevNotes.length} 处；pnpm-lock.yaml 中原生包命中 ${lockfileNative.length} 个（${lockfileNative.join(', ') || '无'}）。`,
     {
       checkedPackages: pkgs.map((p) => p.path),
+      pluginJsonManifestsScanned: pluginJsonFiles.length,
+      pluginManifestNativeMentions,
       forbiddenList: FORBIDDEN_NATIVE,
       dependencyViolations: depViolations,
       peerOrDevNotes: optionalOrDevNotes,
       lockfileNativeMatches: lockfileNative,
-      dynamicLoadingEvidence: [
-        'packages/vault/src/vault.ts:107 (const mod = \'koffi\'; createRequire 动态加载，未写入 package.json)',
-        'units/asr-paraformer/src/index.ts:433 (const pkgName = \'sherpa-onnx-node\'; 动态 import)',
-        'units/embedding-bge/src/index.ts:198 (const pkgName = \'@huggingface/transformers\'; 动态 import)',
-      ],
+      dynamicLoadingEvidence,
+      dynamicLoadingEvidenceNote: `由源码动态扫描 createRequire / 动态 import() 提取（共 ${dynamicLoadingEvidence.length} 处候选），非硬编码行号；垂类 Unit 在自身目录私有依赖声明原生推理包需按 ADR-0042 结合安装目录复核。`,
     },
     depViolations.length
       ? '将上述包从 dependencies/optionalDependencies 移除，改由 Unit 安装目录动态安装与动态 import。'
@@ -518,6 +554,30 @@ function addRule(id, title, status, summary, details, recommendation) {
   const codeExecSpawn = matchLines(files.filter((f) => f.rel.startsWith('units/code-exec/')), /\bspawn\s*\(/);
 
   const realViolations = [...nodeVmImports, ...vmExecCalls, ...newFunctionHits];
+  const findLineInfo = (relPath, regex) => {
+    const p = path.join(ROOT, relPath);
+    if (!fs.existsSync(p)) return null;
+    const src = fs.readFileSync(p, 'utf8');
+    const lines = src.split(/\r?\n/);
+    const idx = lines.findIndex((l) => regex.test(l));
+    return idx >= 0 ? { rel: relPath, line: idx + 1, snippet: lines[idx].trim().slice(0, 150) } : null;
+  };
+  const wasmLine = findLineInfo('packages/connector-core/src/wasm-sandbox.ts', /WebAssembly\.(Module|Instance)/);
+  const tierPLine = findLineInfo('packages/connector-core/src/tier-p-host.ts', /\b(spawn|fork)\s*\(/);
+  const evoSpawnLine = findLineInfo('packages/evolution-core/src/evolution-core.ts', /\bspawn\s*\(/);
+  const evoRunnerNote = evoSpawnLine && !nodeCheckHits.some((h) => h.file.startsWith('packages/evolution-core/'))
+    ? `packages/evolution-core/src/evolution-core.ts:${evoSpawnLine.line}：演进候选代码通过 spawn 独立 node 子进程真实执行 fixtures（非 node --check、非 node:vm）`
+    : `Evolution 子进程入口扫描：spawn 命中=${Boolean(evoSpawnLine)}，evolution-core 内 --check 调用=${nodeCheckHits.filter((h) => h.file.startsWith('packages/evolution-core/')).length} 处（详见 nodeCheckUsages）`;
+  const pluginChildLine = findLineInfo('packages/runtime/src/plugin-sandbox-host.ts', /\bfork\s*\(/);
+  const codeExecLine = findLineInfo('units/code-exec/src/index.ts', /\bspawn\s*\(/);
+  const sandboxArchitectureNotes = [
+    wasmLine ? `${wasmLine.rel}:${wasmLine.line}：使用 WebAssembly.Module/Instance 白名单实例化（非 node:vm）` : 'wasm-sandbox.ts 未定位到 WebAssembly.Module/Instance 行（需人工确认）',
+    tierPLine ? `${tierPLine.rel}:${tierPLine.line}：Tier-P 连接器经独立 OS 子进程 stdio/RPC 执行` : 'tier-p-host.ts 子进程 spawn/fork 行未匹配（可能已迁移至其他宿主文件，需结合非主进程 import 检查复核）',
+    evoRunnerNote,
+    pluginChildLine ? `${pluginChildLine.rel}:${pluginChildLine.line}：官方插件由 plugin-sandbox-host 在独立子进程 plugin-host-child.mjs 中加载执行` : 'plugin-sandbox-host.ts fork 行未匹配（需复核插件加载位置）',
+    codeExecLine ? `${codeExecLine.rel}:${codeExecLine.line}：code-exec Unit 通过 spawn 独立子进程执行显式计算代码（需权限与超时门控）` : 'code-exec spawn 行未匹配',
+    `node:vm / new Function 主进程加载红线检查：非测试命中 ${realViolations.length} 处（grep 不能单独证明所有跨包 import 隔离链，详见 SUBPROCESS 与插件沙箱说明）。`,
+  ];
   addRule(
     'ADR-0014-SANDBOX',
     '沙箱安全：禁用 node:vm / vm.runInNewContext / new Function 执行插件或连接器代码',
@@ -531,12 +591,7 @@ function addRule(id, title, status, summary, details, recommendation) {
       testNewFunction,
       nodeCheckUsages: nodeCheckHits,
       codeExecUnitSubprocess: codeExecSpawn,
-      sandboxArchitectureNotes: [
-        'packages/connector-core/src/wasm-sandbox.ts：使用内置 WebAssembly.Module/Instance + 白名单 imports（非 node:vm）',
-        'packages/connector-core/src/tier-p-host.ts:92：Tier-P 连接器使用 spawn 独立子进程 + stdio NDJSON JSON-RPC 2.0（不继承完整 process.env）',
-        'packages/evolution-core/src/evolution-core.ts:489-501：演进代码只做 spawnSync(node, [\'--check\', file]) 静态语法校验，不执行不可信代码',
-        'units/code-exec/src/index.ts:112：code-exec Unit 通过 spawn 独立 Node/Python 子进程执行用户显式代码（属于计算 Unit 能力，非 node:vm 插件沙箱；需权限与超时门控，已由测试覆盖）',
-      ],
+      sandboxArchitectureNotes,
     },
     realViolations.length
       ? '移除 node:vm 与 new Function 执行外部代码，改用 WASM 沙箱或 Tier-P 子进程 stdio RPC。'
@@ -650,12 +705,26 @@ function addRule(id, title, status, summary, details, recommendation) {
   if (setupHasDefenseClaim && !setupHasStripCall) warns.push('setup_core_missing_strip');
   if (!cliStripKeysLine?.includes('token')) warns.push('strip_keys_no_token_or_auth');
   if (unredactedLogs.length) warns.push('unredacted_console_logs');
+  const setupAtomicWrite = /renameSync/.test(setupSrc);
+  const cliCoversToken = Boolean(cliStripKeysLine?.includes('token'));
+  const cliCoversAuth = Boolean(cliStripKeysLine?.includes('authorization') || cliStripKeysLine?.includes('Authorization'));
+  const secretSummary = [
+    `console.* 含敏感词形参 ${consoleHits.length} 处（生产未脱敏 ${unredactedLogs.length} 处，规则仅据此与真实 strip 缺失生成 WARN）。`,
+    `SetupCore：stripPlaintextSecrets=${setupHasStripCall ? '已实现/调用' : '未找到'}、tmp+rename 原子写=${setupAtomicWrite}、注释声称拒绝明文秘密=${setupHasDefenseClaim}（setupHasDefenseClaim && !setupHasStripCall=${setupHasDefenseClaim && !setupHasStripCall}）。`,
+    `CLI：stripPlaintextSecrets=${cliStripFn}、覆盖 token=${cliCoversToken}、覆盖 authorization=${cliCoversAuth}、原子写=${cliAtomicWrite}；ProviderCore 拒绝明文 key=${providerRejectsPlaintext}。`,
+  ].join(' ');
+  const secretRecommendations = [
+    ...(!setupHasStripCall ? ['packages/runtime/src/setup-core.ts 缺少 stripPlaintextSecrets：补齐递归剥离并在写盘前调用 + tmp/rename 原子写。'] : []),
+    ...(!cliCoversToken || !cliCoversAuth ? ['apps/cli/src/cli.ts 的 stripPlaintextSecrets 需补全 token / Authorization 等敏感键。'] : []),
+    ...(unredactedLogs.length ? ['人工复核上述生产代码未脱敏 console.* 输出，确认参数名含 key/token/secret 的日志是否泄露秘密或仅为脱敏后的变量名。'] : []),
+    ...(authorityKeyWriteLine ? ['packages/data-core/src/core.ts 的 authority-ed25519.json 建议加 { mode: 0o600 } 或迁入 Vault credentialRef（信息观察项，不计本规则 WARN）。'] : []),
+  ];
 
   addRule(
     'SECRETS-ZERO-PLAINTEXT',
     '密钥零明文写入配置与日志：pig.config.json 仅存 credentialRef，日志不打印明文 apiKey/Authorization/secret',
     warns.length ? 'WARN' : 'PASS',
-    `发现 ${consoleHits.length} 处 console.* 含敏感词形参（其中生产代码未脱敏 ${unredactedLogs.length} 处）。ProviderCore 拒绝明文 key 并转 credentialRef 的逻辑${providerRejectsPlaintext ? '已确认' : '未找到'}；CLI writeConfigFile 有递归 stripPlaintextSecrets + 原子替换；但 SetupCore.runInit 直接写 pig.config.json 且注释声称“拒绝明文秘密”却无实际 strip 调用（WARN）。`,
+    secretSummary,
     {
       consoleSensitiveLogs: consoleHits,
       configWritePaths: configWrites,
@@ -672,11 +741,7 @@ function addRule(id, title, status, summary, details, recommendation) {
         'apps/cli/test/cli.test.ts:45 init 生成配置不含私钥明文；:81 provider add 秘密存 Vault 且配置与输出不含明文',
       ],
     },
-    [
-      '将 packages/runtime/src/setup-core.ts:61-63 的“伪防御”改为真实防御：从公共模块提取 stripPlaintextSecrets（覆盖 apiKey/api_key/secret/password/token/privateKeyPem 及敏感 headers）并在 runInit 写盘前调用，同时改为 tmp+rename 原子写入；或将写配置统一委托给 CLI writeConfigFile。',
-      'apps/cli/src/cli.ts:132 stripPlaintextSecrets 建议把 token、privateKey、Authorization 头值纳入清理或明确只保留白名单配置字段。',
-      'packages/data-core/src/core.ts 的 authority-ed25519.json 建议加 { mode: 0o600 } 或迁入 Vault credentialRef。',
-    ].join('\n'),
+    secretRecommendations.length ? secretRecommendations.join('\n') : '当前静态检查未发现明文写入配置/日志 WARN；authority-ed25519.json 权限建议持续观察。',
   );
 }
 
@@ -794,12 +859,42 @@ function addRule(id, title, status, summary, details, recommendation) {
   const childHasSqlite = /node:sqlite|better-sqlite3/.test(childLex.codeOnly) || /\.db['"]/.test(childSrc);
   const msgTypes = [...new Set([...childLex.codeOnly.matchAll(/type\s*===\s*['"](\w+)['"]/g)].map((m) => m[1]).concat([...childLex.codeOnly.matchAll(/type:\s*['"](\w+)['"]/g)].map((m) => m[1])))].sort();
 
-  const ok = usesFork && usesSerialization && usesIpcStdio && !usesWorkerThreads && !childHasSqlite;
+  // 递归追踪 unit-host-child 本地相对 import 入口图 + 已知生成 Unit wrapper 模板，核查是否直接打开 sqlite/权威 .db
+  const wrapperGraphFiles = [];
+  const visitedRel = new Set();
+  const queue = ['packages/runtime/src/unit-host-child.mjs'];
+  while (queue.length && visitedRel.size < 200) {
+    const rel = queue.shift();
+    if (visitedRel.has(rel)) continue;
+    visitedRel.add(rel);
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) continue;
+    const src = fs.readFileSync(abs, 'utf8');
+    wrapperGraphFiles.push({ file: rel, hasSqliteOrDb: /node:sqlite|better-sqlite3/.test(src) });
+    for (const m of src.matchAll(/(?:from|import\s*\()\s*['"](\.[^'"]+)['"]/g)) {
+      const resolved = path.resolve(path.dirname(abs), m[1]);
+      for (const cand of [resolved, resolved + '.mjs', resolved + '.js', path.join(resolved, 'index.mjs')]) {
+        if (fs.existsSync(cand) && fs.statSync(cand).isFile()) queue.push(toRel(cand));
+      }
+    }
+  }
+  const runtimeNodeSrc = fs.existsSync(path.join(ROOT, 'packages/runtime/src/node-runtime.ts')) ? fs.readFileSync(path.join(ROOT, 'packages/runtime/src/node-runtime.ts'), 'utf8') : '';
+  const embeddedWrapperChecks = [];
+  for (const m of runtimeNodeSrc.matchAll(/const\s+(\w*(?:RUNNER|WRAPPER)\w*)\s*=\s*`([\s\S]*?)`;/g)) {
+    embeddedWrapperChecks.push({ name: m[1], hasSqliteOrDb: /node:sqlite|better-sqlite3/.test(m[2]) });
+  }
+  const wrapperSqliteHits = [...wrapperGraphFiles.filter((x) => x.hasSqliteOrDb).map((x) => x.file), ...embeddedWrapperChecks.filter((x) => x.hasSqliteOrDb).map((x) => x.name)];
+  const unitEntrySqliteFiles = fs.readdirSync(path.join(ROOT, 'units'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => `units/${d.name}/src/index.ts`)
+    .filter((rel) => fs.existsSync(path.join(ROOT, rel)) && /from\s*['"]node:sqlite['"]|require\(['"]node:sqlite['"]\)|better-sqlite3/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8')));
+
+  const ok = usesFork && usesSerialization && usesIpcStdio && !usesWorkerThreads && !childHasSqlite && wrapperSqliteHits.length === 0;
   addRule(
     'SUBPROCESS-UNIT-HOST',
     '子进程 Unit Host 隔离：child_process.fork + advanced IPC 序列化，禁 worker_threads 加载原生 Unit，子进程不直连权威 .db',
     ok ? 'PASS' : 'FAIL',
-    `unit-host.ts 使用 fork=${usesFork}、serialization=advanced(${usesSerialization})、stdio IPC(${usesIpcStdio})、worker_threads=${usesWorkerThreads}；unit-host-child.mjs 含 node:sqlite/权威.db=${childHasSqlite}。`,
+    `unit-host.ts 使用 fork=${usesFork}、serialization=advanced(${usesSerialization})、stdio IPC(${usesIpcStdio})、worker_threads=${usesWorkerThreads}；unit-host-child.mjs 含 node:sqlite/权威.db=${childHasSqlite}；递归本地依赖与嵌入 wrapper 模板检查 ${wrapperGraphFiles.length + embeddedWrapperChecks.length} 个入口节点命中 sqlite=${wrapperSqliteHits.length}（注：仅覆盖已知入口静态 import/模板，非任意动态代码全图证明）。`,
     {
       unitHostFile: 'packages/runtime/src/unit-host.ts',
       forkLine: hostSrc.split('\n').findIndex((l) => /\bfork\s*\(/.test(l)) + 1,
@@ -810,10 +905,19 @@ function addRule(id, title, status, summary, details, recommendation) {
       usesWorkerThreads,
       childFile: 'packages/runtime/src/unit-host-child.mjs',
       childHasSqliteOrDb: childHasSqlite,
+      wrapperDependencyGraphChecked: wrapperGraphFiles,
+      embeddedUnitWrapperTemplatesChecked: embeddedWrapperChecks,
+      wrapperSqliteHits,
+      unitEntrySqliteInfoOnly: unitEntrySqliteFiles,
       childMessageTypes: msgTypes,
       notes: [
         'docs/impl/07-执行编排UnitHost与扩展规格.md:143 写 unit-host-child.ts 编译为 .js，实现采用纯 JS ESM unit-host-child.mjs（无需编译，兼容 tsc 不复制非 TS 文件的问题；resolveChildScript 在 dist 与 src 均可定位 .mjs）',
-        '部署/打包注意（非本规则 FAIL 项）：packages/runtime/package.json build 仅运行 tsc，不会把 src/unit-host-child.mjs 复制到 dist/（实测 dist/unit-host-child.mjs 不存在，monorepo 下靠 unit-host.ts:41 回退 ../src/unit-host-child.mjs 才能找到）；scripts/bundle-cli.mjs 只输出单个 dist-bundle/cli.mjs、不复制该 .mjs，打包成单文件绿色包后 import.meta.url 下的 ./unit-host-child.mjs 与 ../src/unit-host-child.mjs 均不存在，Unit Host 子进程将无法启动。建议 bundle 时把 unit-host-child.mjs 一并复制到 dist-bundle/，或改为内联字符串经 node --input-type=module -e 启动子进程。',
+        (() => {
+          const bSrc = fs.existsSync(path.join(ROOT, 'scripts/bundle-cli.mjs')) ? fs.readFileSync(path.join(ROOT, 'scripts/bundle-cli.mjs'), 'utf8') : '';
+          const copiesUnit = bSrc.includes('unit-host-child.mjs');
+          const copiesPlugin = bSrc.includes('plugin-host-child.mjs');
+          return `打包核查：scripts/bundle-cli.mjs 当前包含 unit-host-child.mjs 复制=${copiesUnit}、plugin-host-child.mjs 复制=${copiesPlugin}（绿色包仍需验证解压后子进程脚本实际存在且可启动）。`;
+        })(),
       ],
     },
     ok ? '无需修改。' : '修正 unit-host.ts 子进程启动方式或移除 unit-host-child.mjs 对权威数据库的直接依赖。',
@@ -851,13 +955,15 @@ function addRule(id, title, status, summary, details, recommendation) {
   const verifyAllSrc = fs.existsSync(path.join(ROOT, 'scripts/verify-all.mjs'))
     ? fs.readFileSync(path.join(ROOT, 'scripts/verify-all.mjs'), 'utf8')
     : '';
-  const verifyAllNoShellPnpm = /shell:\s*false/.test(verifyAllSrc) && /run\(\s*['"]pnpm['"]/.test(verifyAllSrc);
-  const baselineStatus = !ok ? 'FAIL' : subScriptsMissing.length > 0 || verifyAllNoShellPnpm ? 'WARN' : 'PASS';
+  const verifyAllHasPnpmShellTrueBranch = /shell:\s*(?:isPnpm\b|process\.platform\s*===\s*['"]win32['"])/.test(verifyAllSrc);
+  const verifyAllHardShellFalse = /shell:\s*false\b/.test(verifyAllSrc) && !verifyAllHasPnpmShellTrueBranch;
+  const verifyAllPnpmSpawnSafe = verifyAllHasPnpmShellTrueBranch && !verifyAllHardShellFalse;
+  const baselineStatus = !ok ? 'FAIL' : subScriptsMissing.length > 0 || !verifyAllPnpmSpawnSafe ? 'WARN' : 'PASS';
   addRule(
     'BASELINE-TOOLING',
     '测试与构建基线：docs/impl/00~10 齐全、package.json/pnpm-workspace.yaml/Vitest 配置合理、pnpm-lock.yaml 存在',
     baselineStatus,
-    `docs/impl/00~10 文档齐全=${docChecks.every((d) => d.ok)}；pnpm-workspace.yaml 四组 glob 齐全=${wsGroupsOk}；pnpm-lock.yaml 存在=${lockExists}；vitest.config.ts 覆盖五类目录=${vitestCoversAll}；根脚本/Node>=24 合理=${scriptReasonable}；子包 build/typecheck/test 脚本缺失数=${subScriptsMissing.length}；verify-all.mjs 无 shell 直接 spawnSync('pnpm')（Windows ENOENT 风险）=${verifyAllNoShellPnpm}。`,
+    `docs/impl/00~10 文档齐全=${docChecks.every((d) => d.ok)}；pnpm-workspace.yaml 四组 glob 齐全=${wsGroupsOk}；pnpm-lock.yaml 存在=${lockExists}；vitest.config.ts 覆盖五类目录=${vitestCoversAll}；根脚本/Node>=24 合理=${scriptReasonable}；子包 build/typecheck/test 脚本缺失数=${subScriptsMissing.length}；verify-all.mjs pnpm 子进程 shell 处理安全（Windows 无 ENOENT 风险）=${verifyAllPnpmSpawnSafe}。`,
     {
       docsImpl00To10: docChecks,
       allDocsImplFiles: implFiles,
@@ -869,12 +975,15 @@ function addRule(id, title, status, summary, details, recommendation) {
       vitestConfigCoversAllDirs: vitestCoversAll,
       subPackagesMissingScripts: subScriptsMissing,
       verifyScriptsAvailable: ['scripts/verify-all.mjs', 'scripts/bundle-cli.mjs', 'scripts/sync-deps.mjs'].filter((f) => fs.existsSync(path.join(ROOT, f))),
-      verifyAllWindowsPnpmIssue: verifyAllNoShellPnpm
-        ? { file: 'scripts/verify-all.mjs', lines: [14, 22], issue: "run() 固定 shell:false 并调用 spawnSync('pnpm', ['-r', '--sort', 'build'])，Windows 下实测 spawnSync('pnpm', ..., {shell:false}) 返回 ENOENT，导致 verification-report.json 的 build.code 非 0、整体 ok=false（根 package.json 的 pnpm build 经 pnpm run shell 执行不受影响）" }
+      verifyAllPnpmSpawnSafe,
+      verifyAllWindowsPnpmIssue: !verifyAllPnpmSpawnSafe
+        ? { file: 'scripts/verify-all.mjs', line: verifyAllSrc.split('\n').findIndex((l) => l.includes('spawnSync(')) + 1, issue: 'verify-all.mjs 未对 pnpm 调用启用 Windows shell 分支（存在 spawn ENOENT 风险）' }
         : null,
     },
-    ok
-      ? '基线文档/lockfile/脚本齐全；建议修复 scripts/verify-all.mjs:14 在 Windows 无 shell 调用 pnpm 的 ENOENT（如改 spawnSync(process.execPath, [pnpmCliJs, ...]) 或仅在调用 pnpm 时 shell: true / process.platform === "win32" 用 pnpm.cmd）。'
+    ok && verifyAllPnpmSpawnSafe
+      ? '基线文档/lockfile/脚本齐全，verify-all.mjs 的 pnpm 调用已按平台安全处理 shell。'
+      : ok
+        ? '基线文档/lockfile/脚本齐全；需修复 verify-all.mjs 的 pnpm spawn shell 分支以避免 Windows ENOENT。'
       : '补齐缺失的 docs/impl 文档或 workspace/lockfile 配置。',
   );
 }
@@ -886,19 +995,20 @@ const result = {
   generatedAt: new Date().toISOString(),
   root: ROOT,
   nodeVersion: process.version,
-  scanned: { sourceFiles: files.length, nonTestSourceFiles: nonTestFiles.length, packageJsonFiles: pkgs.length },
+  scanned: { sourceFiles: files.length, nonTestSourceFiles: nonTestFiles.length, packageJsonFiles: pkgs.length, officialPluginJsonFiles: pluginJsonFiles.length },
   overallStatus: counts.FAIL > 0 ? 'FAIL' : counts.WARN > 0 ? 'WARN' : 'PASS',
   counts,
   rules,
 };
 
-fs.mkdirSync(path.join(ROOT, 'docs/impl'), { recursive: true });
 const outPath = path.join(ROOT, 'docs/impl/audit-adr-result.json');
-fs.writeFileSync(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
 
 if (ONLY_JSON) {
+  // --json 严格只输出到 stdout，不落盘覆盖 docs/impl/audit-adr-result.json
   process.stdout.write(JSON.stringify(result, null, 2) + '\n');
 } else {
+  fs.mkdirSync(path.join(ROOT, 'docs/impl'), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
   console.log('============================================================');
   console.log(`PIG ADR 硬约束合规审计  overall=${result.overallStatus}  PASS=${counts.PASS} WARN=${counts.WARN} FAIL=${counts.FAIL}`);
   console.log(`扫描源码 ${files.length} 文件 / package.json ${pkgs.length} 个；JSON 已写入 ${toRel(outPath)}`);
@@ -913,4 +1023,5 @@ if (ONLY_JSON) {
   console.log('');
 }
 
-process.exit(counts.FAIL > 0 || (STRICT && counts.WARN > 0) ? 1 : 0);
+// 让 stdout 自然排空后按审计状态码退出
+process.exitCode = counts.FAIL > 0 || (STRICT && counts.WARN > 0) ? 1 : 0;

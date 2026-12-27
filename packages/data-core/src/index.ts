@@ -8,6 +8,7 @@ export type {
   SyncManifestSummary,
   SyncManifestObjectEntry,
   SyncHttpHandler,
+  SyncHttpHandlerOptions,
 } from './sync.js';
 export { parseObjectRef, makeFloatingRef, makePinnedRef, bucketIndex } from './refs.js';
 export { mergeText3 } from './diff3.js';
@@ -47,6 +48,9 @@ export type {
   GcReport,
   SearchHit,
   RecordPayloadRef,
+  PlacementSyncInfo,
+  AuthorizeSyncFn,
+  FetchReplicaBlobFn,
 } from './types.js';
 export { SearchIndexManager } from './search.js';
 export type { BuildState, SearchHost } from './search.js';

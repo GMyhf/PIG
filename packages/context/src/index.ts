@@ -22,6 +22,8 @@ export {
   wrapProvisional,
   wrapUntrustedExternal,
   containsSensitiveData,
+  isUntrustedExternalCandidate,
+  pinnedSnapshotRef,
 } from './utils.js';
 
 export { SLOTS, SLOT_PRIORITY_ORDER } from './types.js';
@@ -49,6 +51,7 @@ export type {
   LiveSurface,
   Maturity,
   PolicyGateCallback,
+  PolicyGateDecisionObject,
   ProfileConfig,
   RecallLogEntry,
   RenderedContextView,

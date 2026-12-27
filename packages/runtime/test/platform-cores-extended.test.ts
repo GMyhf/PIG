@@ -56,7 +56,7 @@ describe('Extended safety and resilience contracts for platform cores', () => {
     const indEvents: any[] = [];
     cam.onIndicatorChange(e => indEvents.push(e));
 
-    const sid = cam.startCapture({ source: 'laptop-cam', purpose: 'study-note' });
+    const sid = cam.startCapture({ source: 'laptop-cam', purpose: 'study-note', authorized: true, userInitiated: true });
     expect(cam.getIndicatorState().active).toBe(true);
     expect(indEvents[indEvents.length - 1].sources).toContain('laptop-cam');
 

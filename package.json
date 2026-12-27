@@ -13,7 +13,11 @@
     "test": "vitest run --reporter=default",
     "test:watch": "vitest",
     "demo": "node apps/cli/dist/cli.js demo",
-    "pig": "node apps/cli/dist/cli.js"
+    "pig": "node apps/cli/dist/cli.js",
+    "verify:all": "node scripts/verify-all.mjs",
+    "audit:adr": "node scripts/audit-adr.mjs",
+    "package:release": "node scripts/package-release.mjs",
+    "generate:openapi": "node scripts/generate-openapi.mjs"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

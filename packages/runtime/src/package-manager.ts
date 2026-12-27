@@ -22,6 +22,13 @@ interface PackageLock {
   permissions: string[];
   permissionsDigest: string;
   dependencies: string[];
+  dependencyRanges?: Record<string, string>;
+  resolvedVersions?: Record<string, string>;
+  files?: Record<string, string>;
+  sbom?: {
+    format: string;
+    components: Array<{ name: string; version?: string; range?: string; sha256?: string; type: string }>;
+  };
   installedAt: string;
 }
 
@@ -31,26 +38,93 @@ interface CurrentPointer {
   updatedAt: string;
 }
 
-function normalizeDeps(deps: unknown): string[] {
-  if (Array.isArray(deps)) return deps.map((d) => (typeof d === 'string' ? d : String(d?.unitId ?? d?.id ?? ''))).filter(Boolean);
-  if (deps && typeof deps === 'object') return Object.keys(deps as Record<string, unknown>);
-  return [];
+export function normalizeDeps(deps: unknown): string[] {
+  return normalizeDepSpecs(deps).names;
+}
+
+export function normalizeDepSpecs(deps: unknown): { names: string[]; ranges: Record<string, string> } {
+  const names: string[] = [];
+  const ranges: Record<string, string> = {};
+  const add = (rawId: unknown, rawRange?: unknown) => {
+    const s = String(rawId ?? '').trim();
+    if (!s) return;
+    let id = s;
+    let range = typeof rawRange === 'string' && rawRange.trim() ? rawRange.trim() : '*';
+    const atIdx = s.indexOf('@', 1);
+    if (atIdx > 0) {
+      id = s.slice(0, atIdx);
+      if (typeof rawRange !== 'string' || !rawRange.trim()) range = s.slice(atIdx + 1) || '*';
+    }
+    if (!names.includes(id)) names.push(id);
+    ranges[id] = range;
+  };
+  if (Array.isArray(deps)) {
+    for (const d of deps) {
+      if (typeof d === 'string') add(d);
+      else if (d && typeof d === 'object') add((d as any).unitId ?? (d as any).id ?? (d as any).name, (d as any).range ?? (d as any).versionRange ?? (d as any).version);
+    }
+  } else if (deps && typeof deps === 'object') {
+    for (const [k, v] of Object.entries(deps as Record<string, unknown>)) add(k, v);
+  }
+  return { names, ranges };
+}
+
+function walkFiles(root: string, dir = root, out: string[] = []): string[] {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkFiles(root, full, out);
+    else if (ent.isFile() || ent.isSymbolicLink()) out.push(full);
+  }
+  return out;
+}
+
+function assertSafeRealpaths(rootDir: string): void {
+  const realRoot = fs.realpathSync(rootDir);
+  const entries = walkFiles(rootDir);
+  for (const full of entries) {
+    const lst = fs.lstatSync(full);
+    if (lst.isSymbolicLink()) {
+      throw new PigException('PIG_FORBIDDEN', `包目录包含符号链接，拒绝安装/解包（防 symlink 逃逸）: ${path.relative(rootDir, full)}`);
+    }
+    const real = fs.realpathSync(full);
+    const rel = path.relative(realRoot, real);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new PigException('PIG_FORBIDDEN', `包内条目 realpath 逃逸目录，拒绝安装: ${full}`);
+    }
+  }
+}
+
+function hashDirectoryFiles(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const full of walkFiles(root).sort()) {
+    const rel = path.relative(root, full).replace(/\\/g, '/');
+    if (rel === 'lock.json') continue;
+    out[rel] = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+  }
+  return out;
 }
 
 export class PackageManager {
   private unitsDir: string;
   private onLog?: (msg: string) => void;
   private verifyPackageFn?: (dir: string) => { ok: boolean; reason?: string; reasons?: string[] } | boolean;
+  private onActivate?: (info: { unitId: string; version: string; dir: string; previousVersion?: string | null }) => void | Promise<void>;
+  private createUnitHostHook?: (opts: { unitId: string; version: string; dir: string; entryPath?: string }) => unknown;
+  private lastActivationPromise: Promise<unknown> | null = null;
 
   constructor(opts: {
     unitsDir: string;
     onLog?: (msg: string) => void;
     verifyPackage?: (dir: string) => { ok: boolean; reason?: string; reasons?: string[] } | boolean;
     packageVerifier?: { verifyPackageDir: (dir: string) => { ok: boolean; reasons?: string[] } };
+    onActivate?: (info: { unitId: string; version: string; dir: string; previousVersion?: string | null }) => void | Promise<void>;
+    createUnitHost?: (opts: { unitId: string; version: string; dir: string; entryPath?: string }) => unknown;
   }) {
     this.unitsDir = path.resolve(opts.unitsDir);
     fs.mkdirSync(this.unitsDir, { recursive: true });
     this.onLog = opts.onLog;
+    this.onActivate = opts.onActivate;
+    this.createUnitHostHook = opts.createUnitHost;
     if (typeof opts.verifyPackage === 'function') {
       this.verifyPackageFn = opts.verifyPackage;
     } else if (opts.packageVerifier && typeof opts.packageVerifier.verifyPackageDir === 'function') {
@@ -162,14 +236,20 @@ export class PackageManager {
     if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) {
       throw new PigException('PIG_INVALID_ARGUMENT', `source directory does not exist: ${sourceDir}`);
     }
+    assertSafeRealpaths(sourceDir);
     this.assertPackageVerified(sourceDir);
     const manifestPath = path.join(sourceDir, 'unit.json');
     let manifest: Record<string, any> = {};
     if (fs.existsSync(manifestPath)) {
       try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')); } catch { manifest = {}; }
     }
+    if (!/^[0-9A-Za-z][0-9A-Za-z._-]*$/.test(version) || version.includes('..')) {
+      throw new PigException('PIG_INVALID_ARGUMENT', `非法版本号: ${version}`);
+    }
     const permissions: string[] = opts?.permissions ?? (Array.isArray(manifest.permissions) ? manifest.permissions : []);
-    const dependencies = opts?.dependencies !== undefined ? normalizeDeps(opts.dependencies) : normalizeDeps(manifest.dependencies);
+    const depSpec = opts?.dependencies !== undefined ? normalizeDepSpecs(opts.dependencies) : normalizeDepSpecs(manifest.dependencies);
+    const dependencies = depSpec.names;
+    const dependencyRanges = depSpec.ranges;
 
     this.assertDagAcyclic(unitId, dependencies);
 
@@ -181,11 +261,8 @@ export class PackageManager {
       ? permissions.every((p) => opts.approvedPermissions!.includes(p))
       : false;
 
-    if (
-      nonWhitelistedUncovered.length > 0 &&
-      opts?.allowAutoInstall !== true &&
-      !explicitApprovalCovers
-    ) {
+    // allowAutoInstall NEVER bypasses non-whitelisted sensitive permissions without explicit approval.
+    if (nonWhitelistedUncovered.length > 0 && !explicitApprovalCovers) {
       throw new PigException(
         'PIG_FORBIDDEN',
         `unit ${unitId} install requires permission approval for: ${nonWhitelistedUncovered.join(', ')}`,
@@ -197,14 +274,30 @@ export class PackageManager {
     const versionsRoot = path.join(this.unitRoot(unitId), 'versions');
     fs.mkdirSync(versionsRoot, { recursive: true });
     const staging = path.join(versionsRoot, `.staging-${version}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
-    fs.cpSync(sourceDir, staging, { recursive: true });
+    fs.cpSync(sourceDir, staging, { recursive: true, dereference: true });
 
     const permissionsDigest = crypto.createHash('sha256').update(JSON.stringify(permissions)).digest('hex');
+    const files = hashDirectoryFiles(staging);
+    const resolvedVersions: Record<string, string> = {};
+    for (const dep of dependencies) {
+      const v = this.getCurrentVersion(dep);
+      if (v) resolvedVersions[dep] = v;
+    }
     const lock: PackageLock = {
       version,
       permissions,
       permissionsDigest,
       dependencies,
+      dependencyRanges,
+      resolvedVersions,
+      files,
+      sbom: {
+        format: 'pig-sbom-1.0',
+        components: [
+          { type: 'unit', name: unitId, version },
+          ...dependencies.map((d) => ({ type: 'dependency', name: d, range: dependencyRanges[d] ?? '*', ...(resolvedVersions[d] ? { version: resolvedVersions[d] } : {}) })),
+        ],
+      },
       installedAt: new Date().toISOString(),
     };
     fs.writeFileSync(path.join(staging, 'lock.json'), JSON.stringify(lock, null, 2), 'utf8');
@@ -223,12 +316,62 @@ export class PackageManager {
       previousVersion: prevVersion,
       updatedAt: new Date().toISOString(),
     });
+    this.notifyActivated(unitId, version, versionDir, prevVersion);
     this.onLog?.(`installed unit ${unitId}@${version}`);
     return { ok: true, version, permissions };
   }
 
+  private notifyActivated(unitId: string, version: string, dir: string, previousVersion?: string | null): void {
+    if (!this.onActivate) return;
+    try {
+      const r = this.onActivate({ unitId, version, dir, previousVersion });
+      if (r && typeof (r as Promise<void>).then === 'function') {
+        this.lastActivationPromise = Promise.resolve(r).catch((e) => {
+          this.onLog?.(`unit ${unitId} activation callback error: ${e?.message ?? String(e)}`);
+        });
+      }
+    } catch (e: any) {
+      this.onLog?.(`unit ${unitId} activation callback error: ${e?.message ?? String(e)}`);
+    }
+  }
+
+  async whenActivated(): Promise<void> {
+    if (this.lastActivationPromise) await this.lastActivationPromise;
+  }
+
   getActiveDir(unitId: string): string | undefined {
     return this.getCurrentDir(unitId);
+  }
+
+  /** Returns the active entry file path for Wave 2 UnitHost loading, if found. */
+  getActiveEntryPath(unitId: string): string | undefined {
+    const dir = this.getActiveDir(unitId);
+    if (!dir) return undefined;
+    let manifest: Record<string, any> = {};
+    try {
+      const mp = path.join(dir, 'unit.json');
+      if (fs.existsSync(mp)) manifest = JSON.parse(fs.readFileSync(mp, 'utf8'));
+    } catch { /* ignore */ }
+    const candidates = [manifest.entry, manifest.main, 'index.mjs', 'index.js', 'main.mjs']
+      .filter((x): x is string => typeof x === 'string' && x.length > 0);
+    for (const rel of candidates) {
+      const full = path.resolve(dir, rel);
+      if (!path.relative(dir, full).startsWith('..') && fs.existsSync(full) && fs.statSync(full).isFile()) return full;
+    }
+    return undefined;
+  }
+
+  /** Hook entry point for Wave 2 Runtime: construct a UnitHost for the currently active version directory. */
+  createUnitHostForActive(unitId: string): unknown {
+    const dir = this.getActiveDir(unitId);
+    const version = this.getCurrentVersion(unitId);
+    if (!dir || !version) {
+      throw new PigException('PIG_NOT_FOUND', `unit ${unitId} 尚未安装激活版本`);
+    }
+    if (!this.createUnitHostHook) {
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'PackageManager 未注入 createUnitHost 钩子（Wave 2 NodeRuntime 接线）');
+    }
+    return this.createUnitHostHook({ unitId, version, dir, entryPath: this.getActiveEntryPath(unitId) });
   }
 
   rollbackUnit(unitId: string): { ok: boolean; version: string } {
@@ -311,6 +454,9 @@ export class PackageManager {
           `.pigpkg 解包失败: ${String(ex.stderr || ex.error?.message || 'tar failed').slice(0, 300)}`,
         );
       }
+
+      // Reject symlink escapes / symlinks and verify every entry's realpath stays inside extraction root.
+      assertSafeRealpaths(tmpExtract);
 
       // Locate package root (either tmpExtract itself or a single wrapper directory).
       let pkgRoot = tmpExtract;
@@ -416,15 +562,42 @@ export class PackageManager {
       previousVersion: cur.version,
       updatedAt: new Date().toISOString(),
     });
+    this.notifyActivated(unitId, prev, path.join(this.unitRoot(unitId), 'versions', prev), cur.version);
     this.onLog?.(`rolled back unit ${unitId} to ${prev}`);
     return { ok: true, version: prev };
   }
 
+  /** Computes reverse dependencies from installed lock.json metadata without relying on caller arguments. */
+  findReverseReferences(unitId: string): string[] {
+    const graph = this.readInstalledDependencies();
+    const dependents = new Set<string>();
+    for (const [pkg, deps] of Object.entries(graph)) {
+      if (pkg === unitId) continue;
+      if (deps.includes(unitId)) dependents.add(pkg);
+    }
+    // Also include transitive reverse references for safe diagnostics.
+    const transitive = new Set(dependents);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [pkg, deps] of Object.entries(graph)) {
+        if (pkg === unitId || transitive.has(pkg)) continue;
+        if (deps.some((d) => transitive.has(d))) {
+          transitive.add(pkg);
+          changed = true;
+        }
+      }
+    }
+    return Array.from(dependents);
+  }
+
   uninstall(unitId: string, opts?: { reverseReferences?: string[] }): void {
-    if (opts?.reverseReferences && opts.reverseReferences.length > 0) {
+    const scannedRefs = this.findReverseReferences(unitId).filter((r) => r !== unitId);
+    const allRefs = Array.from(new Set([...(opts?.reverseReferences ?? []), ...scannedRefs]));
+    if (allRefs.length > 0) {
       throw new PigException(
         'PIG_FORBIDDEN',
-        `unit ${unitId} cannot be uninstalled: referenced by ${opts.reverseReferences.join(', ')}`,
+        `unit ${unitId} cannot be uninstalled: referenced by ${allRefs.join(', ')}`,
       );
     }
     fs.rmSync(this.unitRoot(unitId), { recursive: true, force: true });

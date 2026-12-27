@@ -30,6 +30,36 @@ export function redactSecrets(text: string, secrets: string[]): string {
   return out;
 }
 
+/** 递归收集秘密对象中的字符串叶子（≥4 字符），用于 Host 代理注入后的回显脱敏。 */
+export function collectSecretStrings(secret: unknown): string[] {
+  const out = new Set<string>();
+  const visit = (v: unknown): void => {
+    if (typeof v === 'string') {
+      if (v.length >= 4) out.add(v);
+    } else if (Array.isArray(v)) {
+      for (const x of v) visit(x);
+    } else if (v && typeof v === 'object') {
+      for (const val of Object.values(v as Record<string, unknown>)) visit(val);
+    }
+  };
+  visit(secret);
+  return Array.from(out);
+}
+
+/** 跨插件权限交集（父/子或插件互调 effectiveScope = 各调用方权限交集，支持 * 通配）。 */
+export function intersectPermissionScopes(...scopeLists: string[][]): string[] {
+  if (scopeLists.length === 0) return [];
+  const candidates = new Set(scopeLists[0] ?? []);
+  const out: string[] = [];
+  for (const cand of candidates) {
+    const ok = scopeLists.every((list) =>
+      list.some((s) => s === cand || s === '*' || (s.endsWith('*') && cand.startsWith(s.slice(0, -1)))),
+    );
+    if (ok) out.push(cand);
+  }
+  return out;
+}
+
 function atomicWriteFile(filePath: string, data: string | Buffer, mode = 0o600): void {
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, data, { mode });
@@ -259,7 +289,7 @@ export class CredentialVault {
     const hasExistingDpapiKek = storedMeta?.protection === 'dpapi' && fs.existsSync(this.kekDpapiFile);
     const requested: ProtectionMode = hasExistingDpapiKek
       ? 'dpapi'
-      : (opts.protection ?? storedMeta?.protection ?? 'file_key');
+      : (opts.protection ?? storedMeta?.protection ?? (process.platform === 'win32' ? 'dpapi' : 'file_key'));
     this.requestedProtection = requested;
     this.passphrase = opts.passphrase;
 
@@ -375,6 +405,28 @@ export class CredentialVault {
 
   getEffectiveProtection(): ProtectionMode {
     return this.effectiveProtection;
+  }
+
+  /** Platform Profile `vaultProtection` 元信息查询：返回实际生效保护方式与回退原因（如有）。 */
+  vaultProtection(): {
+    vaultProtection: ProtectionMode;
+    protection: ProtectionMode;
+    effectiveProtection: ProtectionMode;
+    requestedProtection: ProtectionMode;
+    reason?: string;
+  } {
+    const meta = this.getProtectionMeta();
+    return {
+      vaultProtection: this.effectiveProtection,
+      protection: meta.protection,
+      effectiveProtection: this.effectiveProtection,
+      requestedProtection: this.requestedProtection,
+      ...(meta.reason ? { reason: meta.reason } : {}),
+    };
+  }
+
+  getVaultProtection(): ReturnType<CredentialVault['vaultProtection']> {
+    return this.vaultProtection();
   }
 
   /**
@@ -763,6 +815,107 @@ export class CredentialVault {
       }
     }
     return out;
+  }
+
+  private ownerPrefix(owner: string): string {
+    if (!owner || typeof owner !== 'string' || !owner.trim()) {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'Credential owner must be a non-empty string');
+    }
+    return `${owner.trim().replace(/[^A-Za-z0-9_-]/g, '_')}__`;
+  }
+
+  private refForOwner(owner: string, credentialRef?: string): string {
+    const prefix = this.ownerPrefix(owner);
+    if (credentialRef === undefined) {
+      return `${prefix}cred_${crypto.randomUUID().replace(/-/g, '')}`;
+    }
+    if (credentialRef.startsWith(prefix)) {
+      assertSafeRef(credentialRef);
+      return credentialRef;
+    }
+    if (credentialRef.includes('__')) {
+      throw new PigException('PIG_FORBIDDEN', `Credential ref ${credentialRef} belongs to another owner namespace`, { retryable: false });
+    }
+    return `${prefix}${credentialRef}`;
+  }
+
+  /** Owner 命名空间写入：凭据 ref 强制带 `<owner>__` 前缀，防止跨插件混用。 */
+  putSecretForOwner(
+    owner: string,
+    secret: unknown,
+    opts?: { credentialRef?: string; label?: string; expiresAt?: string },
+  ): { credentialRef: string; owner: string; effectiveProtection: ProtectionMode } {
+    const fullRef = this.refForOwner(owner, opts?.credentialRef);
+    const res = this.putSecret(secret, { ...opts, credentialRef: fullRef });
+    return { ...res, owner };
+  }
+
+  /** Owner 命名空间读取：只允许访问本 owner 前缀内的凭据。 */
+  getSecretForOwner<T = unknown>(owner: string, credentialRef: string): T {
+    return this.getSecret<T>(this.refForOwner(owner, credentialRef));
+  }
+
+  deleteSecretForOwner(owner: string, credentialRef: string): boolean {
+    return this.deleteSecret(this.refForOwner(owner, credentialRef));
+  }
+
+  listRefsForOwner(owner: string): Array<{ credentialRef: string; label?: string; createdAt: string; updatedAt: string }> {
+    const prefix = this.ownerPrefix(owner);
+    return this.listRefs().filter((r) => r.credentialRef.startsWith(prefix));
+  }
+
+  /**
+   * Host 网关凭据白名单代理读取：必须显式给出 allowedRefs 命中或匹配的 owner 命名空间，拒绝裸 ref 任意读取。
+   */
+  getSecretWithWhitelist<T = unknown>(
+    credentialRef: string,
+    opts?: { allowedRefs?: string[]; owner?: string },
+  ): T {
+    assertSafeRef(credentialRef);
+    let allowed = false;
+    if (opts?.allowedRefs) {
+      allowed = opts.allowedRefs.some((a) => a === credentialRef || (a.endsWith('*') && credentialRef.startsWith(a.slice(0, -1))));
+    }
+    if (!allowed && opts?.owner) {
+      allowed = credentialRef.startsWith(this.ownerPrefix(opts.owner));
+    }
+    if (!allowed) {
+      throw new PigException('PIG_FORBIDDEN', `Credential ref not in allowed whitelist for proxy access`, {
+        retryable: false,
+        details: { credentialRef },
+      });
+    }
+    return this.getSecret<T>(credentialRef);
+  }
+
+  /**
+   * Host 代注入代理：在 Host 侧回调内使用秘密（如设置外部请求 Header），错误信息自动用秘密值脱敏，
+   * 若回调返回字符串或包含秘密回显的字符串字段也做脱敏。
+   */
+  async withCredentialProxy<R>(
+    credentialRef: string,
+    opts: { allowedRefs?: string[]; owner?: string },
+    fn: (secret: unknown) => R | Promise<R>,
+  ): Promise<R> {
+    const secret = this.getSecretWithWhitelist(credentialRef, opts);
+    const secretStrs = collectSecretStrings(secret);
+    try {
+      const out = await fn(secret);
+      if (typeof out === 'string') return redactSecrets(out, secretStrs) as R;
+      if (out && typeof out === 'object' && !Buffer.isBuffer(out)) {
+        try {
+          const json = JSON.stringify(out);
+          const redacted = redactSecrets(json, secretStrs);
+          return JSON.parse(redacted) as R;
+        } catch {
+          return out;
+        }
+      }
+      return out;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new PigException('PIG_UPSTREAM_ERROR', redactSecrets(msg, secretStrs), { retryable: false, cause: err });
+    }
   }
 
   rotateSecret(credentialRef: string, newSecret: unknown): void {

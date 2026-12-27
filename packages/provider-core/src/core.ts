@@ -1,5 +1,8 @@
 import { PigException } from '@pig/contract';
 import type { DataFlowClass } from '@pig/contract';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   DEFAULT_TIMEOUT_MS,
@@ -31,6 +34,37 @@ export interface ProviderCoreOptions {
   events?: any;
   fetchFn?: typeof fetch;
   circuitCooldownMs?: number;
+  db?: any;
+  usageDbPath?: string;
+  connectivity?: unknown;
+  isTrustedPeer?: (baseUrl: string) => boolean;
+  ownedEndpoints?: Iterable<string>;
+}
+
+export interface ProviderUsageRow {
+  providerId: string;
+  modelId: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  callCount: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  call_count: number;
+}
+
+export interface ProviderCandidate {
+  target: ProviderTarget;
+  cfg: NormalizedProviderConfig;
+}
+
+export interface CollectCandidatesOptions {
+  providerId?: string;
+  modelId?: string;
+  dataFlow?: DataFlowClass;
+  preferOwned?: boolean;
+  includeUnavailable?: boolean;
 }
 
 interface HealthEntry {
@@ -44,10 +78,7 @@ interface CircuitEntry {
   reason?: string;
 }
 
-interface CandidateInfo {
-  target: ProviderTarget;
-  cfg: NormalizedProviderConfig;
-}
+type CandidateInfo = ProviderCandidate;
 
 const DEFAULT_CIRCUIT_COOLDOWN_MS = 10_000;
 const MODEL_UNAVAILABLE_MESSAGE = '当前无可用模型服务（外部 Provider 不可达或处于离线状态）';
@@ -60,9 +91,17 @@ export class ProviderCore {
   private readonly policy: any;
   private readonly events: any;
   private readonly fetchFn: typeof fetch;
+  private readonly usageDb: DatabaseSync;
+  private readonly ownsUsageDb: boolean;
   private circuitCooldownMs: number;
   defaultTimeoutMs: number = DEFAULT_TIMEOUT_MS;
   preferOwnedDefault = true;
+  private connectivityProvider?: unknown;
+  private manualInternetOffline?: boolean;
+  private lastInternetOffline = false;
+  private lastResolvedConnectivityState: unknown;
+  private isTrustedPeerFn?: (baseUrl: string) => boolean;
+  private ownedEndpointsSet?: Set<string>;
 
   constructor(opts: ProviderCoreOptions = {}) {
     this.vault = opts.vault;
@@ -70,9 +109,41 @@ export class ProviderCore {
     this.events = opts.events;
     this.fetchFn = opts.fetchFn ?? globalThis.fetch.bind(globalThis);
     this.circuitCooldownMs = opts.circuitCooldownMs ?? DEFAULT_CIRCUIT_COOLDOWN_MS;
+    this.connectivityProvider = opts.connectivity;
+    if (opts.isTrustedPeer) this.isTrustedPeerFn = opts.isTrustedPeer;
+    if (opts.ownedEndpoints) this.setOwnedEndpoints(opts.ownedEndpoints);
+
+    const injectedRaw = opts.db?.raw ?? opts.db;
+    if (injectedRaw && typeof injectedRaw.prepare === 'function') {
+      this.usageDb = injectedRaw as DatabaseSync;
+      this.ownsUsageDb = false;
+    } else {
+      if (opts.usageDbPath) fs.mkdirSync(path.dirname(path.resolve(opts.usageDbPath)), { recursive: true });
+      this.usageDb = new DatabaseSync(opts.usageDbPath ?? ':memory:');
+      this.ownsUsageDb = true;
+    }
+    this.usageDb.exec(`
+      CREATE TABLE IF NOT EXISTS provider_usage (
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        call_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (provider_id, model_id)
+      )
+    `);
 
     for (const cfg of opts.configs ?? []) {
       this.addProvider(cfg);
+    }
+    this.lastInternetOffline = this.evaluateInternetOffline();
+  }
+
+  close(): void {
+    if (this.ownsUsageDb) {
+      try { this.usageDb.close(); } catch { /* ignore */ }
     }
   }
 
@@ -81,6 +152,9 @@ export class ProviderCore {
     defaultTimeoutMs?: number;
     circuitCooldownMs?: number;
     preferOwnedDefault?: boolean;
+    connectivity?: unknown;
+    isTrustedPeer?: (baseUrl: string) => boolean;
+    ownedEndpoints?: Iterable<string>;
   } = {}): void {
     if (typeof opts.defaultTimeoutMs === 'number' && Number.isFinite(opts.defaultTimeoutMs) && opts.defaultTimeoutMs > 0) {
       this.defaultTimeoutMs = opts.defaultTimeoutMs;
@@ -90,6 +164,176 @@ export class ProviderCore {
     }
     if (typeof opts.preferOwnedDefault === 'boolean') {
       this.preferOwnedDefault = opts.preferOwnedDefault;
+    }
+    if (opts.connectivity !== undefined) this.connectivityProvider = opts.connectivity;
+    if (opts.isTrustedPeer !== undefined) this.isTrustedPeerFn = opts.isTrustedPeer;
+    if (opts.ownedEndpoints !== undefined) this.setOwnedEndpoints(opts.ownedEndpoints);
+  }
+
+  /** Inject a connectivity monitor ({ getState() } / { isInternetOffline() }) or a sync state function. */
+  setConnectivityProvider(provider: unknown): void {
+    this.connectivityProvider = provider;
+    this.syncInternetOfflineTransition();
+  }
+
+  /** Explicit network-state hint from ConnectivityMonitor/NodeRuntime; pass false when WAN recovers. */
+  noteInternetOffline(internetOffline: boolean): void {
+    this.manualInternetOffline = Boolean(internetOffline);
+    this.syncInternetOfflineTransition();
+  }
+
+  clearInternetOfflineOverride(): void {
+    this.manualInternetOffline = undefined;
+    this.syncInternetOfflineTransition();
+  }
+
+  setTrustedPeerChecker(fn?: (baseUrl: string) => boolean): void {
+    this.isTrustedPeerFn = fn;
+  }
+
+  setOwnedEndpoints(endpoints: Iterable<string>): void {
+    const set = new Set<string>();
+    for (const raw of endpoints) {
+      const trimmed = String(raw).trim().replace(/\/+$/, '');
+      if (!trimmed) continue;
+      set.add(trimmed);
+      try { set.add(new URL(trimmed).origin); } catch { /* non-URL origin */ }
+    }
+    this.ownedEndpointsSet = set;
+  }
+
+  private trustOptions(): { isTrustedPeer?: (baseUrl: string) => boolean; ownedEndpoints?: Set<string> } {
+    return {
+      ...(this.isTrustedPeerFn ? { isTrustedPeer: this.isTrustedPeerFn } : {}),
+      ...(this.ownedEndpointsSet ? { ownedEndpoints: this.ownedEndpointsSet } : {}),
+    };
+  }
+
+  private evaluateInternetOffline(): boolean {
+    if (typeof this.manualInternetOffline === 'boolean') return this.manualInternetOffline;
+    let src = this.connectivityProvider;
+    try {
+      if (typeof src === 'function') src = (src as () => unknown)();
+      if (src && typeof (src as { then?: unknown }).then === 'function') {
+        void Promise.resolve(src).then((v) => { this.lastResolvedConnectivityState = v; }).catch(() => {});
+        src = this.lastResolvedConnectivityState;
+      } else if (src !== undefined) {
+        this.lastResolvedConnectivityState = src;
+      } else {
+        src = this.lastResolvedConnectivityState;
+      }
+      if (typeof src === 'boolean') return src;
+      if (typeof src === 'string') return src !== 'online' && src !== 'reconciling';
+      if (src && typeof src === 'object') {
+        const obj = src as Record<string, unknown>;
+        if (typeof obj.isInternetOffline === 'function') return Boolean((obj.isInternetOffline as () => boolean).call(src));
+        if (typeof obj.getState === 'function') {
+          const st = (obj.getState as () => unknown).call(src);
+          return st !== src ? this.readStateOffline(st) : Boolean(obj.wanReachable === false);
+        }
+        return this.readStateOffline(obj);
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  private readStateOffline(state: unknown): boolean {
+    if (!state || typeof state !== 'object') return false;
+    const obj = state as Record<string, unknown>;
+    if (typeof obj.internetOffline === 'boolean') return obj.internetOffline;
+    if (typeof obj.wanReachable === 'boolean' && obj.wanReachable === false) return true;
+    const mode = typeof obj.mode === 'string' ? obj.mode : '';
+    return mode === 'internet_offline' || mode === 'grid_partition' || mode === 'standalone';
+  }
+
+  private syncInternetOfflineTransition(): void {
+    const offline = this.evaluateInternetOffline();
+    if (this.lastInternetOffline && !offline) {
+      // Internet recovered: release circuit cooldowns and stale network health failures so probing resumes immediately.
+    for (const [id, entry] of this.circuits) {
+      void entry;
+      this.circuits.delete(id);
+    }
+      for (const [id, h] of this.health) {
+        if (!h.ok && !h.authWarning) this.health.delete(id);
+      }
+      this.emitEvent('provider.internetRecovered', {});
+    }
+    this.lastInternetOffline = offline;
+  }
+
+  isInternetOffline(): boolean {
+    this.syncInternetOfflineTransition();
+    return this.evaluateInternetOffline();
+  }
+
+  getTokenUsage(opts?: { providerId?: string; modelId?: string }): ProviderUsageRow[] {
+    const clauses: string[] = [];
+    const args: string[] = [];
+    if (opts?.providerId) { clauses.push('provider_id = ?'); args.push(opts.providerId); }
+    if (opts?.modelId) { clauses.push('model_id = ?'); args.push(opts.modelId); }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = this.usageDb.prepare(
+      `SELECT provider_id, model_id, prompt_tokens, completion_tokens, total_tokens, call_count FROM provider_usage ${where} ORDER BY provider_id, model_id`,
+    ).all(...args) as Array<Record<string, number | string>>;
+    return rows.map((r) => {
+      const prompt = Number(r.prompt_tokens ?? 0);
+      const completion = Number(r.completion_tokens ?? 0);
+      const total = Number(r.total_tokens ?? 0);
+      const calls = Number(r.call_count ?? 0);
+      return {
+        providerId: String(r.provider_id),
+        modelId: String(r.model_id),
+        promptTokens: prompt,
+        completionTokens: completion,
+        totalTokens: total,
+        callCount: calls,
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        total_tokens: total,
+        call_count: calls,
+      };
+    });
+  }
+
+  getUsageSummary(opts?: { providerId?: string }): ProviderUsageRow {
+    const rows = this.getTokenUsage(opts);
+    let p = 0, c = 0, t = 0, n = 0;
+    for (const r of rows) { p += r.promptTokens; c += r.completionTokens; t += r.totalTokens; n += r.callCount; }
+    return {
+      providerId: opts?.providerId ?? '*',
+      modelId: '*',
+      promptTokens: p, completionTokens: c, totalTokens: t, callCount: n,
+      prompt_tokens: p, completion_tokens: c, total_tokens: t, call_count: n,
+    };
+  }
+
+  private recordTokenUsage(providerId: string, modelId: string, usage?: Record<string, number>): void {
+    try {
+      const num = (...keys: string[]): number | undefined => {
+        for (const k of keys) {
+          const v = usage?.[k];
+          if (typeof v === 'number' && Number.isFinite(v)) return v;
+        }
+        return undefined;
+      };
+      const prompt = Math.max(0, num('prompt_tokens', 'input_tokens', 'promptTokens') ?? 0);
+      const completion = Math.max(0, num('completion_tokens', 'output_tokens', 'completionTokens') ?? 0);
+      const total = Math.max(0, num('total_tokens', 'totalTokens') ?? (prompt + completion));
+      this.usageDb.prepare(
+        `INSERT INTO provider_usage (provider_id, model_id, prompt_tokens, completion_tokens, total_tokens, call_count, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, ?)
+         ON CONFLICT(provider_id, model_id) DO UPDATE SET
+           prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+           completion_tokens = completion_tokens + excluded.completion_tokens,
+           total_tokens = total_tokens + excluded.total_tokens,
+           call_count = call_count + 1,
+           updated_at = excluded.updated_at`,
+      ).run(providerId, modelId, prompt, completion, total, new Date().toISOString());
+    } catch {
+      // Token ledger accounting never blocks model responses.
     }
   }
 
@@ -165,8 +409,8 @@ export class ProviderCore {
     return existed;
   }
 
-  listProviders(): Array<NormalizedProviderConfig & { hasCredential: boolean }> {
-    const out: Array<NormalizedProviderConfig & { hasCredential: boolean }> = [];
+  listProviders(): Array<NormalizedProviderConfig & { hasCredential: boolean; usage?: ProviderUsageRow; tokenUsage?: ProviderUsageRow }> {
+    const out: Array<NormalizedProviderConfig & { hasCredential: boolean; usage?: ProviderUsageRow; tokenUsage?: ProviderUsageRow }> = [];
     for (const cfg of this.configs.values()) {
       const copy = this.cloneConfig(cfg);
       if (copy.headers) {
@@ -176,7 +420,8 @@ export class ProviderCore {
         }
         copy.headers = redactedHeaders;
       }
-      out.push({ ...copy, hasCredential: Boolean(copy.credentialRef) });
+      const usage = this.getUsageSummary({ providerId: cfg.providerId });
+      out.push({ ...copy, hasCredential: Boolean(copy.credentialRef), usage, tokenUsage: usage });
     }
     return out;
   }
@@ -196,22 +441,26 @@ export class ProviderCore {
     isOwnedNode: boolean;
     origin: string;
   } {
-    return resolveDeploymentInfo(cfg);
+    return resolveDeploymentInfo(cfg, this.trustOptions());
   }
 
   async listTargets(): Promise<ProviderTarget[]> {
     const targets: ProviderTarget[] = [];
+    const internetOffline = this.isInternetOffline();
     for (const cfg of this.configs.values()) {
       if (cfg.enabled === false) continue;
-      const info = resolveDeploymentInfo(cfg);
+      const info = this.resolveDeployment(cfg);
+      const isLocalOrLan = info.deployment === 'local' || info.deployment === 'lan';
       const models = this.modelsForList(cfg);
       const now = Date.now();
       const circuit = this.circuits.get(cfg.providerId);
       const circuitOpen = Boolean(circuit && circuit.until > now);
       const health = this.health.get(cfg.providerId);
-      const available = !circuitOpen && health?.ok !== false;
+      const offlineBlocked = internetOffline && !isLocalOrLan;
+      const available = !circuitOpen && health?.ok !== false && !offlineBlocked;
       let reason: string | undefined;
-      if (circuitOpen) reason = circuit?.reason ? `circuit_open: ${circuit.reason}` : 'circuit_open';
+      if (offlineBlocked) reason = 'internet_offline_wan_unreachable';
+      else if (circuitOpen) reason = circuit?.reason ? `circuit_open: ${circuit.reason}` : 'circuit_open';
       else if (health && !health.ok) reason = health.reason ?? 'unhealthy';
 
       for (const m of models) {
@@ -220,6 +469,7 @@ export class ProviderCore {
           modelId: m.id,
           deployment: info.deployment,
           origin: info.origin,
+          baseUrl: cfg.baseUrl,
           contextWindowTokens: m.contextWindowTokens,
           available,
           isOwnedNode: info.isOwnedNode,
@@ -241,8 +491,12 @@ export class ProviderCore {
   async probeProvider(providerId: string, timeoutMs?: number): Promise<ProviderProbeResult> {
     const cfg = this.configs.get(providerId);
     if (!cfg) return { ok: false, reason: 'provider_not_found' };
+    const depInfo = this.resolveDeployment(cfg);
+    if (this.isInternetOffline() && depInfo.deployment !== 'local' && depInfo.deployment !== 'lan') {
+      return { ok: false, reason: 'internet_offline_wan_unreachable' };
+    }
 
-    const timeout = timeoutMs ?? Math.min(cfg.timeoutMs || 5000, 10_000);
+    const timeout = timeoutMs ?? (this.isInternetOffline() ? Math.min(cfg.timeoutMs || 5000, 3000) : Math.min(cfg.timeoutMs || 5000, 10_000));
     const headerSecrets = collectHeaderSecrets(cfg.headers);
     const secrets = [...headerSecrets];
     let apiKey: string | undefined;
@@ -334,7 +588,9 @@ export class ProviderCore {
       const url = this.buildCompletionUrl(cfg);
       const headers = this.buildHeaders(cfg, apiKey, false);
       const body = this.buildRequestBody(cfg, target.modelId, req, false);
-      const signal = this.combineSignal(req.timeoutMs ?? (this.defaultTimeoutMs !== DEFAULT_TIMEOUT_MS ? this.defaultTimeoutMs : cfg.timeoutMs), req.signal);
+      const baseTimeoutMs = req.timeoutMs ?? (this.defaultTimeoutMs !== DEFAULT_TIMEOUT_MS ? this.defaultTimeoutMs : cfg.timeoutMs);
+      const timeoutMs = this.isInternetOffline() ? Math.min(baseTimeoutMs, 5_000) : baseTimeoutMs;
+      const signal = this.combineSignal(timeoutMs, req.signal);
 
       let res: Response;
       try {
@@ -376,6 +632,7 @@ export class ProviderCore {
       const content = this.extractOpenAIOrAnthropicText(cfg, data);
       const usage = this.extractUsage(data?.usage);
       const modelId = typeof data?.model === 'string' && data.model ? data.model : target.modelId;
+      this.recordTokenUsage(cfg.providerId, modelId, usage);
       this.emitEvent('provider.completed', {
         providerId: cfg.providerId,
         modelId,
@@ -420,7 +677,9 @@ export class ProviderCore {
       const url = this.buildCompletionUrl(cfg);
       const headers = this.buildHeaders(cfg, apiKey, true);
       const body = this.buildRequestBody(cfg, target.modelId, req, true);
-      const signal = this.combineSignal(req.timeoutMs ?? (this.defaultTimeoutMs !== DEFAULT_TIMEOUT_MS ? this.defaultTimeoutMs : cfg.timeoutMs), req.signal);
+      const baseTimeoutMs = req.timeoutMs ?? (this.defaultTimeoutMs !== DEFAULT_TIMEOUT_MS ? this.defaultTimeoutMs : cfg.timeoutMs);
+      const timeoutMs = this.isInternetOffline() ? Math.min(baseTimeoutMs, 5_000) : baseTimeoutMs;
+      const signal = this.combineSignal(timeoutMs, req.signal);
 
       let res: Response;
       try {
@@ -455,10 +714,17 @@ export class ProviderCore {
 
       this.recordSuccess(cfg.providerId);
       let doneEmitted = false;
+      let usageRecorded = false;
       let modelId = target.modelId;
       let lastUsage: Record<string, number> | undefined;
+      const recordStreamUsage = () => {
+        if (usageRecorded) return;
+        usageRecorded = true;
+        this.recordTokenUsage(cfg.providerId, modelId, lastUsage);
+      };
       const emitDone = (): StreamChunk => {
         doneEmitted = true;
+        recordStreamUsage();
         return {
           delta: '',
           done: true,
@@ -481,7 +747,7 @@ export class ProviderCore {
         }
         if (json?.model && typeof json.model === 'string') modelId = json.model;
         const usage = this.extractUsage(json?.usage);
-        if (usage) lastUsage = usage;
+        if (usage) lastUsage = { ...(lastUsage ?? {}), ...usage };
 
         if (cfg.type === 'anthropic') {
           if (json?.type === 'content_block_delta' && typeof json?.delta?.text === 'string' && json.delta.text) {
@@ -549,9 +815,11 @@ export class ProviderCore {
         });
       } finally {
         try { reader.releaseLock(); } catch { /* ignore */ }
+        if (doneEmitted || lastUsage) recordStreamUsage();
       }
 
       if (!doneEmitted) {
+        recordStreamUsage();
         yield {
           delta: '',
           done: true,
@@ -592,14 +860,10 @@ export class ProviderCore {
     return [];
   }
 
-  private collectCandidates(opts: {
-    providerId?: string;
-    modelId?: string;
-    dataFlow?: DataFlowClass;
-    preferOwned?: boolean;
-  }): CandidateInfo[] {
+  collectCandidates(opts: CollectCandidatesOptions = {}): ProviderCandidate[] {
     const base: CandidateInfo[] = [];
     const now = Date.now();
+    const internetOffline = this.isInternetOffline();
 
     for (const cfg of this.configs.values()) {
       if (cfg.enabled === false) continue;
@@ -627,12 +891,16 @@ export class ProviderCore {
       }
 
       if (!modelId) continue;
-      const info = resolveDeploymentInfo(cfg);
+      const info = this.resolveDeployment(cfg);
       const circuit = this.circuits.get(cfg.providerId);
       const circuitOpen = Boolean(circuit && circuit.until > now);
       const health = this.health.get(cfg.providerId);
-      const available = !circuitOpen && health?.ok !== false;
-      const reason = circuitOpen
+      const isLocalOrLan = info.deployment === 'local' || info.deployment === 'lan';
+      const offlineBlocked = internetOffline && !isLocalOrLan;
+      const available = !circuitOpen && health?.ok !== false && !offlineBlocked;
+      const reason = offlineBlocked
+        ? 'internet_offline_wan_unreachable'
+        : circuitOpen
         ? 'circuit_open'
         : health && !health.ok
           ? health.reason ?? 'unhealthy'
@@ -643,6 +911,7 @@ export class ProviderCore {
         modelId,
         deployment: info.deployment,
         origin: info.origin,
+        baseUrl: cfg.baseUrl,
         contextWindowTokens,
         available,
         isOwnedNode: info.isOwnedNode,
@@ -655,7 +924,18 @@ export class ProviderCore {
       throw makeModelUnavailableError();
     }
 
-    const dataFlowAllowed = base.filter(({ target, cfg }) =>
+    // In internet_offline, non-LAN/non-local public endpoints are immediately unavailable (never dialed for 60s).
+    const reachableScope = internetOffline && !opts.includeUnavailable
+      ? base.filter(({ target }) => target.deployment === 'local' || target.deployment === 'lan')
+      : base;
+    if (reachableScope.length === 0) {
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', MODEL_UNAVAILABLE_MESSAGE, {
+        retryable: true,
+        details: { reason: 'internet_offline_no_local_or_lan_provider', internetOffline: true },
+      });
+    }
+
+    const dataFlowAllowed = reachableScope.filter(({ target, cfg }) =>
       isDataFlowAllowed(opts.dataFlow, {
         deployment: target.deployment,
         isOwnedNode: target.isOwnedNode,
@@ -677,20 +957,26 @@ export class ProviderCore {
     if (healthy.length === 0) {
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', MODEL_UNAVAILABLE_MESSAGE, {
         retryable: true,
-        details: { reason: 'no_available_model_provider' },
+        details: { reason: internetOffline ? 'internet_offline_no_available_local_provider' : 'no_available_model_provider', internetOffline },
       });
     }
 
     if (opts.preferOwned ?? this.preferOwnedDefault) {
-      healthy.sort((a, b) => Number(b.target.isOwnedNode) - Number(a.target.isOwnedNode));
+      healthy.sort((a, b) =>
+        internetOffline
+          ? Number(b.target.deployment === 'local') - Number(a.target.deployment === 'local') ||
+            Number(b.target.isOwnedNode) - Number(a.target.isOwnedNode)
+          : Number(b.target.isOwnedNode) - Number(a.target.isOwnedNode),
+      );
     }
     return healthy;
   }
 
   private markCircuitFailure(providerId: string, reason?: string): void {
     const safeReason = reason ? redactText(reason, collectHeaderSecrets(this.configs.get(providerId)?.headers)).slice(0, 200) : 'upstream_failure';
+    const cooldown = this.isInternetOffline() ? Math.max(this.circuitCooldownMs, 15_000) : this.circuitCooldownMs;
     this.circuits.set(providerId, {
-      until: Date.now() + this.circuitCooldownMs,
+      until: Date.now() + cooldown,
       reason: safeReason,
     });
   }
@@ -752,10 +1038,33 @@ export class ProviderCore {
     isStream: boolean,
   ): Record<string, unknown> {
     if (cfg.type === 'anthropic') {
-      const systemParts = req.messages.filter((m) => m.role === 'system').map((m) => m.content);
+      const textOf = (c: CompleteRequest['messages'][number]['content']): string => {
+        if (typeof c === 'string') return c;
+        return c.filter((b) => b?.type === 'text' || typeof b?.text === 'string').map((b) => b.text ?? '').filter(Boolean).join('\n');
+      };
+      const toAnthropicContent = (content: CompleteRequest['messages'][number]['content']): unknown => {
+        if (typeof content === 'string') return content;
+        return content.map((block) => {
+          if (block.type === 'text') return { type: 'text', text: block.text ?? '' };
+          if (block.type === 'image_url') {
+            const rawUrl = typeof block.image_url === 'string' ? block.image_url : block.image_url?.url;
+            const url = typeof rawUrl === 'string' ? rawUrl : '';
+            const m = /^data:([^;,]+);base64,(.+)$/i.exec(url);
+            if (m) {
+              return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } };
+            }
+            if (url.startsWith('http://') || url.startsWith('https://')) {
+              return { type: 'image', source: { type: 'url', url } };
+            }
+            return { type: 'image', source: { type: 'base64', media_type: 'image/png', data: url } };
+          }
+          return block;
+        });
+      };
+      const systemParts = req.messages.filter((m) => m.role === 'system').map((m) => textOf(m.content)).filter(Boolean);
       const messages = req.messages
         .filter((m) => m.role !== 'system')
-        .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+        .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: toAnthropicContent(m.content) }));
       const body: Record<string, unknown> = {
         model: modelId,
         messages,

@@ -13,6 +13,7 @@ import {
   containsSensitiveData,
   estimateTokens,
   evaluateDataFlowLocal,
+  isUntrustedExternalCandidate,
   randomId,
   redactSensitiveText,
   wrapUntrustedExternal,
@@ -42,6 +43,7 @@ function normalizeGateAction(raw: unknown): GateAction | undefined {
   if (typeof raw !== 'string') return undefined;
   const s = raw.toLowerCase().trim();
   if (s === 'allow' || s === 'redact' || s === 'summary_only' || s === 'deny') return s;
+  if (s === 'forbid' || s === 'block') return 'deny';
   return undefined;
 }
 
@@ -119,29 +121,45 @@ export class PolicyDataFlowGate {
       ...(resolvedCaller?.taskId !== undefined ? { taskId: resolvedCaller.taskId } : {}),
       ...(resolvedCaller?.allowedPurposes !== undefined ? { allowedPurposes: resolvedCaller.allowedPurposes } : {}),
     };
-    const policyDecisionId = randomId('pd');
+    let policyDecisionId = randomId('pd');
     const isOwned = this.computeIsOwned(target);
     const trustedLan = this.computeTrustedLan(target);
     const isRemotePublic = target.deployment === 'cloud' || target.deployment === 'external_web';
 
+    // Fallback to attrs fields when an upstream mapper (e.g. toMemoryCandidate) omitted top-level fields.
+    const attrs = (item.attrs && typeof item.attrs === 'object' ? item.attrs : {}) as Record<string, unknown>;
+    const sensitivity = item.sensitivity ?? (typeof attrs.sensitivity === 'string' ? attrs.sensitivity : undefined);
+    const dataFlow = (item.dataFlow ?? (attrs.dataFlow as CandidateItem['dataFlow'] | undefined)) as CandidateItem['dataFlow'];
+    const allowedPurposes = Array.isArray(item.allowedPurposes)
+      ? item.allowedPurposes
+      : (Array.isArray(attrs.allowedPurposes) ? (attrs.allowedPurposes as string[]) : undefined);
+    const untrusted = isUntrustedExternalCandidate(item);
+    const effectiveItem: CandidateItem = {
+      ...item,
+      ...(sensitivity !== undefined ? { sensitivity } : {}),
+      ...(dataFlow !== undefined ? { dataFlow } : {}),
+      ...(allowedPurposes !== undefined ? { allowedPurposes } : {}),
+      ...(untrusted ? { isUntrustedExternal: true } : {}),
+    };
+
     // Caller allowedPurposes intersection check (only when both sides specify purposes).
     if (
-      Array.isArray(item.allowedPurposes) &&
-      item.allowedPurposes.length > 0 &&
+      Array.isArray(allowedPurposes) &&
+      allowedPurposes.length > 0 &&
       Array.isArray(callerInfo.allowedPurposes) &&
       callerInfo.allowedPurposes.length > 0 &&
-      !item.allowedPurposes.some((p) => callerInfo.allowedPurposes!.includes(p))
+      !allowedPurposes.some((p) => callerInfo.allowedPurposes!.includes(p))
     ) {
       return {
         action: 'deny',
-        text: this.denyPlaceholderFn(item),
+        text: this.denyPlaceholderFn(effectiveItem),
         policyDecisionId,
         reason: 'purpose_not_allowed',
       };
     }
 
     // Step 1: DataFlow rule.
-    const flowVerdict = evaluateDataFlowLocal(item.dataFlow as DataFlowClass | string | undefined, {
+    const flowVerdict = evaluateDataFlowLocal(dataFlow as DataFlowClass | string | undefined, {
       deployment: target.deployment,
       origin: target.origin ?? '',
       isOwnedNode: isOwned,
@@ -153,9 +171,19 @@ export class PolicyDataFlowGate {
     let reason: string | undefined;
     let redactionProfileId: string | undefined;
 
-    if (item.sensitivity === 'restricted' && !isOwned) {
+    const callerHasRestrictedGrant = Boolean(
+      (resolvedCaller as any)?.allowRestricted === true
+      || (resolvedCaller as any)?.canAccessRestricted === true,
+    );
+    const isNonUserCaller = ['agent', 'plugin', 'tool', 'model'].includes(String(callerInfo.principalType ?? '').toLowerCase());
+
+    if (sensitivity === 'restricted' && !isOwned) {
       action = 'deny';
       reason = 'restricted_non_owned';
+    } else if (sensitivity === 'restricted' && isOwned && resolvedCaller && isNonUserCaller && !callerHasRestrictedGrant) {
+      // Restricted content stays ref-only placeholder (deny non-content placeholder) for unauthorized local agents/plugins.
+      action = 'deny';
+      reason = 'restricted_local_caller_not_authorized';
     } else if (flowVerdict === 'deny') {
       const summary = item.summaryText?.trim();
       if (this.allowSummaryFallback && summary) {
@@ -171,7 +199,7 @@ export class PolicyDataFlowGate {
         action = 'deny';
         reason = 'dataflow_deny';
       }
-    } else if (item.sensitivity === 'sensitive' && isRemotePublic) {
+    } else if (sensitivity === 'sensitive' && isRemotePublic) {
       action = 'redact';
       redactionProfileId = this.redactionProfileId;
       reason = 'sensitive_to_external_target';
@@ -180,10 +208,11 @@ export class PolicyDataFlowGate {
     // Step 2: injected policyGate callback (strictest action wins; hard floors preserved).
     if (this.policyGate) {
       try {
-        const cbRaw = await this.policyGate(item, callerInfo, target);
+        const cbRaw = await this.policyGate(effectiveItem, callerInfo, target);
         let cbAction: GateAction | undefined;
         let cbReason: string | undefined;
         let cbProfile: string | undefined;
+        let cbPolicyDecisionId: string | undefined;
         if (typeof cbRaw === 'string') {
           cbAction = normalizeGateAction(cbRaw);
         } else if (cbRaw && typeof cbRaw === 'object') {
@@ -193,12 +222,14 @@ export class PolicyDataFlowGate {
           if (!cbAction && rec.allow === true) cbAction = 'allow';
           if (typeof rec.reason === 'string') cbReason = rec.reason;
           if (typeof rec.redactionProfileId === 'string') cbProfile = rec.redactionProfileId;
+          if (typeof rec.policyDecisionId === 'string' && rec.policyDecisionId.trim()) cbPolicyDecisionId = rec.policyDecisionId;
         }
+        if (cbPolicyDecisionId) policyDecisionId = cbPolicyDecisionId;
         if (cbAction) {
           // Never let a permissive callback override hard restricted non-owned / dataflow deny.
           if (!(cbAction === 'allow' && action === 'deny')) {
             if (ACTION_RANK[cbAction] >= ACTION_RANK[action] || cbAction === 'allow') {
-              if (!(cbAction === 'allow' && (item.sensitivity === 'restricted' && !isOwned || flowVerdict === 'deny'))) {
+              if (!(cbAction === 'allow' && (sensitivity === 'restricted' && (!isOwned || (resolvedCaller && isNonUserCaller && !callerHasRestrictedGrant)) || flowVerdict === 'deny'))) {
                 action = cbAction;
                 reason = cbReason ?? reason;
               }
@@ -209,6 +240,8 @@ export class PolicyDataFlowGate {
       } catch (err) {
         action = 'deny';
         reason = `policy_gate_error: ${err instanceof Error ? err.message : String(err)}`;
+        // Even on policy engine exception, surface a stable policyDecisionId placeholder for audit trace.
+        policyDecisionId = `pd_policy_error_${policyDecisionId.slice(3, 15)}`;
       }
     }
 
@@ -216,7 +249,7 @@ export class PolicyDataFlowGate {
     if (action === 'deny') {
       return {
         action: 'deny',
-        text: this.denyPlaceholderFn(item),
+        text: this.denyPlaceholderFn(effectiveItem),
         policyDecisionId,
         reason,
       };
@@ -231,41 +264,48 @@ export class PolicyDataFlowGate {
       const shouldRedactSummary = isRemotePublic && (item.sensitivity === 'sensitive' || containsSensitiveData(rawSummary));
       const safeSummary = shouldRedactSummary ? redactSensitiveText(rawSummary) : rawSummary;
       if (shouldRedactSummary) redactionProfileId = this.redactionProfileId;
-      const text = item.isUntrustedExternal
+      const text = untrusted
         ? wrapUntrustedExternal(safeSummary, item.sourceKind ?? item.ref)
         : safeSummary;
       return {
         action: 'summary_only',
         text,
         summaryText: safeSummary,
+        fullText: safeSummary,
         policyDecisionId,
         redactionProfileId,
         reason,
-        untrustedWrapped: Boolean(item.isUntrustedExternal),
+        untrustedWrapped: untrusted,
       };
     }
 
-    let text = item.fullText;
-    if (action === 'redact' || (item.sensitivity === 'sensitive' && isRemotePublic)) {
-      text = redactSensitiveText(item.fullText);
+    let safeFullText = item.fullText;
+    if (action === 'redact' || (sensitivity === 'sensitive' && isRemotePublic)) {
+      safeFullText = redactSensitiveText(item.fullText);
       if (summaryText !== undefined) summaryText = redactSensitiveText(summaryText);
+      // Even if summaryText is absent, never leave a raw fallback source on a redact result.
       action = 'redact';
       redactionProfileId = redactionProfileId ?? this.redactionProfileId;
     }
 
-    const untrustedWrapped = Boolean(item.isUntrustedExternal);
-    if (untrustedWrapped) {
-      text = wrapUntrustedExternal(text, item.sourceKind ?? item.ref);
+    let text = safeFullText;
+    if (untrusted) {
+      text = wrapUntrustedExternal(safeFullText, item.sourceKind ?? item.ref);
+    }
+    if (action === 'redact') {
+      text = redactSensitiveText(text);
+      safeFullText = redactSensitiveText(safeFullText);
     }
 
     return {
       action,
       text,
       ...(summaryText !== undefined ? { summaryText } : {}),
+      fullText: safeFullText,
       policyDecisionId,
       ...(redactionProfileId ? { redactionProfileId } : {}),
       ...(reason ? { reason } : {}),
-      untrustedWrapped,
+      untrustedWrapped: untrusted,
     };
   }
 

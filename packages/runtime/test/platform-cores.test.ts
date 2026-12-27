@@ -145,7 +145,7 @@ describe('PetOrchestrator & CameraManager safety boundaries', () => {
 
     const cam = new CameraManager({ maxBufferFrames: 5 });
     const outDir = tmpDir('pig-cam-save-');
-    const sid = cam.startCapture({ source: 'test-webcam' });
+    const sid = cam.startCapture({ source: 'test-webcam', authorized: true, userInitiated: true });
     expect(cam.getIndicatorState().active).toBe(true);
     cam.pushFrame(sid, Buffer.from('fake-image-bytes'));
     expect(fs.readdirSync(outDir).length).toBe(0); // 默认不落盘原图

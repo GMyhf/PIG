@@ -119,6 +119,7 @@ describe('跨 Core 集成：Memory + Context + Policy（真实 SQLite 与默认 
       sourceKind: 'user_stated',
       subjectType: 'user',
       subjectId: 'u-main',
+      attrs: { dataFlow: { kind: 'approved_cloud_providers', providers: ['cloud-provider-x'] } },
     });
     expect(pref.status).toBe('committed');
     expect(pref.item!.maturity).toBe('confirmed');
@@ -132,6 +133,7 @@ describe('跨 Core 集成：Memory + Context + Policy（真实 SQLite 与默认 
       confidence: 0.7,
       subjectType: 'user',
       subjectId: 'u-main',
+      attrs: { dataFlow: { kind: 'approved_cloud_providers', providers: ['cloud-provider-x'] } },
     });
     expect(provPref.status).toBe('committed');
     expect(provPref.item!.maturity).toBe('provisional');
@@ -195,6 +197,7 @@ describe('跨 Core 集成：Memory + Context + Policy（真实 SQLite 与默认 
       sensitivity: 'sensitive',
       subjectType: 'project',
       subjectId: 'lab-optics',
+      attrs: { dataFlow: { kind: 'approved_cloud_providers', providers: ['cloud-provider-x'] } },
     });
     expect(ownedFact.status).toBe('committed');
     expect(sensitiveFact.status).toBe('committed');

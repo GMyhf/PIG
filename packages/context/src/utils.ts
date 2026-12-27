@@ -56,8 +56,10 @@ export interface DataFlowTarget {
  * Local evaluateDataFlow strictly following docs/impl/01 §1.3 and ADR-0040.
  */
 export function evaluateDataFlowLocal(rule: DataFlowClass | string | undefined | null, target: DataFlowTarget): 'allow' | 'deny' {
-  if (!rule) return 'allow';
-  const isOwned = target.isOwnedNode === true;
+  const isOwned = target.isOwnedNode === true || target.deployment === 'local';
+  // Conservative default aligned with @pig/contract evaluateDataFlow: missing rule is only
+  // allowed on owned / local targets, denied (or downgraded by Gate) elsewhere.
+  if (!rule) return isOwned ? 'allow' : 'deny';
 
   if (typeof rule === 'string') {
     if (rule === 'owned_nodes_only') return isOwned ? 'allow' : 'deny';
@@ -142,14 +144,14 @@ export function containsSensitiveData(text: string): boolean {
 }
 
 /**
- * Split text on complete sentence boundaries (。！？.!? or newline).
- * Never splits inside a sentence; trailing unpunctuated text is treated as a complete unit.
+ * Split text on complete sentence boundaries (。！？!?\n or '.' followed by whitespace/EOL).
+ * Dots inside email domains (`a.b@example.com`), URLs and version numbers (`1.2.3`) are NOT split points.
  */
 export function splitSentences(text: string): string[] {
   if (!text) return [];
   const normalized = text.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
-  const parts = normalized.match(/[^。！？.!?\n]+[。！？.!?\n]*|[^\s]/g) ?? [];
+  const parts = normalized.split(/(?<=[。！？!?])|(?<=\.)(?=\s)|\n+/);
   return parts.map((p) => p.trim()).filter(Boolean);
 }
 
@@ -169,7 +171,7 @@ export function buildBoundedSummary(
   estimate: (t: string) => number = estimateTokens,
   maxSentences = 2,
 ): string | null {
-  const source = (summaryText && summaryText.trim()) || fullText || '';
+  const source = redactSensitiveText((summaryText && summaryText.trim()) || fullText || '');
   if (!source) return '';
   const sentences = splitSentences(source);
   if (sentences.length === 0) {
@@ -192,10 +194,35 @@ export function buildBoundedSummary(
 
 /** Format ref_only line: `[<ref>] <title first 24 chars>` (spec-defined one-line label). */
 export function buildRefOnlyText(ref: string, summaryText: string | undefined, fullText: string): string {
-  const basis = (summaryText && summaryText.trim()) || fullText || '';
+  const basis = redactSensitiveText((summaryText && summaryText.trim()) || fullText || '');
   const firstLine = basis.split(/\r?\n/)[0] ?? '';
   const title = firstLine.replace(/\s+/g, ' ').trim().slice(0, 24);
   return title ? `[${ref}] ${title}` : `[${ref}]`;
+}
+
+/** True when content originates from tool/import/web/mail/connector or candidate explicitly marks untrusted. */
+export function isUntrustedExternalCandidate(
+  item: { isUntrustedExternal?: boolean; sourceKind?: string; ref?: string; attrs?: Record<string, unknown> },
+): boolean {
+  if (item.isUntrustedExternal !== undefined) return Boolean(item.isUntrustedExternal);
+  const sk = String(item.sourceKind ?? item.attrs?.sourceKind ?? '').toLowerCase().trim();
+  if (['tool_derived', 'imported', 'import', 'web', 'webpage', 'email', 'mail', 'connector', 'mcp'].includes(sk)) return true;
+  const ref = String(item.ref ?? '').trim();
+  if (/^https?:\/\//i.test(ref) || /^(?:web|mail|email|connector|mcp):/i.test(ref)) return true;
+  const originKind = String(item.attrs?.originKind ?? item.attrs?.sourceChannel ?? '').toLowerCase().trim();
+  if (['web', 'email', 'mail', 'connector'].includes(originKind)) return true;
+  return false;
+}
+
+/** Pin a floating pig:// object ref to an immutable @sha256:... reference when resolvedVersion is known. */
+export function pinnedSnapshotRef(ref: string, resolvedVersion?: string): string {
+  const base = String(ref ?? '');
+  const rv = typeof resolvedVersion === 'string' ? resolvedVersion.trim() : '';
+  if (!rv || base.includes('@')) return base;
+  const suffix = rv.startsWith('sha256:')
+    ? rv
+    : (/^[0-9a-f]{64}$/i.test(rv) ? `sha256:${rv}` : rv);
+  return `${base}@${suffix}`;
 }
 
 export function wrapProvisional(text: string, meta: { sourceKind?: string; confidence?: number; collectedAt?: string; validFrom?: string }, fallbackNow: string): string {

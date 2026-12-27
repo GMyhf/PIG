@@ -25,7 +25,11 @@ await build({
   logLevel: 'info',
 });
 console.log('Bundled CLI -> dist-bundle/cli.mjs');
-for (const dest of ['dist-bundle/unit-host-child.mjs', 'packages/runtime/dist/unit-host-child.mjs']) {
-  if (fs.existsSync(path.dirname(dest))) fs.copyFileSync('packages/runtime/src/unit-host-child.mjs', dest);
+for (const src of ['packages/runtime/src/unit-host-child.mjs', 'packages/runtime/src/plugin-host-child.mjs']) {
+  const name = path.basename(src);
+  for (const destDir of ['dist-bundle', 'packages/runtime/dist']) {
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(src, path.join(destDir, name));
+  }
 }
-console.log('Copied unit-host-child.mjs beside bundle & dist');
+console.log('Copied unit-host-child.mjs and plugin-host-child.mjs beside bundle (dist-bundle/) & dist');

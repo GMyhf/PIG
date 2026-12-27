@@ -9,6 +9,7 @@ import type { SqliteDb } from '@pig/storage';
 import { genId } from './id.js';
 import { MEMORY_MIGRATIONS } from './migrations.js';
 import type {
+  AuthorizeMemoryOpFn,
   EntityRecord,
   FeedbackInput,
   GraphQuery,
@@ -28,6 +29,7 @@ import type {
   QueryInput,
   ScoredMemoryItem,
   Sensitivity,
+  SkillDraft,
   SkillIndexCard,
   SourceKind,
   SuppressionRule,
@@ -46,9 +48,13 @@ import {
   computeDecay,
   cosine,
   decodeVector,
+  episodeIndependenceKey,
+  hasExplicitNegativePolarity,
+  hasExplicitPositivePolarity,
   hashHex,
   isBlacklistedCandidate,
   jaccard,
+  neutralizePolarityText,
   normalizeEdge,
   normalizeText,
   patternKeyFor,
@@ -59,6 +65,7 @@ import {
   textTokens,
   utcDay,
   valueKeyOfEdge,
+  validateOntologyPredicate,
 } from './util.js';
 import type { NormalizedEdge } from './util.js';
 
@@ -94,6 +101,11 @@ export class MemoryCore {
   private readonly embeddingModelIdOpt?: string;
   private readonly aclCheck?: (caller: any, item: any) => boolean | Promise<boolean>;
   private readonly logger?: any;
+  requireVerifiedUserSource: boolean;
+  enforcePermission: boolean;
+  private readonly authorizeMemoryOp?: AuthorizeMemoryOpFn;
+  private readonly extraPredicates: string[];
+  private readonly extraEntityTypes: string[];
   provisionalDiscount: number = PROVISIONAL_DISCOUNT;
   preferenceHalfLifeDays: number = HALF_LIFE_DAYS.provisionalPreference;
   experienceHalfLifeDays: number = HALF_LIFE_DAYS.experience;
@@ -102,7 +114,10 @@ export class MemoryCore {
   readonly skill: {
     listCandidates: (q?: { keywords?: string[]; contextSummary?: string; tags?: string[]; limit?: number } | string) => Array<SkillIndexCard & { score?: number }>;
     recordIndexCard: (card: SkillIndexCard) => SkillIndexCard;
-    recordOutcome: (skillId: string, ok: boolean) => SkillIndexCard | null;
+    recordOutcome: (skillId: string, ok: boolean, meta?: Record<string, unknown>) => SkillIndexCard | null;
+    buildDraft: (source: string[] | MemoryItem[], opts?: Partial<SkillDraft>) => SkillDraft;
+    recordDraft: (draft: SkillDraft) => SkillIndexCard;
+    createDraftCard: (source: string[] | MemoryItem[], opts?: Partial<SkillDraft>) => SkillIndexCard;
   };
 
   constructor(opts: {
@@ -113,6 +128,11 @@ export class MemoryCore {
     embeddingModelId?: string;
     aclCheck?: (caller: any, item: any) => boolean | Promise<boolean>;
     logger?: any;
+    requireVerifiedUserSource?: boolean;
+    enforcePermission?: boolean;
+    authorizeMemoryOp?: AuthorizeMemoryOpFn;
+    allowedPredicates?: string[];
+    allowedEntityTypes?: string[];
   }) {
     this.db = opts.db;
     this.raw = (opts.db as any).raw;
@@ -122,6 +142,11 @@ export class MemoryCore {
     this.embeddingModelIdOpt = opts.embeddingModelId;
     this.aclCheck = opts.aclCheck;
     this.logger = opts.logger;
+    this.requireVerifiedUserSource = opts.requireVerifiedUserSource === true;
+    this.enforcePermission = opts.enforcePermission === true;
+    this.authorizeMemoryOp = opts.authorizeMemoryOp;
+    this.extraPredicates = Array.isArray(opts.allowedPredicates) ? opts.allowedPredicates.map((s) => String(s).toUpperCase()) : [];
+    this.extraEntityTypes = Array.isArray(opts.allowedEntityTypes) ? opts.allowedEntityTypes.map(String) : [];
     this.db.migrate(MEMORY_MIGRATIONS);
     this.db.tx(() => {
       if (this.embeddingModelIdOpt) {
@@ -134,6 +159,9 @@ export class MemoryCore {
       listCandidates: (q) => this.skillListCandidates(q),
       recordIndexCard: (c) => this.recordSkillIndexCard(c),
       recordOutcome: (id, ok) => this.recordSkillOutcome(id, ok),
+      buildDraft: (source, o) => this.buildSkillDraft(source, o),
+      recordDraft: (d) => this.recordSkillDraft(d),
+      createDraftCard: (source, o) => this.createSkillDraftCard(source, o),
     };
   }
 
@@ -147,7 +175,11 @@ export class MemoryCore {
     preferenceHalfLifeDays?: number;
     experienceHalfLifeDays?: number;
     defaultQueryLimit?: number;
+    requireVerifiedUserSource?: boolean;
+    enforcePermission?: boolean;
   } = {}): void {
+    if (typeof opts.requireVerifiedUserSource === 'boolean') this.requireVerifiedUserSource = opts.requireVerifiedUserSource;
+    if (typeof opts.enforcePermission === 'boolean') this.enforcePermission = opts.enforcePermission;
     if (typeof opts.provisionalDiscount === 'number' && Number.isFinite(opts.provisionalDiscount)) {
       this.provisionalDiscount = opts.provisionalDiscount;
     }
@@ -241,6 +273,7 @@ export class MemoryCore {
       JSON.stringify(item.attrs ?? {}),
       JSON.stringify(item.provenance ?? {}),
       JSON.stringify(item.allowedPurposes ?? []),
+      item.pendingEdges || item.attrs?.pending_edges ? 1 : 0,
     ];
     this.raw
       .prepare(`INSERT INTO memory_items (${ITEM_COLUMNS.join(', ')}) VALUES (${placeholders})`)
@@ -254,6 +287,7 @@ export class MemoryCore {
           namespace=?, kind=?, subject_type=?, subject_id=?, body=?, summary=?, maturity=?, status=?, source_kind=?,
           confidence=?, valid_from=?, valid_to=?, recorded_at=?, last_reinforced_at=?, supersedes_json=?,
           conflict_group_id=?, sensitivity=?, scope_namespace=?, rev=?, hlc=?, attrs_json=?, provenance_json=?, allowed_purposes_json=?
+          , pending_edges=?
         WHERE memory_id=?`,
       )
       .run(
@@ -280,8 +314,77 @@ export class MemoryCore {
         JSON.stringify(item.attrs ?? {}),
         JSON.stringify(item.provenance ?? {}),
         JSON.stringify(item.allowedPurposes ?? []),
+        item.pendingEdges || item.attrs?.pending_edges ? 1 : 0,
         item.memoryId,
       );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Actor / permission checks (P1-DMC-9)
+  // ---------------------------------------------------------------------------
+
+  private actorPrincipalType(actor: any): string {
+    if (!actor || typeof actor !== 'object') return '';
+    return String(actor.principalType ?? actor.type ?? actor.actorType ?? actor.caller?.principalType ?? actor.caller?.type ?? '').toLowerCase().trim();
+  }
+
+  private isNonUserCallerActor(actor: any, ctx?: { isAgentCaller?: unknown }): boolean {
+    if (ctx?.isAgentCaller === true || actor?.isAgentCaller === true) return true;
+    if (actor?.caller?.isAgentCaller === true) return true;
+    return ['agent', 'plugin', 'tool', 'model'].includes(this.actorPrincipalType(actor));
+  }
+
+  private isTrustedLocalUserActor(actor: any): boolean {
+    if (actor === undefined || actor === null) return true;
+    if (typeof actor !== 'object') return false;
+    if (this.isNonUserCallerActor(actor)) return false;
+    if (actor.remote === true || actor.isRemote === true || actor.verifiedUser === false) return false;
+    const pt = this.actorPrincipalType(actor);
+    if (pt === 'user') return true;
+    if (actor.isLocal === true && (actor.trusted === true || actor.verifiedUser === true || actor.isLocalUser === true)) return true;
+    return false;
+  }
+
+  private checkAuthResult(res: unknown): { allowed: boolean; reason?: string } {
+    if (res === true) return { allowed: true };
+    if (res && typeof res === 'object' && (res as any).allowed === true) return { allowed: true };
+    if (res && typeof res === 'object' && typeof (res as any).reason === 'string') return { allowed: false, reason: (res as any).reason };
+    return { allowed: false };
+  }
+
+  private needsPermissionAuth(actor: unknown, permissionToken?: string): boolean {
+    if (this.enforcePermission) return true;
+    if (actor !== undefined && actor !== null && !this.isTrustedLocalUserActor(actor)) return true;
+    // A permission token presented alongside an agent/non-local actor always requires policy verification.
+    void permissionToken;
+    return false;
+  }
+
+  private async authorizeOpAsync(operation: string, actor: unknown, permissionToken: string | undefined, item: MemoryItem | null, input?: unknown): Promise<void> {
+    if (!this.needsPermissionAuth(actor, permissionToken)) return;
+    if (!this.authorizeMemoryOp) {
+      throw new PigException('PIG_FORBIDDEN', `memory operation ${operation} requires policy authorization (authorizeMemoryOp not configured)`);
+    }
+    const res = await this.authorizeMemoryOp({ operation, actorContext: actor, permissionToken, item, input });
+    const verdict = this.checkAuthResult(res);
+    if (!verdict.allowed) {
+      throw new PigException('PIG_FORBIDDEN', `memory operation ${operation} denied: ${verdict.reason ?? 'unauthorized'}`);
+    }
+  }
+
+  private authorizeOpSync(operation: string, actor: unknown, permissionToken: string | undefined, item: MemoryItem | null, input?: unknown): void {
+    if (!this.needsPermissionAuth(actor, permissionToken)) return;
+    if (!this.authorizeMemoryOp) {
+      throw new PigException('PIG_FORBIDDEN', `memory operation ${operation} requires policy authorization (authorizeMemoryOp not configured)`);
+    }
+    const res = this.authorizeMemoryOp({ operation, actorContext: actor, permissionToken, item, input });
+    if (res && typeof (res as Promise<unknown>).then === 'function') {
+      throw new PigException('PIG_FORBIDDEN', `authorizeMemoryOp must return synchronously for ${operation}`);
+    }
+    const verdict = this.checkAuthResult(res);
+    if (!verdict.allowed) {
+      throw new PigException('PIG_FORBIDDEN', `memory operation ${operation} denied: ${verdict.reason ?? 'unauthorized'}`);
+    }
   }
 
   private upsertEdge(edge: MemoryEdge): void {
@@ -421,10 +524,10 @@ export class MemoryCore {
     return { status: 'skipped', reason_code: reasonCode, diffBatchId };
   }
 
-  private computePatternAndKeys(subjectId: string, edge: NormalizedEdge, body: string, attrs: Record<string, unknown>, slotKey?: string) {
+  private computePatternAndKeys(subjectId: string, edge: NormalizedEdge | null, body: string, attrs: Record<string, unknown>, slotKey?: string) {
     const patternKey = patternKeyFor(subjectId, edge, body, attrs, slotKey);
-    const valueKey = valueKeyOfEdge(edge);
-    const edgePrefix = `${edge.subjectEntityId}|${edge.predicate}|`;
+    const valueKey = edge ? valueKeyOfEdge(edge) : '';
+    const edgePrefix = edge ? `${edge.subjectEntityId}|${edge.predicate}|` : '';
     const normBody = normalizeText(body);
     return { patternKey, valueKey, edgePrefix, normBody };
   }
@@ -432,7 +535,7 @@ export class MemoryCore {
   private findMatchingSuppressionRules(input: {
     subjectType: string;
     subjectId: string;
-    edge: NormalizedEdge;
+    edge: NormalizedEdge | null;
     body: string;
     patternKey: string;
     valueKey: string;
@@ -444,8 +547,8 @@ export class MemoryCore {
       .all(input.subjectId) as any[];
     const nowMs = Date.now();
     const candTokens = textTokens(input.body);
-    const isMeaningfulPredicate = input.edge.predicate !== 'RELATED_TO';
-    const valNorm = normalizeText(input.edge.objectLiteral ?? '') || (input.edge.objectEntityId ? normalizeText(input.edge.objectEntityId) : '');
+    const isMeaningfulPredicate = Boolean(input.edge && input.edge.predicate !== 'RELATED_TO');
+    const valNorm = input.edge ? (normalizeText(input.edge.objectLiteral ?? '') || (input.edge.objectEntityId ? normalizeText(input.edge.objectEntityId) : '')) : '';
     const matches: SuppressionRule[] = [];
     for (const r of rows) {
       if (r.expires_at != null && Number(r.expires_at) <= nowMs) continue;
@@ -506,36 +609,58 @@ export class MemoryCore {
   async propose(
     candidate: ProposeCandidate,
     ctx?: ProposeContext | any,
-    permissionTokenArg?: string,
+    permissionTokenArg?: string | Record<string, unknown>,
   ): Promise<ProposeResult> {
     const diffBatchId = candidate?.batchId ?? (ctx && typeof ctx === 'object' ? (ctx.batchId as string | undefined) : undefined) ?? genId('batch');
     if (!candidate || typeof candidate.body !== 'string' || candidate.body.trim().length === 0) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'propose requires non-empty body');
     }
-    void permissionTokenArg;
     const context: ProposeContext =
-      ctx && typeof ctx === 'object' && ('principalType' in ctx) && !('caller' in ctx)
-        ? { caller: ctx }
+      ctx && typeof ctx === 'object' && ('principalType' in ctx || 'actorType' in ctx || 'type' in ctx || ctx.isAgentCaller === true) && !('caller' in ctx) && !('actor' in ctx) && !('actorContext' in ctx)
+        ? { ...ctx, caller: ctx }
         : (ctx ?? {});
+    if (permissionTokenArg && typeof permissionTokenArg === 'object' && !context.actorContext) {
+      context.actorContext = permissionTokenArg;
+    }
+    const actorCtx = context.actorContext ?? context.actor ?? context.caller;
+    void context.permissionToken;
+    void permissionTokenArg;
 
     const body = candidate.body.trim();
     const rawKind = candidate.kind ?? 'fact';
     const kind: MemoryKind = MEMORY_KINDS.includes(String(rawKind)) ? (rawKind as MemoryKind) : 'fact';
-    const sourceKind: SourceKind = SOURCE_KINDS.includes(String(candidate.sourceKind ?? candidate.epistemic?.sourceKind))
+    let sourceKind: SourceKind = SOURCE_KINDS.includes(String(candidate.sourceKind ?? candidate.epistemic?.sourceKind))
       ? ((candidate.sourceKind ?? candidate.epistemic?.sourceKind) as SourceKind)
       : 'user_stated';
-    const confidence = sourceKind === 'user_stated' ? 1 : clamp01(candidate.confidence ?? candidate.epistemic?.confidence, 0.6);
 
     let maturity: Maturity = candidate.maturity
       ?? (sourceKind === 'user_stated' || sourceKind === 'tool_derived' ? 'confirmed' : 'provisional');
-    // Guardrail 4: Agent/inferred cannot self-assign confirmed
-    const isAgentCaller = Boolean(
-      (context.caller as any)?.principalType === 'agent'
-      || (context.actor as any)?.principalType === 'agent'
-      || (context.caller as any)?.type === 'agent',
-    );
+    // Guardrail 1/5 + P1-DMC-9: real non-user caller (agent/plugin/tool/model or isAgentCaller)
+    // can NEVER self-report user_stated -> confirmed/confidence=1. Force inferred + all 5 guardrails.
+    const nonUserCaller = this.isNonUserCallerActor(actorCtx, context);
+    let forcedByTrust = false;
+    if (nonUserCaller && sourceKind === 'user_stated') {
+      sourceKind = 'inferred';
+      forcedByTrust = true;
+      if (maturity !== 'contested') maturity = 'provisional';
+    }
+    if (sourceKind === 'user_stated' && this.requireVerifiedUserSource) {
+      const verified = context.verifiedUserStated === true
+        || (context.caller as any)?.verifiedUserStated === true
+        || (context.actor as any)?.verifiedUserStated === true
+        || (context.actorContext as any)?.verifiedUserStated === true;
+      if (!verified) {
+        sourceKind = 'inferred';
+        forcedByTrust = true;
+        if (maturity !== 'contested') maturity = 'provisional';
+      }
+    }
+    const rawConfidence = sourceKind === 'user_stated'
+      ? 1
+      : clamp01(candidate.confidence ?? candidate.epistemic?.confidence, 0.6);
+    const confidence = forcedByTrust ? Math.min(rawConfidence, 0.99) : rawConfidence;
     if (sourceKind === 'inferred' && maturity === 'confirmed') maturity = 'provisional';
-    if (isAgentCaller && sourceKind === 'inferred' && maturity !== 'contested') maturity = 'provisional';
+    if (nonUserCaller && sourceKind === 'inferred' && maturity !== 'contested') maturity = 'provisional';
 
     const subjectType = String(candidate.subject?.type ?? candidate.subjectType ?? 'user');
     const subjectId = String(candidate.subject?.id ?? candidate.subjectId ?? 'user');
@@ -582,16 +707,57 @@ export class MemoryCore {
     const provenance: MemoryProvenance = { ...(candidate.provenance ?? {}) };
     if (candidate.occurredAt) provenance.occurredAt = candidate.occurredAt;
     const episodeId = candidate.episodeId ?? context.episodeId ?? provenance.episodeId;
+    const sessionIdRaw = candidate.provenance?.sessionId ?? candidate.sessionId ?? context.sessionId;
+    if (sessionIdRaw !== undefined && sessionIdRaw !== null && String(sessionIdRaw) !== '') {
+      provenance.sessionId = String(sessionIdRaw);
+    }
+    const provDay = utcDay(provenance.occurredAt ?? recordedAt);
     if (episodeId) {
-      provenance.episodeId = episodeId;
+      provenance.episodeId = String(episodeId);
       provenance.episodeIds = uniq([...(provenance.episodeIds ?? []), String(episodeId)]);
       provenance.episodeDays = {
         ...(provenance.episodeDays ?? {}),
-        [String(episodeId)]: utcDay(provenance.occurredAt ?? recordedAt),
+        [String(episodeId)]: provDay,
       };
     }
+    // Track independent origin source -> natural day for ADR-0005 >=3 independent episodes / >=2 days.
+    const evidenceBySource: Record<string, string> = { ...(provenance.evidenceBySource ?? {}) };
+    const sourceKey = provenance.sessionId
+      ? `session:${provenance.sessionId}`
+      : episodeId
+        ? episodeIndependenceKey(String(episodeId))
+        : `batch:${diffBatchId}`;
+    if (!evidenceBySource[sourceKey]) evidenceBySource[sourceKey] = provDay;
+    provenance.evidenceBySource = evidenceBySource;
+    if (provenance.sessionId) {
+      provenance.sourceSessionIds = uniq([...(provenance.sourceSessionIds ?? []), provenance.sessionId]);
+    }
 
-    const edge = normalizeEdge(candidate.edge, subjectId, body, candidate.predicate, candidate.objectEntityId, candidate.objectLiteral);
+    let edge: NormalizedEdge | null = null;
+    let ontologyRejected = false;
+    try {
+      edge = normalizeEdge(
+        candidate.edge,
+        subjectId,
+        body,
+        candidate.predicate,
+        candidate.objectEntityId,
+        candidate.objectLiteral,
+        { extraPredicates: this.extraPredicates, extraEntityTypes: this.extraEntityTypes },
+      );
+    } catch (err) {
+      edge = null;
+      ontologyRejected = true;
+      this.logger?.warn?.({ event: 'memory_ontology_rejected', error: String((err as Error)?.message ?? err) }, 'invalid edge rejected by ontology validation; stored body with pending_edges');
+    }
+    // Validate an explicit top-level predicate even when missing object value (no edge emitted).
+    if (!edge && !ontologyRejected && candidate.predicate) {
+      if (!validateOntologyPredicate(String(candidate.predicate).toUpperCase(), this.extraPredicates).success) ontologyRejected = true;
+    }
+    if (ontologyRejected) attrs.ontologyRejected = true;
+    const hasEdge = edge !== null;
+    if (!hasEdge) attrs.pending_edges = true;
+    else delete attrs.pending_edges;
     const slotKey = candidate.slotKey;
     const keys = this.computePatternAndKeys(subjectId, edge, body, attrs, slotKey);
 
@@ -623,18 +789,11 @@ export class MemoryCore {
     }
 
     // Find functional edge conflicts from SQL (subject_entity + predicate + active)
-    const candidatesById = new Map<string, { item: MemoryItem; edge: MemoryEdge }>();
+    const candidatesById = new Map<string, { item: MemoryItem; edge: MemoryEdge | null }>();
     const loadPair = (row: any) => {
       const item = rowToItem(row);
       const erow = this.raw.prepare('SELECT * FROM memory_edges WHERE memory_id=?').get(item.memoryId);
-      const er: MemoryEdge = erow ? rowToEdge(erow) : {
-        memoryId: item.memoryId,
-        subjectEntityId: item.subjectId,
-        predicate: 'RELATED_TO',
-        objectEntityId: null,
-        objectLiteral: item.body.slice(0, 120),
-        polarity: 'positive',
-      };
+      const er: MemoryEdge | null = erow ? rowToEdge(erow) : null;
       candidatesById.set(item.memoryId, { item, edge: er });
       return { item, edge: er };
     };
@@ -644,7 +803,7 @@ export class MemoryCore {
       .all(subjectType, subjectId) as any[];
     const sameSubjPairs = sameSubjRows.map(loadPair);
 
-    if (edge.predicate !== 'RELATED_TO') {
+    if (edge && edge.predicate !== 'RELATED_TO') {
       const frows = this.raw
         .prepare(
           "SELECT m.* FROM memory_edges e JOIN memory_items m ON e.memory_id=m.memory_id WHERE e.subject_entity_id=? AND e.predicate=? AND m.status='active'",
@@ -661,8 +820,8 @@ export class MemoryCore {
     }
 
     // Conflict vs near-neighbor classification
-    const conflicts: Array<{ item: MemoryItem; edge: MemoryEdge }> = [];
-    const nearNeighbors: Array<{ item: MemoryItem; edge: MemoryEdge; sim: number }> = [];
+    const conflicts: Array<{ item: MemoryItem; edge: MemoryEdge | null }> = [];
+    const nearNeighbors: Array<{ item: MemoryItem; edge: MemoryEdge | null; sim: number }> = [];
     const slotField = slotKey ?? (attrs.slot as string | undefined) ?? (attrs.key as string | undefined);
 
     for (const pair of candidatesById.values()) {
@@ -674,21 +833,21 @@ export class MemoryCore {
       let isConflict = false;
       let isSameProposition = false;
 
-      if (FUNCTIONAL_PREDICATES.has(edge.predicate) && oe.predicate === edge.predicate && oe.subjectEntityId === edge.subjectEntityId) {
+      if (edge && oe && FUNCTIONAL_PREDICATES.has(edge.predicate) && oe.predicate === edge.predicate && oe.subjectEntityId === edge.subjectEntityId) {
         if (!sameObjectValue(edge, oe)) isConflict = true;
         else isSameProposition = true;
-      } else if (slotField && (oe.memoryId && old.attrs)) {
+      } else if (slotField && old.attrs) {
         const oldSlot = (old.attrs.slot ?? old.attrs.key) as string | undefined;
         if (oldSlot === slotField) {
-          const oldVal = JSON.stringify(old.attrs.value ?? oe.objectLiteral ?? old.body);
-          const newVal = JSON.stringify(attrs.value ?? edge.objectLiteral ?? body);
+          const oldVal = JSON.stringify(old.attrs.value ?? oe?.objectLiteral ?? old.body);
+          const newVal = JSON.stringify(attrs.value ?? edge?.objectLiteral ?? body);
           if (oldVal !== newVal) isConflict = true;
           else isSameProposition = true;
         }
       }
 
       // Same subject+predicate+value but flipped polarity = contradiction
-      if (!isConflict && edge.predicate === oe.predicate && edge.predicate !== 'RELATED_TO' && sameObjectValue(edge, oe)) {
+      if (!isConflict && edge && oe && edge.predicate === oe.predicate && edge.predicate !== 'RELATED_TO' && sameObjectValue(edge, oe)) {
         const polA = edge.polarity === 'positive' ? 'positive' : edge.polarity === 'negative' ? 'negative' : null;
         const polB = oe.polarity === 'positive' ? 'positive' : oe.polarity === 'negative' ? 'negative' : null;
         if (polA && polB && polA !== polB) isConflict = true;
@@ -724,7 +883,7 @@ export class MemoryCore {
         }
         const isNearDuplicate =
           sim >= 0.88
-          || (isSameProposition && edge.predicate !== 'RELATED_TO');
+          || Boolean(isSameProposition && edge && edge.predicate !== 'RELATED_TO');
         if (isNearDuplicate) {
           nearNeighbors.push({ item: old, edge: oe, sim });
         }
@@ -757,6 +916,9 @@ export class MemoryCore {
         const days: Record<string, string> = { ...(newProv.episodeDays ?? {}), ...(provenance.episodeDays ?? {}) };
         if (episodeId) days[String(episodeId)] = utcDay(provenance.occurredAt ?? recordedAt);
         newProv.episodeDays = days;
+        newProv.evidenceBySource = { ...(newProv.evidenceBySource ?? {}), ...(provenance.evidenceBySource ?? {}) };
+        newProv.sourceSessionIds = uniq([...(newProv.sourceSessionIds ?? []), ...(provenance.sourceSessionIds ?? [])]);
+        if (!newProv.sessionId && provenance.sessionId) newProv.sessionId = provenance.sessionId;
 
         const next: MemoryItem = {
           ...before,
@@ -802,7 +964,7 @@ export class MemoryCore {
 
     // Conflict priority resolution
     const newPrio = SOURCE_PRIORITY[sourceKind] ?? 1;
-    const toSupersede: Array<{ item: MemoryItem; edge: MemoryEdge }> = [];
+    const toSupersede: Array<{ item: MemoryItem; edge: MemoryEdge | null }> = [];
     let sharedConflictGroupId: string | undefined = candidate.conflictGroupId;
     let markContested = maturity === 'contested';
 
@@ -866,26 +1028,30 @@ export class MemoryCore {
       attrs,
       provenance,
       allowedPurposes: [...allowedPurposes],
+      pendingEdges: !hasEdge,
       epistemic: { sourceKind, confidence },
       scope: { aclNamespace: scopeNamespace, sensitivity, allowedPurposes: [...allowedPurposes] },
     };
 
     this.db.tx(() => {
       this.insertItemRow(newItem);
-      const edgeRow: MemoryEdge = {
-        memoryId: newItem.memoryId,
-        subjectEntityId: edge.subjectEntityId,
-        predicate: edge.predicate,
-        objectEntityId: edge.objectEntityId,
-        objectLiteral: edge.objectLiteral,
-        polarity: edge.polarity,
-        strength: edge.strength,
-        qualifiersJson: edge.qualifiersJson,
-      };
-      this.upsertEdge(edgeRow);
-      this.upsertEntityIfMissing(edge.subjectEntityId, edge.subjectEntityType ?? 'Entity', edge.subjectName ?? edge.subjectEntityId, namespace);
-      if (edge.objectEntityId) {
-        this.upsertEntityIfMissing(edge.objectEntityId, edge.objectEntityType ?? 'Entity', edge.objectName ?? edge.objectEntityId, namespace);
+      let edgeRow: MemoryEdge | null = null;
+      if (edge) {
+        edgeRow = {
+          memoryId: newItem.memoryId,
+          subjectEntityId: edge.subjectEntityId,
+          predicate: edge.predicate,
+          objectEntityId: edge.objectEntityId,
+          objectLiteral: edge.objectLiteral,
+          polarity: edge.polarity,
+          strength: edge.strength,
+          qualifiersJson: edge.qualifiersJson,
+        };
+        this.upsertEdge(edgeRow);
+        this.upsertEntityIfMissing(edge.subjectEntityId, edge.subjectEntityType ?? 'Entity', edge.subjectName ?? edge.subjectEntityId, namespace);
+        if (edge.objectEntityId) {
+          this.upsertEntityIfMissing(edge.objectEntityId, edge.objectEntityType ?? 'Entity', edge.objectName ?? edge.objectEntityId, namespace);
+        }
       }
       this.syncFts(newItem.memoryId, newItem.body, false);
       if (vec) this.upsertVector(newItem.memoryId, vec, newItem.rev);
@@ -999,12 +1165,13 @@ export class MemoryCore {
     episodeIds: string[];
     supportingMemoryIds: string[];
     distinctDays: number;
+    evidenceBySource?: Record<string, string>;
   } {
     if (item.maturity !== 'provisional' || item.status !== 'active') {
-      return { eligible: false, episodeIds: [], supportingMemoryIds: [], distinctDays: 0 };
+      return { eligible: false, episodeIds: [], supportingMemoryIds: [], distinctDays: 0, evidenceBySource: {} };
     }
     if (isBlacklistedCandidate({ kindRaw: item.kind, body: item.body, attrs: item.attrs })) {
-      return { eligible: false, episodeIds: [], supportingMemoryIds: [], distinctDays: 0 };
+      return { eligible: false, episodeIds: [], supportingMemoryIds: [], distinctDays: 0, evidenceBySource: {} };
     }
 
     const relatedRows = this.raw
@@ -1017,6 +1184,7 @@ export class MemoryCore {
     const supportingIds = new Set<string>();
     const episodeSet = new Set<string>();
     const dayMap: Record<string, string> = {};
+    const evidenceMap: Record<string, string> = {};
 
     const ingestItem = (it: MemoryItem, strong: boolean) => {
       if (!strong) return;
@@ -1038,52 +1206,82 @@ export class MemoryCore {
       for (const [ep, d] of Object.entries(prov.episodeDays ?? {})) {
         if (d && !dayMap[ep]) dayMap[ep] = d;
       }
+      // Independent source dedup: sessionId when known (else stable episode/thread key or batch).
+      const ebs = prov.evidenceBySource && typeof prov.evidenceBySource === 'object' ? prov.evidenceBySource : null;
+      if (ebs && Object.keys(ebs).length > 0) {
+        for (const [k, d] of Object.entries(ebs)) {
+          if (k && d && !evidenceMap[k]) evidenceMap[k] = String(d);
+        }
+      } else if (prov.sessionId) {
+        const k = `session:${prov.sessionId}`;
+        if (!evidenceMap[k]) evidenceMap[k] = utcDay(prov.occurredAt ?? it.recordedAt);
+      } else if (eps.length > 0) {
+        for (const ep of eps) {
+          const k = episodeIndependenceKey(String(ep));
+          if (!evidenceMap[k]) evidenceMap[k] = dayMap[String(ep)] ?? utcDay(prov.occurredAt ?? it.recordedAt);
+        }
+      }
     };
 
     ingestItem(item, true);
+    let counterexample = false;
     for (const r of relatedRows) {
       const other = rowToItem(r);
       if (other.memoryId === item.memoryId || other.maturity === 'contested') continue;
       const eRow = this.raw.prepare('SELECT * FROM memory_edges WHERE memory_id=?').get(other.memoryId) as any;
       const oEdge = eRow ? rowToEdge(eRow) : null;
+
+      // Counterexample check: active opposite-semantics items (including provisional & pure body).
+      let isCounter = false;
+      if (myEdge && oEdge && myEdge.predicate !== 'RELATED_TO' && myEdge.predicate === oEdge.predicate && myEdge.subjectEntityId === oEdge.subjectEntityId) {
+        if (myEdge.polarity === 'positive' && oEdge.polarity === 'negative' && sameObjectValue(myEdge, oEdge)) isCounter = true;
+        if (oEdge.polarity === 'positive' && myEdge.polarity === 'negative' && sameObjectValue(myEdge, oEdge)) isCounter = true;
+        if (FUNCTIONAL_PREDICATES.has(myEdge.predicate) && !sameObjectValue(myEdge, oEdge) && (myEdge.objectLiteral || myEdge.objectEntityId) && (oEdge.objectLiteral || oEdge.objectEntityId)) {
+          isCounter = true;
+        }
+      }
+      if (!isCounter && other.kind === item.kind && normalizeText(other.body) !== normalizeText(item.body)) {
+        // Pure body (or weak/RELATED_TO edge): conservative polarity flip on the same neutralized topic.
+        const topicA = neutralizePolarityText(item.body);
+        const topicB = neutralizePolarityText(other.body);
+        const sameTopic = Boolean(topicA && topicB && (topicA === topicB || (topicA.length >= 4 && topicB.includes(topicA)) || (topicB.length >= 4 && topicA.includes(topicB)) || jaccard(textTokens(topicA), textTokens(topicB)) >= 0.8));
+        if (sameTopic) {
+          const posA = hasExplicitPositivePolarity(item.body) || myEdge?.polarity === 'positive';
+          const negA = hasExplicitNegativePolarity(item.body) || myEdge?.polarity === 'negative';
+          const posB = hasExplicitPositivePolarity(other.body) || oEdge?.polarity === 'positive';
+          const negB = hasExplicitNegativePolarity(other.body) || oEdge?.polarity === 'negative';
+          if ((posA && negB && !negA) || (negA && !posA && posB)) isCounter = true;
+        }
+      }
+      if (isCounter) {
+        counterexample = true;
+        continue;
+      }
+
       let strong = false;
       if (myEdge && oEdge && myEdge.predicate !== 'RELATED_TO' && myEdge.predicate === oEdge.predicate) {
         if (myEdge.subjectEntityId === oEdge.subjectEntityId && sameObjectValue(myEdge, oEdge)) strong = true;
       }
-      if (!strong && item.conflictGroupId && other.conflictGroupId === item.conflictGroupId) strong = true;
+      // Same conflictGroupId entries are mutually exclusive alternatives, never supporting evidence.
+      if (item.conflictGroupId && other.conflictGroupId === item.conflictGroupId) strong = false;
       if (!strong) {
         const jac = jaccard(itemTokens, textTokens(other.body));
-        if (jac >= 0.55 || normalizeText(other.body) === normalizeText(item.body)) strong = true;
+        const shareGroup = Boolean(item.conflictGroupId && other.conflictGroupId === item.conflictGroupId);
+        if (!shareGroup && (jac >= 0.55 || normalizeText(other.body) === normalizeText(item.body))) strong = true;
       }
       ingestItem(other, strong);
     }
 
     const episodeIds = [...episodeSet].sort();
     const days = new Set(episodeIds.map((ep) => dayMap[ep]).filter(Boolean));
+    const sourceKeys = Object.keys(evidenceMap);
+    const sourceDays = new Set(sourceKeys.map((k) => evidenceMap[k]).filter(Boolean));
+    // Fallback day set for legacy items without evidenceBySource
+    const effectiveDays = sourceDays.size > 0 ? sourceDays : days;
 
-    // Counterexample check: active opposite polarity edge on same predicate/subject
-    let counterexample = false;
-    if (myEdge && myEdge.predicate !== 'RELATED_TO') {
-      const opp = this.raw
-        .prepare(
-          "SELECT m.* FROM memory_edges e JOIN memory_items m ON e.memory_id=m.memory_id WHERE e.subject_entity_id=? AND e.predicate=? AND m.status='active' AND m.maturity!='contested' AND m.memory_id!=?",
-        )
-        .all(myEdge.subjectEntityId, myEdge.predicate, item.memoryId) as any[];
-      for (const r of opp) {
-        const eRow = this.raw.prepare('SELECT * FROM memory_edges WHERE memory_id=?').get(r.memory_id) as any;
-        const oEdge = rowToEdge(eRow);
-        if (
-          (myEdge.polarity === 'positive' && oEdge.polarity === 'negative' && sameObjectValue(myEdge, oEdge))
-          || (FUNCTIONAL_PREDICATES.has(myEdge.predicate) && !sameObjectValue(myEdge, oEdge))
-        ) {
-          // A higher-priority explicit user statement counterexample blocks auto-promotion
-          if (r.source_kind === 'user_stated' || r.maturity === 'confirmed') counterexample = true;
-        }
-      }
-    }
-
-    const eligible = episodeIds.length >= 3 && days.size >= 2 && !counterexample;
-    return { eligible, episodeIds, supportingMemoryIds: [...supportingIds].filter((id) => id !== item.memoryId).sort(), distinctDays: days.size };
+    const eligible = sourceKeys.length >= 3 && effectiveDays.size >= 2 && !counterexample;
+    void sourceKeys;
+    return { eligible, episodeIds, supportingMemoryIds: [...supportingIds].filter((id) => id !== item.memoryId).sort(), distinctDays: effectiveDays.size, evidenceBySource: evidenceMap };
   }
 
   private applyAutoPromotionIfEligible(item: MemoryItem, batchId?: string | null): boolean {
@@ -1093,6 +1291,7 @@ export class MemoryCore {
       ...item.provenance,
       supportingMemoryIds: uniq([...(item.provenance.supportingMemoryIds ?? []), ...ev.supportingMemoryIds]),
       episodeIds: uniq([...(item.provenance.episodeIds ?? []), ...ev.episodeIds]),
+      evidenceBySource: { ...(item.provenance.evidenceBySource ?? {}), ...(ev.evidenceBySource ?? {}) },
       promotedBy: 'auto_reinforcement',
     };
     item.maturity = 'confirmed';
@@ -1186,7 +1385,7 @@ export class MemoryCore {
         .prepare(
           `SELECT e.memory_id, e.subject_entity_id, e.object_entity_id FROM memory_edges e
            JOIN memory_items m ON e.memory_id=m.memory_id
-           WHERE m.status='active' AND (e.subject_entity_id IN (${ph}) OR e.object_entity_id IN (${ph}))`,
+           WHERE m.status='active' AND e.predicate != 'RELATED_TO' AND (e.subject_entity_id IN (${ph}) OR e.object_entity_id IN (${ph}))`,
         )
         .all(...ids, ...ids) as any[];
       const next = new Set<string>();
@@ -1460,10 +1659,13 @@ export class MemoryCore {
 
     const maturityFilter: string[] | null = q.filter?.maturity
       ? (Array.isArray(q.filter.maturity) ? q.filter.maturity.map(String) : [String(q.filter.maturity)])
-      : null;
+      : (q.includeContested ? ['confirmed', 'provisional', 'contested'] : null);
     const polarityFilter = q.filter?.polarity && q.filter.polarity !== 'all' ? q.filter.polarity : null;
+    const aclFn = q.aclCheck ?? this.aclCheck;
+    const subjectFilterType = q.subject?.type ?? (q.filter as any)?.subjectType;
+    const subjectFilterId = q.subject?.id ?? (q.filter as any)?.subjectId;
 
-    const results: Array<{ edge: MemoryEdge; memory: MemoryItem; hop: number }> = [];
+    const results: GraphQueryResult['edges'] = [];
     const seenMemory = new Set<string>();
     const visitedEntities = new Set<string>(startSet);
     let frontier = new Set<string>(startSet);
@@ -1514,6 +1716,29 @@ export class MemoryCore {
           if (Number.isFinite(vt) && vt <= asOfMs) continue;
         }
         if (maturityFilter && !maturityFilter.includes(item.maturity)) continue;
+        if (!maturityFilter && item.maturity === 'contested') continue;
+        if (subjectFilterType && item.subjectType !== subjectFilterType) continue;
+        if (subjectFilterId && item.subjectId !== subjectFilterId) continue;
+
+        // ACL / sensitivity gate (restricted never leaks body to unauthorized callers).
+        let aclExplicitlyApproved = false;
+        if (aclFn) {
+          const r = aclFn(q.caller, item);
+          if (typeof r === 'boolean') {
+            if (!r) continue;
+            aclExplicitlyApproved = true;
+          } else {
+            // Async ACL verdict cannot be awaited in sync graphQuery: fail closed.
+            continue;
+          }
+        }
+        if (item.sensitivity === 'restricted' && !aclExplicitlyApproved) {
+          const c = q.caller as any;
+          const callerAllowedRestricted = Boolean(
+            c && (c.allowRestricted === true || c.canAccessRestricted === true || (c.principalType === 'user' && c.principalId && c.principalId === item.subjectId)),
+          );
+          if (!callerAllowedRestricted) continue;
+        }
 
         const edge: MemoryEdge = {
           memoryId: item.memoryId,
@@ -1528,7 +1753,30 @@ export class MemoryCore {
 
         if (!seenMemory.has(item.memoryId) && results.length < limit) {
           seenMemory.add(item.memoryId);
-          results.push({ edge, memory: item, hop });
+          const contested = item.maturity === 'contested';
+          const restricted = item.sensitivity === 'restricted';
+          const label = contested
+            ? renderMemoryBlock(item)
+            : (restricted ? `[受限记忆] ${item.body}` : renderMemoryBlock(item));
+          const entry: GraphQueryResult['edges'][number] = {
+            edge,
+            memory: item,
+            hop,
+            labelText: label,
+            provenance: {
+              sourceKind: item.sourceKind,
+              confidence: item.confidence,
+              maturity: item.maturity,
+              sensitivity: item.sensitivity,
+              label: contested ? 'contested_unresolved' : restricted ? 'restricted' : item.maturity,
+              contested,
+              restricted,
+              ...(item.provenance?.sessionId ? { sessionId: item.provenance.sessionId } : {}),
+              ...(item.provenance?.sourceObjectRefs?.length ? { sourceObjectRefs: item.provenance.sourceObjectRefs } : {}),
+            },
+          };
+          if (contested) entry.contestedNote = '该条目存在未裁决冲突，不得作为确定事实注入';
+          results.push(entry);
         }
 
         if (direction === 'out' || direction === 'both') {
@@ -1597,11 +1845,12 @@ export class MemoryCore {
   // ---------------------------------------------------------------------------
 
   async feedback(input: FeedbackInput, actorContext?: unknown, permissionToken?: string): Promise<MemoryItem> {
-    void actorContext;
-    void permissionToken;
     if (!input || !input.memoryId) throw new PigException('PIG_INVALID_ARGUMENT', 'feedback requires memoryId');
     const item = this.getItem(input.memoryId);
     if (!item) throw new PigException('PIG_NOT_FOUND', `memory not found: ${input.memoryId}`);
+    const actor = actorContext ?? input.actorContext ?? input.caller;
+    const token = permissionToken ?? input.permissionToken ?? (actor as any)?.permissionToken;
+    await this.authorizeOpAsync(`feedback.${input.action}`, actor, token, item, input);
 
     if (input.action === 'edit' && (!input.newBody || !input.newBody.trim())) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'feedback edit requires non-empty newBody');
@@ -1660,7 +1909,7 @@ export class MemoryCore {
           payload: { before, reason: input.action, rev: next.rev },
         });
         this.raw
-          .prepare('INSERT INTO memory_tombstones (memory_id, hlc, deleted_at, op_id) VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO NOTHING')
+          .prepare('INSERT INTO memory_tombstones (memory_id, hlc, deleted_at, op_id) VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO UPDATE SET hlc=excluded.hlc, deleted_at=excluded.deleted_at, op_id=excluded.op_id')
           .run(next.memoryId, next.hlc, nowIso(), op.opId);
 
         if (input.action === 'reject' && input.suppressSimilar === true) {
@@ -1770,8 +2019,19 @@ export class MemoryCore {
     return rows.map((r) => this.rowToOp(r));
   }
 
-  rollbackBatch(batchId: string, permissionToken?: string): MemoryOpRecord[] {
-    void permissionToken;
+  rollbackBatch(batchId: string, permissionToken?: string | Record<string, unknown> | unknown, actorContext?: unknown): MemoryOpRecord[] {
+    let token: string | undefined;
+    let actor: unknown;
+    if (typeof permissionToken === 'string') token = permissionToken;
+    else if (permissionToken && typeof permissionToken === 'object') {
+      actor = permissionToken;
+      token = (permissionToken as any).permissionToken as string | undefined;
+    }
+    if (typeof actorContext === 'string') token = actorContext;
+    else if (actorContext !== undefined) actor = actorContext;
+    token = token ?? (actor as any)?.permissionToken;
+    this.authorizeOpSync('rollbackBatch', actor, token, null, { batchId });
+
     const rows = this.raw
       .prepare("SELECT * FROM memory_ops WHERE batch_id=? AND op_type != 'rollback' ORDER BY seq DESC")
       .all(batchId) as any[];
@@ -1789,6 +2049,8 @@ export class MemoryCore {
       const compensations: MemoryOpRecord[] = [];
       for (const op of originals) {
         const cur = this.getItem(op.memoryId);
+        const latestOpId = this.latestOpIdForMemory(op.memoryId);
+        const deps = uniq([op.opId, ...(latestOpId ? [latestOpId] : [])]);
         if (op.opType === 'add') {
           if (cur && cur.status !== 'tombstoned') {
             const next: MemoryItem = {
@@ -1800,13 +2062,17 @@ export class MemoryCore {
             };
             this.updateItemRow(next);
             this.syncFts(next.memoryId, next.body, true);
-            compensations.push(this.writeOp({
+            const comp = this.writeOp({
               batchId,
               memoryId: next.memoryId,
               opType: 'rollback',
-              payload: { rollbackOfOpId: op.opId, rollbackBatchId: batchId, action: 'tombstone', before: cur, after: { status: 'tombstoned' } },
-              causalDeps: [op.opId],
-            }));
+              payload: { rollbackOfOpId: op.opId, rollbackBatchId: batchId, action: 'tombstone', before: cur, item: next, after: { status: 'tombstoned', hlc: next.hlc, rev: next.rev } },
+              causalDeps: deps,
+            });
+            this.raw
+              .prepare('INSERT INTO memory_tombstones (memory_id, hlc, deleted_at, op_id) VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO UPDATE SET hlc=excluded.hlc, deleted_at=excluded.deleted_at, op_id=excluded.op_id')
+              .run(next.memoryId, next.hlc, nowIso(), comp.opId);
+            compensations.push(comp);
           }
         } else if (op.opType === 'supersede') {
           const beforeItem = (op.payload.before as MemoryItem) ?? null;
@@ -1821,12 +2087,15 @@ export class MemoryCore {
             };
             this.updateItemRow(next);
             this.syncFts(next.memoryId, next.body, next.status === 'tombstoned');
+            if (next.status !== 'tombstoned') {
+              this.raw.prepare('DELETE FROM memory_tombstones WHERE memory_id=?').run(next.memoryId);
+            }
             compensations.push(this.writeOp({
               batchId,
               memoryId: next.memoryId,
               opType: 'rollback',
               payload: { rollbackOfOpId: op.opId, rollbackBatchId: batchId, action: 'restore', item: next, before: cur },
-              causalDeps: [op.opId],
+              causalDeps: deps,
             }));
           }
         } else if (op.opType === 'reinforce' || op.opType === 'promote' || op.opType === 'edit' || op.opType === 'tombstone') {
@@ -1842,12 +2111,15 @@ export class MemoryCore {
             this.updateItemRow(next);
             this.syncFts(next.memoryId, next.body, next.status === 'tombstoned');
             if (bodyChanged) this.raw.prepare('DELETE FROM memory_vectors WHERE memory_id=?').run(next.memoryId);
+            if (next.status !== 'tombstoned') {
+              this.raw.prepare('DELETE FROM memory_tombstones WHERE memory_id=?').run(next.memoryId);
+            }
             compensations.push(this.writeOp({
               batchId,
               memoryId: next.memoryId,
               opType: 'rollback',
               payload: { rollbackOfOpId: op.opId, rollbackBatchId: batchId, action: 'restore', item: next, before: cur },
-              causalDeps: [op.opId],
+              causalDeps: deps,
             }));
           }
         }
@@ -1984,17 +2256,32 @@ export class MemoryCore {
           );
       }
 
-      // Steps 2~5: fold deterministic state per memoryId, tombstone anti-resurrection, conflict contested, rebuild derived indexes
+      // Steps 2~5: fold deterministic state per memoryId, causal tombstone priority, semantic conflict contested
       const ancestorCache = new Map<string, Set<string>>();
+      const semanticKeys = ['body', 'kind', 'validTo', 'validFrom', 'supersedes', 'attrs', 'subjectType', 'subjectId', 'sensitivity', 'namespace', 'scopeNamespace'] as const;
       for (const mid of touchedIds) {
         const allOpRows = this.raw.prepare('SELECT * FROM memory_ops WHERE memory_id=?').all(mid) as any[];
         const memOps = this.topoSortOps(allOpRows.map((r) => this.rowToOp(r)));
         const prevTomb = this.raw.prepare('SELECT * FROM memory_tombstones WHERE memory_id=?').get(mid) as any;
 
         let state: { item: MemoryItem; edge: MemoryEdge | null } | null = null;
-        let tombstoneSeen = Boolean(prevTomb);
-        let tombHlc = prevTomb ? String(prevTomb.hlc) : '';
-        const bodyEdits: MemoryOpRecord[] = [];
+        let tombstoneActive = Boolean(prevTomb);
+        let activeTombHlc = prevTomb ? String(prevTomb.hlc) : '';
+        let activeTombOpId: string | null = prevTomb?.op_id ? String(prevTomb.op_id) : null;
+        const semanticEdits: Array<{ op: MemoryOpRecord; fields: Record<string, unknown> }> = [];
+
+        const descendsFromTomb = (op: MemoryOpRecord): boolean => {
+          if (!activeTombOpId) return false;
+          return this.isCausalAncestor(activeTombOpId, op.opId, ancestorCache)
+            || (op.causalDeps ?? []).includes(activeTombOpId);
+        };
+        const canRevive = (op: MemoryOpRecord, isExplicitRestore: boolean): boolean => {
+          if (!tombstoneActive) return true;
+          if (descendsFromTomb(op)) return true;
+          if (!activeTombOpId) return !activeTombHlc || compareHlc(op.hlc, activeTombHlc) > 0;
+          if (isExplicitRestore && compareHlc(op.hlc, activeTombHlc) > 0) return true;
+          return false;
+        };
 
         for (const op of memOps) {
           const p = op.payload ?? {};
@@ -2002,93 +2289,169 @@ export class MemoryCore {
             const rawItem: any = p.item ?? (p.memoryId ? p : null);
             if (!rawItem) continue;
             const item = this.coerceItem(rawItem);
-            const edge = p.edge ? this.coerceEdge(p.edge, item.memoryId) : this.defaultEdgeFor(item);
+            const edge = this.sanitizeRemoteEdge(p.edge, mid);
+            const addHlc = item.hlc || op.hlc;
             if (state === null) {
               state = { item, edge };
             } else {
-              // Duplicate/concurrent add of same id
-              if (!sameObjectValue(state.edge ?? {}, edge) && (edge.objectEntityId || edge.objectLiteral)) {
-                // Only mark contested if bodies actually differ in meaning and concurrent
-                if (normalizeText(state.item.body) !== normalizeText(item.body)) {
-                  const cg = state.item.conflictGroupId ?? `cg_${hashHex([...memOps].map((o) => o.opId).sort().slice(0, 4).join('|')).slice(0, 20)}`;
-                  state.item.maturity = 'contested';
-                  state.item.conflictGroupId = cg;
-                }
-              }
-              // Keep latest HLC content deterministically
-              if (compareHlc(item.hlc || op.hlc, state.item.hlc) > 0) {
-                state.item = { ...item, memoryId: mid, status: state.item.status };
-              }
-            }
-          } else if (op.opType === 'edit') {
-            if (!state) continue;
-            const newBody = String(p.after?.body ?? p.newBody ?? p.body ?? '');
-            if (!newBody) continue;
-            const prevBody = state.item.body;
-            const prevEdit = bodyEdits.length > 0 ? bodyEdits[bodyEdits.length - 1]! : null;
-            if (prevEdit && newBody !== prevBody) {
-              // Concurrent if remote edit did not causally descend from previous edit
-              const descends = this.isCausalAncestor(prevEdit.opId, op.opId, ancestorCache)
-                || (op.causalDeps ?? []).includes(prevEdit.opId);
-              const beforeBody = String((p.before as any)?.body ?? prevBody);
-              if (!descends && beforeBody !== newBody && newBody !== prevBody) {
-                // True concurrent conflicting edit: mark contested with deterministic groupId
-                const groupOps = [prevEdit.opId, op.opId].sort();
-                const cg = state.item.conflictGroupId ?? `cg_${hashHex(groupOps.join('|')).slice(0, 20)}`;
-                state.item.conflictGroupId = cg;
+              if (state.edge && edge && !sameObjectValue(state.edge, edge) && (edge.objectEntityId || edge.objectLiteral) && normalizeText(state.item.body) !== normalizeText(item.body)) {
+                const cg = state.item.conflictGroupId ?? 'cg_' + hashHex([...memOps].map((o) => o.opId).sort().slice(0, 4).join('|')).slice(0, 20);
                 state.item.maturity = 'contested';
-                conflicts.add(mid);
-                // Deterministic winner by HLC for stored body while contested label stays
-                if (compareHlc(op.hlc, prevEdit.hlc) > 0) state.item.body = newBody;
-                bodyEdits.push(op);
-                continue;
+                state.item.conflictGroupId = cg;
+              }
+              if (compareHlc(addHlc, state.item.hlc) > 0) {
+                state.item = { ...item, memoryId: mid, status: state.item.status, hlc: addHlc };
+              }
+              if (edge && !state.edge) state.edge = edge;
+            }
+            if (tombstoneActive) {
+              const isNewUserStatement = item.sourceKind === 'user_stated' && canRevive(op, false);
+              if (isNewUserStatement) {
+                tombstoneActive = false;
+                if (state.item.status === 'tombstoned') state.item.status = 'active';
+              } else {
+                state.item.status = 'tombstoned';
               }
             }
-            state.item.body = newBody;
+          } else if (op.opType === 'edit' || op.opType === 'update') {
+            if (!state) continue;
+            if (tombstoneActive && !descendsFromTomb(op)) continue;
+            const fields: Record<string, unknown> = {};
+            const afterObj = (p.after && typeof p.after === 'object' ? p.after : {}) as Record<string, unknown>;
+            for (const k of semanticKeys) {
+              if (afterObj[k] !== undefined) fields[k] = afterObj[k];
+            }
+            if (fields.body === undefined && (p.newBody !== undefined || p.body !== undefined)) {
+              fields.body = String(p.newBody ?? p.body);
+            }
+            if (Object.keys(fields).length === 0) continue;
+
+            const conflictFieldSet = new Set<string>();
+            let maxConflictPrevHlc = '';
+            for (const prev of semanticEdits) {
+              const descends = this.isCausalAncestor(prev.op.opId, op.opId, ancestorCache)
+                || (op.causalDeps ?? []).includes(prev.op.opId);
+              if (descends) continue;
+              for (const k of Object.keys(fields)) {
+                if (!(k in prev.fields)) continue;
+                const nextVal = fields[k];
+                const prevVal = prev.fields[k];
+                if (canonicalJsonStringify(nextVal) === canonicalJsonStringify(prevVal)) continue;
+                const beforeVal = (p.before as any)?.[k];
+                const sawPrev = beforeVal !== undefined && canonicalJsonStringify(beforeVal) === canonicalJsonStringify(prevVal);
+                if (sawPrev) continue;
+                conflictFieldSet.add(k);
+                if (!maxConflictPrevHlc || compareHlc(prev.op.hlc, maxConflictPrevHlc) > 0) maxConflictPrevHlc = prev.op.hlc;
+              }
+            }
+            if (conflictFieldSet.size > 0) {
+              const groupOps = [...new Set([...semanticEdits.map((e) => e.op.opId), op.opId])].sort();
+              const cg = state.item.conflictGroupId ?? 'cg_' + hashHex(groupOps.slice(0, 8).join('|')).slice(0, 20);
+              state.item.conflictGroupId = cg;
+              state.item.maturity = 'contested';
+              conflicts.add(mid);
+              const winsOverPrev = !maxConflictPrevHlc || compareHlc(op.hlc, maxConflictPrevHlc) > 0;
+              for (const [k, v] of Object.entries(fields)) {
+                if (!conflictFieldSet.has(k) || winsOverPrev) this.applyItemField(state.item, k, v);
+              }
+            } else {
+              for (const [k, v] of Object.entries(fields)) this.applyItemField(state.item, k, v);
+            }
             if (p.after?.rev != null) state.item.rev = Math.max(state.item.rev, Number(p.after.rev));
-            bodyEdits.push(op);
+            if (op.hlc && compareHlc(op.hlc, state.item.hlc) > 0) state.item.hlc = op.hlc;
+            semanticEdits.push({ op, fields });
           } else if (op.opType === 'reinforce') {
-            if (!state || tombstoneSeen) continue;
+            if (!state || (tombstoneActive && !descendsFromTomb(op))) continue;
             const after = p.after ?? {};
             if (after.lastReinforcedAt) state.item.lastReinforcedAt = String(after.lastReinforcedAt);
             if (after.provenance) state.item.provenance = { ...state.item.provenance, ...after.provenance };
           } else if (op.opType === 'promote') {
-            if (!state || tombstoneSeen) continue;
+            if (!state || (tombstoneActive && !descendsFromTomb(op))) continue;
             const after = p.after ?? {};
             state.item.maturity = 'confirmed';
             if (after.provenance) state.item.provenance = { ...state.item.provenance, ...after.provenance };
             if (after.lastReinforcedAt) state.item.lastReinforcedAt = String(after.lastReinforcedAt);
           } else if (op.opType === 'supersede') {
-            if (!state || tombstoneSeen) continue;
+            if (!state || (tombstoneActive && !descendsFromTomb(op))) continue;
             state.item.status = 'superseded';
             if (p.validTo || p.after?.validTo) state.item.validTo = String(p.validTo ?? p.after?.validTo);
           } else if (op.opType === 'tombstone') {
-            tombstoneSeen = true;
-            tombHlc = tombHlc || op.hlc;
+            tombstoneActive = true;
+            activeTombHlc = op.hlc || activeTombHlc;
+            activeTombOpId = op.opId;
+            if (!state && p.item) state = { item: this.coerceItem(p.item), edge: this.sanitizeRemoteEdge(p.edge, mid) };
             if (state) {
               state.item.status = 'tombstoned';
               state.item.rev += 1;
+              if (compareHlc(op.hlc, state.item.hlc) > 0) state.item.hlc = op.hlc;
             }
           } else if (op.opType === 'rollback') {
-            if (!tombstoneSeen && p.action === 'restore' && p.item) {
-              const restored = this.coerceItem(p.item);
+            if (p.action === 'tombstone') {
+              tombstoneActive = true;
+              activeTombHlc = op.hlc || activeTombHlc;
+              activeTombOpId = op.opId;
+              if (!state && p.item) state = { item: this.coerceItem(p.item), edge: this.sanitizeRemoteEdge(p.edge, mid) };
               if (state) {
-                state.item = { ...restored, memoryId: mid, rev: Math.max(state.item.rev, restored.rev) + 1, hlc: op.hlc };
-              } else {
-                state = { item: restored, edge: this.defaultEdgeFor(restored) };
+                state.item.status = 'tombstoned';
+                state.item.rev = Math.max(state.item.rev + 1, Number(p.after?.rev ?? 0) || 0);
+                if (compareHlc(op.hlc, state.item.hlc) > 0) state.item.hlc = op.hlc;
+              }
+            } else if (p.action === 'restore' || p.item) {
+              if (canRevive(op, true)) {
+                const cur = state as { item: MemoryItem; edge: MemoryEdge | null } | null;
+                const restored: MemoryItem | null = p.item
+                  ? this.coerceItem(p.item)
+                  : (cur ? this.coerceItem({ ...cur.item, ...((p.after as Record<string, unknown>) ?? {}) }) : null);
+                if (restored) {
+                  const restoredStatus: MemoryStatus = restored.status === 'tombstoned' ? 'tombstoned' : (restored.status ?? 'active');
+                  const restoredEdge: MemoryEdge | null = p.edge ? this.sanitizeRemoteEdge(p.edge, mid) : (cur?.edge ?? null);
+                  if (cur) {
+                    const nextItem: MemoryItem = {
+                      ...cur.item,
+                      ...restored,
+                      memoryId: mid,
+                      status: restoredStatus,
+                      rev: Math.max(cur.item.rev + 1, Number(restored.rev ?? 0) || 1),
+                      hlc: compareHlc(op.hlc, cur.item.hlc) >= 0 ? op.hlc : cur.item.hlc,
+                    };
+                    state = { item: nextItem, edge: restoredEdge ?? cur.edge };
+                  } else {
+                    state = { item: { ...restored, memoryId: mid, status: restoredStatus }, edge: restoredEdge };
+                  }
+                  if (restoredStatus !== 'tombstoned') tombstoneActive = false;
+                }
+              }
+            }
+          } else if (op.opType === 'restore') {
+            if (canRevive(op, true)) {
+              const cur = state as { item: MemoryItem; edge: MemoryEdge | null } | null;
+              const restored: MemoryItem | null = p.item ? this.coerceItem(p.item) : (cur ? this.coerceItem({ ...cur.item, ...((p.after as Record<string, unknown>) ?? {}) }) : null);
+              if (restored) {
+                const prevItem: MemoryItem | undefined = cur ? cur.item : undefined;
+                const nextState: { item: MemoryItem; edge: MemoryEdge | null } = {
+                  item: {
+                    ...(prevItem ?? restored),
+                    ...restored,
+                    memoryId: mid,
+                    status: restored.status === 'tombstoned' ? 'tombstoned' : 'active',
+                  } as MemoryItem,
+                  edge: cur?.edge ?? null,
+                };
+                state = nextState;
+                if (restored.status !== 'tombstoned') tombstoneActive = false;
               }
             }
           }
         }
 
-        // Ensure materialized row exists for tombstones that arrived before add or for ops on existing local rows
         if (!state) {
           const localRow = this.raw.prepare('SELECT * FROM memory_items WHERE memory_id=?').get(mid) as any;
           if (localRow) {
             state = { item: rowToItem(localRow), edge: null };
             const erow = this.raw.prepare('SELECT * FROM memory_edges WHERE memory_id=?').get(mid) as any;
-            state.edge = erow ? rowToEdge(erow) : this.defaultEdgeFor(state.item);
-          } else if (tombstoneSeen) {
+            state.edge = erow ? rowToEdge(erow) : null;
+          } else if (tombstoneActive) {
+            const tsIso = activeTombHlc && activeTombHlc.length >= 24 ? activeTombHlc.slice(0, 24) : nowIso();
             state = {
               item: {
                 memoryId: mid,
@@ -2102,7 +2465,7 @@ export class MemoryCore {
                 status: 'tombstoned',
                 sourceKind: 'user_stated',
                 confidence: 1,
-                validFrom: tombHlc ? (tombHlc.slice(0, 24)) : nowIso(),
+                validFrom: Number.isFinite(Date.parse(tsIso)) ? tsIso : nowIso(),
                 validTo: null,
                 recordedAt: nowIso(),
                 lastReinforcedAt: nowIso(),
@@ -2110,10 +2473,11 @@ export class MemoryCore {
                 sensitivity: 'normal',
                 scopeNamespace: 'personal',
                 rev: 1,
-                hlc: tombHlc || nowIso(),
-                attrs: {},
+                hlc: activeTombHlc || nowIso(),
+                attrs: { pending_edges: true },
                 provenance: {},
                 allowedPurposes: [],
+                pendingEdges: true,
                 epistemic: { sourceKind: 'user_stated', confidence: 1 },
                 scope: { aclNamespace: 'personal', sensitivity: 'normal', allowedPurposes: [] },
               },
@@ -2123,25 +2487,33 @@ export class MemoryCore {
         }
 
         if (state) {
-          // Permanent tombstone wins (anti-resurrection across partitions)
-          const tombNow = this.raw.prepare('SELECT * FROM memory_tombstones WHERE memory_id=?').get(mid) as any;
-          if (tombstoneSeen || tombNow) {
+          if (tombstoneActive) {
             state.item.status = 'tombstoned';
+          } else if (state.item.status === 'tombstoned') {
+            state.item.status = 'active';
           }
-          const edge = state.edge ?? this.defaultEdgeFor(state.item);
+          const hasRealEdge = Boolean(state.edge && state.edge.predicate && (state.edge.objectEntityId || state.edge.objectLiteral));
+          state.item.pendingEdges = !hasRealEdge;
+          if (!hasRealEdge) state.item.attrs = { ...state.item.attrs, pending_edges: true };
+          else if (state.item.attrs) {
+            state.item.attrs = { ...state.item.attrs };
+            delete state.item.attrs.pending_edges;
+          }
           const existingLocal = this.raw.prepare('SELECT * FROM memory_items WHERE memory_id=?').get(mid) as any;
           state.item.epistemic = { sourceKind: state.item.sourceKind, confidence: state.item.confidence };
           state.item.scope = { aclNamespace: state.item.scopeNamespace, sensitivity: state.item.sensitivity, allowedPurposes: state.item.allowedPurposes };
           state.item.subject = { type: state.item.subjectType, id: state.item.subjectId };
           if (existingLocal) this.updateItemRow(state.item);
           else this.insertItemRow(state.item);
-          this.upsertEdge({ ...edge, memoryId: mid });
+          if (state.edge) this.upsertEdge({ ...state.edge, memoryId: mid });
           this.syncFts(mid, state.item.body, state.item.status === 'tombstoned');
           this.raw.prepare('UPDATE memory_vectors SET rev=? WHERE memory_id=?').run(state.item.rev, mid);
-          if (state.item.status === 'tombstoned') {
+          if (tombstoneActive || state.item.status === 'tombstoned') {
             this.raw
-              .prepare('INSERT INTO memory_tombstones (memory_id, hlc, deleted_at, op_id) VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO NOTHING')
-              .run(mid, state.item.hlc || tombHlc || nowIso(), nowIso(), null);
+              .prepare('INSERT INTO memory_tombstones (memory_id, hlc, deleted_at, op_id) VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO UPDATE SET hlc=excluded.hlc, op_id=COALESCE(excluded.op_id, memory_tombstones.op_id)')
+              .run(mid, activeTombHlc || state.item.hlc || nowIso(), nowIso(), activeTombOpId);
+          } else {
+            this.raw.prepare('DELETE FROM memory_tombstones WHERE memory_id=?').run(mid);
           }
         }
       }
@@ -2152,15 +2524,38 @@ export class MemoryCore {
     return { applied: toInsert.length, skippedDuplicate, conflicts: [...conflicts].sort() };
   }
 
-  private defaultEdgeFor(item: MemoryItem): MemoryEdge {
+  private sanitizeRemoteEdge(rawEdge: any, memoryId: string): MemoryEdge | null {
+    if (!rawEdge || typeof rawEdge !== 'object') return null;
+    const predRaw = rawEdge.predicate;
+    if (predRaw == null) return null;
+    const check = validateOntologyPredicate(String(predRaw).toUpperCase(), this.extraPredicates);
+    if (!check.success) return null;
+    const objId = rawEdge.objectEntityId ?? rawEdge.object_entity_id ?? null;
+    const objLitRaw = rawEdge.objectLiteral ?? rawEdge.object_literal ?? null;
+    const objLit = objId ? null : (objLitRaw != null && String(objLitRaw).trim() !== '' ? String(objLitRaw) : null);
+    if (!objId && objLit == null) return null;
+    const subjectEntityId = String(rawEdge.subjectEntityId ?? rawEdge.subject_entity_id ?? '');
+    if (!subjectEntityId) return null;
     return {
-      memoryId: item.memoryId,
-      subjectEntityId: item.subjectId,
-      predicate: 'RELATED_TO',
-      objectEntityId: null,
-      objectLiteral: item.body.slice(0, 120) || ' ',
-      polarity: 'positive',
+      memoryId,
+      subjectEntityId,
+      predicate: check.value,
+      objectEntityId: objId ? String(objId) : null,
+      objectLiteral: objId ? null : objLit,
+      polarity: rawEdge.polarity === 'negative' || rawEdge.polarity === 'neutral' ? rawEdge.polarity : 'positive',
+      strength: rawEdge.strength ?? null,
+      qualifiersJson: rawEdge.qualifiersJson ?? rawEdge.qualifiers_json ?? (rawEdge.qualifiers ? JSON.stringify(rawEdge.qualifiers) : null),
     };
+  }
+
+  private applyItemField(item: MemoryItem, key: string, value: unknown): void {
+    if (key === 'attrs' && value && typeof value === 'object' && !Array.isArray(value)) {
+      item.attrs = { ...item.attrs, ...(value as Record<string, unknown>) };
+    } else if (key === 'supersedes' && Array.isArray(value)) {
+      item.supersedes = [...value];
+    } else {
+      (item as any)[key] = value;
+    }
   }
 
   private coerceEdge(rawEdge: any, memoryId: string): MemoryEdge {
@@ -2185,6 +2580,7 @@ export class MemoryCore {
     if (!item.subjectId && item.subject) item.subjectId = item.subject.id;
     item.attrs = item.attrs ?? {};
     item.provenance = item.provenance ?? {};
+    if (item.pendingEdges === undefined) item.pendingEdges = Boolean(item.attrs.pending_edges);
     item.supersedes = Array.isArray(item.supersedes) ? item.supersedes : [];
     item.allowedPurposes = Array.isArray(item.allowedPurposes) ? item.allowedPurposes : [];
     item.epistemic = item.epistemic ?? { sourceKind: item.sourceKind, confidence: item.confidence };
@@ -2271,6 +2667,99 @@ export class MemoryCore {
     return rows.map((r) => renderOne(rowToItem(r))).join('\n\n---\n\n');
   }
 
+  /** Memories whose extraction left no reliable triple (pending_edges=1), for background re-extraction. */
+  listPendingEdges(opts?: { namespace?: string; limit?: number }): MemoryItem[] {
+    const where = ['pending_edges = 1', "status = 'active'"];
+    const params: any[] = [];
+    if (opts?.namespace) { where.push('namespace=?'); params.push(opts.namespace); }
+    const limit = opts?.limit && opts.limit > 0 ? Math.min(1000, Math.floor(opts.limit)) : 200;
+    const rows = this.raw
+      .prepare(`SELECT * FROM memory_items WHERE ${where.join(' AND ')} ORDER BY recorded_at DESC LIMIT ?`)
+      .all(...params, limit) as any[];
+    return rows.map(rowToItem);
+  }
+
+  /** Build a structured Skill draft from experience memories (pure deterministic, no LLM). */
+  buildSkillDraft(source: string[] | MemoryItem[], opts?: Partial<SkillDraft>): SkillDraft {
+    const items: MemoryItem[] = [];
+    for (const entry of source ?? []) {
+      if (typeof entry === 'string') {
+        const found = this.getItem(entry);
+        if (found) items.push(found);
+      } else if (entry && typeof entry === 'object') {
+        items.push(entry);
+      }
+    }
+    const steps = items.map((it, i) => it.summary?.trim() || it.body.trim()).filter(Boolean).slice(0, 12);
+    const stepSummaries = steps.map((s, i) => `${i + 1}. ${s.replace(/\s+/g, ' ').slice(0, 200)}`);
+    const permSet = new Set<string>();
+    for (const it of items) {
+      const rp = it.attrs?.requiredPermissions ?? it.attrs?.permissions;
+      if (Array.isArray(rp)) for (const p of rp) permSet.add(String(p));
+    }
+    const topicTag = items.flatMap((it) => (Array.isArray(it.attrs?.tags) ? (it.attrs.tags as string[]) : [])).map(String);
+    const draft: SkillDraft = {
+      skillId: opts?.skillId,
+      name: opts?.name?.trim() || `经验提炼技能-${hashHex(items.map((i) => i.body).join('|')).slice(0, 8)}`,
+      description: opts?.description?.trim() || (items[0]?.summary?.trim() || items[0]?.body.trim().slice(0, 120) || '从经验记忆提炼的技能草稿'),
+      whenToUse: opts?.whenToUse?.trim() || (items[0]?.attrs?.whenToUse ? String(items[0].attrs.whenToUse) : (items[0] ? `处理与「${items[0].body.trim().slice(0, 32)}」相似的任务情境时` : '遇到同类经验场景时')),
+      inputContract: opts?.inputContract ?? {
+        type: 'object',
+        description: '调用输入契约（由经验来源提炼，供 Evolution 测试与打包确认）',
+        properties: {
+          goal: { type: 'string', description: '本次任务目标' },
+          context: { type: 'string', description: '必要上下文与输入素材引用' },
+        },
+        sourceMemoryIds: items.map((i) => i.memoryId),
+      },
+      stepsSummary: opts?.stepsSummary ?? stepSummaries,
+      version: opts?.version ?? '0.1.0',
+      entryObjectRef: opts?.entryObjectRef ?? '',
+      requiredPermissions: opts?.requiredPermissions ?? [...permSet],
+      tags: opts?.tags ?? uniq(['skill-draft', ...topicTag]),
+      sourceMemoryIds: opts?.sourceMemoryIds ?? items.map((i) => i.memoryId),
+    };
+    return draft;
+  }
+
+  /** One-shot helper for Evolution: distill experience memories into a SkillDraft and persist its index card. */
+  createSkillDraftCard(source: string[] | MemoryItem[], opts?: Partial<SkillDraft>): SkillIndexCard {
+    return this.recordSkillDraft(this.buildSkillDraft(source, opts));
+  }
+
+  /** Persist a Skill draft (with whenToUse, inputContract, stepsSummary) into MemoryCore's skill index cards. */
+  recordSkillDraft(draft: SkillDraft): SkillIndexCard {
+    if (!draft || !draft.name?.trim()) throw new PigException('PIG_INVALID_ARGUMENT', 'skill draft requires name');
+    const skillId = draft.skillId?.trim() || `skill_${hashHex(draft.name + ':' + draft.whenToUse).slice(0, 16)}`;
+    const stepText = Array.isArray(draft.stepsSummary)
+      ? draft.stepsSummary.join('；')
+      : (draft.stepsSummary ? String(draft.stepsSummary) : '');
+    const contractText = draft.inputContract !== undefined
+      ? (typeof draft.inputContract === 'string' ? draft.inputContract : JSON.stringify(draft.inputContract))
+      : '';
+    const fullDesc = [
+      draft.description?.trim() || draft.name.trim(),
+      contractText ? `输入契约：${contractText}` : '',
+      stepText ? `步骤概要：${stepText}` : '',
+    ].filter(Boolean).join('\n');
+    const metadata: Record<string, unknown> = { ...(draft.metadata ?? {}), status: 'draft' };
+    if (draft.sourceMemoryIds?.length) metadata.sourceMemoryIds = [...draft.sourceMemoryIds];
+    const card: SkillIndexCard = {
+      skillId,
+      name: draft.name.trim(),
+      description: fullDesc,
+      whenToUse: draft.whenToUse,
+      version: draft.version ?? '0.1.0',
+      entryObjectRef: draft.entryObjectRef ?? '',
+      requiredPermissions: draft.requiredPermissions ?? [],
+      tags: draft.tags ?? ['skill-draft'],
+      inputContract: draft.inputContract,
+      stepsSummary: draft.stepsSummary,
+      metadata,
+    };
+    return this.recordSkillIndexCard(card);
+  }
+
   recordSkillIndexCard(card: SkillIndexCard): SkillIndexCard {
     if (!card || !card.skillId) throw new PigException('PIG_INVALID_ARGUMENT', 'skill index card requires skillId');
     const norm: SkillIndexCard = {
@@ -2284,21 +2773,28 @@ export class MemoryCore {
       successCount: Number(card.successCount ?? 0),
       failCount: Number(card.failCount ?? 0),
       tags: Array.isArray(card.tags) ? card.tags : [],
+      inputContract: card.inputContract,
+      stepsSummary: card.stepsSummary,
+      metadata: card.metadata,
     };
     const now = nowIso();
+    const metadata: Record<string, unknown> = { ...(card.metadata ?? {}) };
+    if (card.inputContract !== undefined) metadata.inputContract = card.inputContract;
+    if (card.stepsSummary !== undefined) metadata.stepsSummary = card.stepsSummary;
     this.db.tx(() => {
-      const existing = this.raw.prepare('SELECT success_count, fail_count FROM skill_index_cards WHERE skill_id=?').get(norm.skillId) as any;
+      const existing = this.raw.prepare('SELECT success_count, fail_count, metadata_json FROM skill_index_cards WHERE skill_id=?').get(norm.skillId) as any;
       const sc = existing ? Number(existing.success_count) : norm.successCount!;
       const fc = existing ? Number(existing.fail_count) : norm.failCount!;
+      const prevMeta = existing ? safeJsonParse<Record<string, unknown>>(existing.metadata_json, {}) : {};
       this.raw
         .prepare(
           `INSERT INTO skill_index_cards
-            (skill_id, name, description, when_to_use, version, entry_object_ref, required_permissions_json, success_count, fail_count, tags_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (skill_id, name, description, when_to_use, version, entry_object_ref, required_permissions_json, success_count, fail_count, tags_json, created_at, updated_at, metadata_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(skill_id) DO UPDATE SET
              name=excluded.name, description=excluded.description, when_to_use=excluded.when_to_use, version=excluded.version,
              entry_object_ref=excluded.entry_object_ref, required_permissions_json=excluded.required_permissions_json,
-             tags_json=excluded.tags_json, updated_at=excluded.updated_at`,
+             tags_json=excluded.tags_json, updated_at=excluded.updated_at, metadata_json=excluded.metadata_json`,
         )
         .run(
           norm.skillId,
@@ -2313,13 +2809,15 @@ export class MemoryCore {
           JSON.stringify(norm.tags ?? []),
           now,
           now,
+          JSON.stringify({ ...prevMeta, ...metadata }),
         );
     });
     return this.getSkillCard(norm.skillId)!;
   }
 
   private rowToSkillCard(r: any): SkillIndexCard {
-    return {
+    const metadata = safeJsonParse<Record<string, unknown>>(r.metadata_json, {});
+    const card: SkillIndexCard = {
       skillId: String(r.skill_id),
       name: String(r.name),
       description: String(r.description ?? ''),
@@ -2331,6 +2829,10 @@ export class MemoryCore {
       failCount: Number(r.fail_count ?? 0),
       tags: safeJsonParse<string[]>(r.tags_json, []),
     };
+    if (metadata && Object.keys(metadata).length > 0) card.metadata = metadata;
+    if (metadata?.inputContract !== undefined) card.inputContract = metadata.inputContract as SkillIndexCard['inputContract'];
+    if (metadata?.stepsSummary !== undefined) card.stepsSummary = metadata.stepsSummary as SkillIndexCard['stepsSummary'];
+    return card;
   }
 
   getSkillCard(skillId: string): SkillIndexCard | null {
@@ -2338,7 +2840,7 @@ export class MemoryCore {
     return row ? this.rowToSkillCard(row) : null;
   }
 
-  skillListCandidates(q?: { keywords?: string[]; contextSummary?: string; tags?: string[]; limit?: number } | string): Array<SkillIndexCard & { score?: number }> {
+  skillListCandidates(q?: { keywords?: string[]; contextSummary?: string; tags?: string[]; limit?: number } | string): Array<SkillIndexCard & { score?: number; successRate?: number }> {
     const opts = typeof q === 'string' ? { contextSummary: q } : (q ?? {});
     const keywordTerms = [
       ...(Array.isArray(opts.keywords) ? opts.keywords : []),
@@ -2347,7 +2849,7 @@ export class MemoryCore {
     const tagFilter = (opts.tags ?? []).map((t) => t.toLowerCase());
 
     const rows = this.raw.prepare('SELECT * FROM skill_index_cards').all() as any[];
-    const scored: Array<SkillIndexCard & { score?: number }> = [];
+    const scored: Array<SkillIndexCard & { score?: number; successRate?: number; relevanceScore?: number }> = [];
     for (const r of rows) {
       const card = this.rowToSkillCard(r);
       const hay = `${card.name} ${card.description} ${card.whenToUse} ${card.skillId} ${(card.tags ?? []).join(' ')}`.toLowerCase();
@@ -2363,23 +2865,45 @@ export class MemoryCore {
         if ((card.tags ?? []).some((t) => t.toLowerCase() === tag)) score += 4;
       }
       if (score <= 0) continue;
-      scored.push({ ...card, score });
+      const sc = card.successCount ?? 0;
+      const fc = card.failCount ?? 0;
+      // Laplace-smoothed success rate (0.5 prior on 0 outcomes); real outcomes rank higher.
+      const successRate = (sc + 1) / (sc + fc + 2);
+      const combinedScore = score * (0.5 + successRate);
+      scored.push({ ...card, score: Number(combinedScore.toFixed(6)), relevanceScore: score, successRate: Number(successRate.toFixed(4)) });
     }
     scored.sort((a, b) => {
       if ((b.score ?? 0) !== (a.score ?? 0)) return (b.score ?? 0) - (a.score ?? 0);
-      const sa = (a.successCount ?? 0) - (a.failCount ?? 0);
-      const sb = (b.successCount ?? 0) - (b.failCount ?? 0);
-      return sb - sa || (a.skillId < b.skillId ? -1 : 1);
+      if ((b.successRate ?? 0.5) !== (a.successRate ?? 0.5)) return (b.successRate ?? 0.5) - (a.successRate ?? 0.5);
+      return (a.skillId < b.skillId ? -1 : 1);
     });
-    return scored.slice(0, opts.limit && opts.limit > 0 ? opts.limit : 10);
+    return scored.slice(0, opts.limit && opts.limit > 0 ? opts.limit : 10).map(({ relevanceScore, ...rest }) => {
+      void relevanceScore;
+      return rest;
+    });
   }
 
-  recordSkillOutcome(skillId: string, ok: boolean): SkillIndexCard | null {
+  recordSkillOutcome(skillId: string, ok: boolean, meta?: Record<string, unknown>): SkillIndexCard | null {
+    if (!skillId) throw new PigException('PIG_INVALID_ARGUMENT', 'recordSkillOutcome requires skillId');
     this.db.tx(() => {
+      const existing = this.raw.prepare('SELECT metadata_json FROM skill_index_cards WHERE skill_id=?').get(skillId) as any;
+      if (!existing) {
+        // Never silently drop outcomes even when card row is missing (e.g. outcome arrives before index sync).
+        this.raw
+          .prepare(`INSERT INTO skill_index_cards (skill_id, name, description, when_to_use, version, entry_object_ref, required_permissions_json, success_count, fail_count, tags_json, created_at, updated_at, metadata_json)
+                    VALUES (?, ?, '', '', '0.0.0', '', '[]', 0, 0, '[]', ?, ?, '{}')`)
+          .run(skillId, skillId, nowIso(), nowIso());
+      }
       if (ok) {
         this.raw.prepare('UPDATE skill_index_cards SET success_count=success_count+1, updated_at=? WHERE skill_id=?').run(nowIso(), skillId);
       } else {
         this.raw.prepare('UPDATE skill_index_cards SET fail_count=fail_count+1, updated_at=? WHERE skill_id=?').run(nowIso(), skillId);
+      }
+      if (meta && Object.keys(meta).length > 0) {
+        const prevMeta = existing ? safeJsonParse<Record<string, unknown>>(existing.metadata_json, {}) : {};
+        const lastOutcome = { ok, at: nowIso(), ...meta };
+        const outcomes = Array.isArray(prevMeta.recentOutcomes) ? [...prevMeta.recentOutcomes, lastOutcome].slice(-20) : [lastOutcome];
+        this.raw.prepare('UPDATE skill_index_cards SET metadata_json=? WHERE skill_id=?').run(JSON.stringify({ ...prevMeta, recentOutcomes: outcomes }), skillId);
       }
     });
     return this.getSkillCard(skillId);

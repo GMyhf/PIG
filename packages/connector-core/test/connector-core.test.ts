@@ -326,7 +326,9 @@ describe('WasmSandbox & PackageVerifier', () => {
 
       // canAutoInstall matrix
       expect(verifier.canAutoInstall({ trustTier: 'Official', sandboxTier: 'N', oldPermissions: ['a'], newPermissions: ['a'] }).ok).toBe(true);
-      expect(verifier.canAutoInstall({ trustTier: 'Community', sandboxTier: 'W', oldPermissions: [], newPermissions: [] }).ok).toBe(true);
+      expect(verifier.canAutoInstall({ trustTier: 'Community', sandboxTier: 'W', oldPermissions: [], newPermissions: [], tofuTrusted: true }).ok).toBe(true);
+      // Untrusted Community (tofuTrusted undefined or false) must NOT be auto-approved.
+      expect(verifier.canAutoInstall({ trustTier: 'Community', sandboxTier: 'W', oldPermissions: [], newPermissions: [] }).ok).toBe(false);
       const tierP = verifier.canAutoInstall({ trustTier: 'Official', sandboxTier: 'P', newPermissions: [] });
       expect(tierP.ok).toBe(false);
       const aiGen = verifier.canAutoInstall({ trustTier: 'AI Generated', sandboxTier: 'N', newPermissions: [] });

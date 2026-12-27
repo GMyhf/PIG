@@ -67,20 +67,39 @@ class PowerTelemetryBridge(private val context: Context) {
         """.trimIndent()
     }
 
-    fun reportAsync(endpointUrl: String, nodeId: String, onDone: (Boolean) -> Unit = {}) {
+    /**
+     * 异步上报电源快照到 `<endpointUrl>/v1/energy/report`。
+     * 安全边界：endpointUrl 为空时直接返回不上报；不硬编码任何 Bearer token，
+     * 仅在调用方显式传入非空 bearerToken 时附带 Authorization 头。
+     */
+    @JvmOverloads
+    fun reportAsync(
+        endpointUrl: String,
+        nodeId: String,
+        bearerToken: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        if (endpointUrl.isBlank()) {
+            onDone(false)
+            return
+        }
         thread(name = "pig-power-report", isDaemon = true) {
             val ok = try {
                 val nowMs = System.currentTimeMillis()
                 val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
                 fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
                 val json = collectSnapshotJson(nodeId, fmt.format(nowMs), fmt.format(nowMs + 60_000))
-                val conn = URL(endpointUrl.trimEnd('/') + "/v1/energy/report").openConnection() as HttpURLConnection
+                val base = if (endpointUrl.endsWith("/v1/energy/report")) endpointUrl.removeSuffix("/") else endpointUrl.trimEnd('/') + "/v1/energy/report"
+                val conn = URL(base).openConnection() as HttpURLConnection
                 try {
                     conn.requestMethod = "POST"
                     conn.connectTimeout = 4000
                     conn.readTimeout = 4000
                     conn.doOutput = true
                     conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (bearerToken.isNotBlank()) {
+                        conn.setRequestProperty("Authorization", "Bearer $bearerToken")
+                    }
                     conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                     conn.responseCode in 200..299
                 } finally {

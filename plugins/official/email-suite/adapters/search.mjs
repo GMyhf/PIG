@@ -27,19 +27,28 @@ export async function run(input = {}, ctx = {}) {
   const res = await fetchImapMessages({
     host: c.host,
     port: c.imapPort,
-    secure: c.secure,
+    secure: c.imapSecure,
     user: c.user,
     pass: c.pass,
     limit: Math.max(limit, Number(input.fetchLimit || 50)),
     query,
     searchAll: Boolean(input.searchAll ?? true),
     since: input.since || '',
+    sinceUid: input.sinceUid ?? cfg.sinceUid,
+    uidValidity: input.uidValidity ?? cfg.uidValidity,
+    allowPlaintextAuth: c.allowPlaintextAuth,
+    requireStarttls: c.requireStarttls,
+    rejectUnauthorized: c.rejectUnauthorizedImap,
     timeoutMs: Number(input.timeoutMs || cfg.timeoutMs || 20000),
   });
   return {
     ok: true,
     sourceMode: 'live_imap',
     total: res.total,
+    uidValidity: res.uidValidity,
+    uidNext: res.uidNext,
+    maxUid: res.maxUid,
+    uidValidityChanged: res.uidValidityChanged,
     items: res.items.slice(0, limit),
   };
 }

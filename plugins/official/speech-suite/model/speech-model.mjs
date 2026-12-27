@@ -17,9 +17,48 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { splitWavBufferBySilence } from './wav-utils.mjs';
+import { splitWavBufferBySilence, concatWavPcm16 } from './wav-utils.mjs';
 
-export { splitWavBufferBySilence };
+export { splitWavBufferBySilence, concatWavPcm16 };
+
+/**
+ * 将长文本按句号/问号/逗号等自然停顿切成多段（每段不超过 maxChars，默认 450 字，低于底层 600 字截断阈值）。
+ * 切片为连续区间切割，segments.join('') === text.trim()（不丢字）。
+ */
+export function splitTtsText(text, maxChars = 450) {
+  const s = String(text ?? '').trim();
+  const limit = Math.max(1, Math.floor(Number(maxChars) || 450));
+  if (!s) return [];
+  if (s.length <= limit) return [s];
+  const segments = [];
+  let pos = 0;
+  while (pos < s.length) {
+    const remaining = s.length - pos;
+    if (remaining <= limit) {
+      segments.push(s.slice(pos));
+      break;
+    }
+    let cut = pos + limit;
+    const windowStr = s.slice(pos, cut);
+    let best = -1;
+    for (const m of windowStr.matchAll(/[。！？!?；;\n]/g)) best = m.index + 1;
+    if (best >= Math.floor(limit * 0.4)) {
+      cut = pos + best;
+    } else {
+      let comma = -1;
+      for (const m of windowStr.matchAll(/[，,、：:]/g)) comma = m.index + 1;
+      if (comma >= Math.floor(limit * 0.4)) {
+        cut = pos + comma;
+      } else {
+        const lastSpace = windowStr.lastIndexOf(' ');
+        if (lastSpace >= Math.floor(limit * 0.7)) cut = pos + lastSpace + 1;
+      }
+    }
+    segments.push(s.slice(pos, cut));
+    pos = cut;
+  }
+  return segments;
+}
 
 export const modelStats = { createdCount: 0 };
 
@@ -193,15 +232,13 @@ export async function createModel(init = {}) {
     return { text: text.trim(), raw };
   }
 
-  async function tts(text) {
-    const content = String(text ?? '').trim();
-    if (!content) return { audioBase64: null, ttsUnavailable: true, reason: 'empty_text' };
+  async function synthesizeOne(chunkText) {
     let cfg = {};
     try { cfg = (await getConfig()) || {}; } catch { cfg = {}; }
 
     if (typeof services.ttsSynthesize === 'function') {
       try {
-        const r = await services.ttsSynthesize(content, { voiceRegex: cfg.ttsVoiceRegex, format: 'wav' });
+        const r = await services.ttsSynthesize(chunkText, { voiceRegex: cfg.ttsVoiceRegex, format: 'wav' });
         if (typeof r === 'string' && r) return { audioBase64: r, format: 'wav', engine: 'service' };
         if (r && r.audioBase64) return { audioBase64: r.audioBase64, format: r.format || 'wav', engine: r.engine || 'service' };
         return { audioBase64: null, ttsUnavailable: true, reason: r?.reason || 'ttsSynthesize returned no audio' };
@@ -216,11 +253,49 @@ export async function createModel(init = {}) {
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pig-tts-model-'));
     try {
-      return await synthesizeWithWindowsSapi(content, cfg.ttsVoiceRegex || 'Chinese|Huihui|Yaoyao|zh-CN', tmpDir);
+      return await synthesizeWithWindowsSapi(chunkText, cfg.ttsVoiceRegex || 'Chinese|Huihui|Yaoyao|zh-CN', tmpDir);
     } catch (err) {
       return { audioBase64: null, ttsUnavailable: true, reason: String(err?.message || err) };
     } finally {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+
+  async function tts(text) {
+    const content = String(text ?? '').trim();
+    if (!content) return { audioBase64: null, ttsUnavailable: true, reason: 'empty_text' };
+    const chunks = splitTtsText(content, 450);
+    if (chunks.length <= 1) {
+      return synthesizeOne(content);
+    }
+    // 长文本分段调用底层 TTS（每段 ≤450 字，避开底层 600 字截断），再拼接为单个合法 RIFF WAV。
+    const bufs = [];
+    let engine = 'sapi';
+    for (let i = 0; i < chunks.length; i++) {
+      const r = await synthesizeOne(chunks[i]);
+      if (r?.ttsUnavailable || !r?.audioBase64) {
+        return {
+          audioBase64: null,
+          format: 'wav',
+          ttsUnavailable: true,
+          reason: `TTS 第 ${i + 1}/${chunks.length} 段合成失败：${r?.reason || 'no audio'}`,
+          failedSegmentIndex: i,
+          totalSegments: chunks.length,
+        };
+      }
+      engine = r.engine || engine;
+      bufs.push(Buffer.from(r.audioBase64, 'base64'));
+    }
+    try {
+      const merged = concatWavPcm16(bufs);
+      return { audioBase64: merged.toString('base64'), format: 'wav', engine, segmentsCount: chunks.length, ttsUnavailable: false };
+    } catch (err) {
+      return {
+        audioBase64: null,
+        format: 'wav',
+        ttsUnavailable: true,
+        reason: `TTS 分段 WAV 拼接失败：${String(err?.message || err)}`,
+      };
     }
   }
 

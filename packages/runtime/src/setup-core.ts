@@ -7,10 +7,21 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
 export interface EnvCheckItem { name: string; ok: boolean; detail: string }
-export interface EnvCheckReport { ok: boolean; nodeVersion: string; platform: string; arch: string; checks: EnvCheckItem[] }
+export interface EnvCheckReport {
+  ok: boolean;
+  nodeVersion: string;
+  platform: string;
+  arch: string;
+  checks: EnvCheckItem[];
+  libc?: string;
+  vaultProtection?: Record<string, unknown> | null;
+  cedarWasm?: boolean;
+  platformProfile?: Record<string, unknown>;
+}
 
 export interface VaultIdentity {
   publicKeyPem: string;
@@ -182,13 +193,19 @@ export class SetupCore {
     if (typeof cfg.nodeIdentityCredentialRef === 'string' && cfg.nodeIdentityCredentialRef.trim()) {
       identityRef = cfg.nodeIdentityCredentialRef.trim();
     }
+    const lifeCfg = ((cfg.life as Record<string, unknown>) || {});
+    const deployCfg = ((cfg.deployment as Record<string, unknown>) || {});
+    const quietHours = (cfg.quietHours as { start: string; end: string }) || (lifeCfg.quietHours as { start: string; end: string }) || { start: '23:00', end: '08:00' };
+    const energyMode = String(cfg.energyMode || deployCfg.energyMode || 'Balanced');
     const merged = {
       nodeId: (cfg.nodeId as string) || this.nodeId || `node_${crypto.randomBytes(6).toString('hex')}`,
       version: 1,
       listen: { host: '127.0.0.1', port: 17890, ...((cfg.listen as object) || {}) },
       nodeIdentityCredentialRef: identityRef,
-      deployment: { reservePercent: 0.2, energyMode: 'Balanced', ...((cfg.deployment as object) || {}) },
-      life: { quietHours: { start: '23:00', end: '08:00' }, maxProactivePerHour: 4, ...((cfg.life as object) || {}) },
+      quietHours,
+      energyMode,
+      deployment: { reservePercent: 0.2, ...deployCfg, energyMode },
+      life: { maxProactivePerHour: 4, ...lifeCfg, quietHours },
       providers: Array.isArray(cfg.providers) ? cfg.providers : [],
       peers: Array.isArray(cfg.peers) ? cfg.peers : [],
     };
@@ -206,10 +223,44 @@ export class SetupCore {
     return { ok: true, dataDir: dir, configPath: cfgPath, nodeId: merged.nodeId, identityCredentialRef: identityRef, autostart };
   }
 
-  installAutostart(opts: { dataDir: string; nodeExe?: string; cliPath?: string; apply?: boolean }): Record<string, unknown> {
+  private resolveAutostartCliPath(explicit?: string): string {
+    if (explicit && explicit.trim()) return path.resolve(explicit);
+    const isCliScript = (p: unknown): p is string => {
+      if (typeof p !== 'string' || !p.trim()) return false;
+      const base = path.basename(p).toLowerCase();
+      if (base.startsWith('vitest') || p.includes(`${path.sep}vitest${path.sep}`)) return false;
+      if (!/^[\w-]*cli\.(?:mjs|cjs|js)$/.test(base)) return false;
+      try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+    };
+    if (isCliScript(process.argv[1])) return path.resolve(process.argv[1]);
+    const candidates = [
+      path.resolve(process.cwd(), 'apps/cli/dist/cli.mjs'),
+      path.resolve(process.cwd(), 'apps/cli/dist/cli.js'),
+    ];
+    for (const c of candidates) {
+      try { if (fs.existsSync(c)) return c; } catch { /* ignore */ }
+    }
+    return candidates[0];
+  }
+
+  private resolveAutostartPort(dataDir: string, explicit?: number): number {
+    if (typeof explicit === 'number' && Number.isInteger(explicit) && explicit > 0 && explicit <= 65535) return explicit;
+    try {
+      const cfgPath = path.join(path.resolve(dataDir), 'pig.config.json');
+      if (fs.existsSync(cfgPath)) {
+        const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        const p = Number(cfg?.listen?.port);
+        if (Number.isInteger(p) && p > 0 && p <= 65535) return p;
+      }
+    } catch { /* fallback default fixed port */ }
+    return 17890;
+  }
+
+  installAutostart(opts: { dataDir: string; nodeExe?: string; cliPath?: string; apply?: boolean; port?: number }): Record<string, unknown> {
     const nodeExe = opts.nodeExe || process.execPath;
-    const cliPath = opts.cliPath || path.resolve(process.cwd(), 'apps/cli/dist/cli.js');
-    const startCmd = `"${nodeExe}" "${cliPath}" start --dir "${path.resolve(opts.dataDir)}"`;
+    const cliPath = this.resolveAutostartCliPath(opts.cliPath);
+    const port = this.resolveAutostartPort(opts.dataDir, opts.port);
+    const startCmd = `"${nodeExe}" "${cliPath}" start --dir "${path.resolve(opts.dataDir)}" --port ${port}`;
     if (process.platform === 'win32') {
       const regArgs = ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'PIGGrid', '/t', 'REG_SZ', '/d', startCmd, '/f'];
       if (opts.apply) {
@@ -255,7 +306,7 @@ export class SetupCore {
       const plistDir = path.join(os.homedir(), 'Library', 'LaunchAgents');
       const plistPath = path.join(plistDir, `${label}.plist`);
       const escapeXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const args = [nodeExe, cliPath, 'start', '--dir', path.resolve(opts.dataDir)];
+      const args = [nodeExe, cliPath, 'start', '--dir', path.resolve(opts.dataDir), '--port', String(port)];
       const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n  <key>Label</key>\n  <string>${label}</string>\n  <key>ProgramArguments</key>\n  <array>\n${args.map(a => `    <string>${escapeXml(a)}</string>`).join('\n')}\n  </array>\n  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <true/>\n</dict>\n</plist>\n`;
       if (opts.apply) {
         fs.mkdirSync(plistDir, { recursive: true });
@@ -334,12 +385,88 @@ export class SetupCore {
     }
     checks.push({ name: 'adb', ok: adbOk, detail: adbDetail || 'adb not available' });
 
+    // Cedar WASM 可用性真实探测（PolicyEngine 直接依赖 @cedar-policy/cedar-wasm/nodejs isAuthorized）。
+    let cedarWasmOk = false;
+    let cedarWasmDetail = '';
+    try {
+      const req = createRequire(import.meta.url);
+      const cedar = req('@cedar-policy/cedar-wasm/nodejs') as { isAuthorized?: (input: unknown) => { type?: string; response?: { decision?: string } } };
+      if (typeof cedar?.isAuthorized !== 'function') {
+        cedarWasmDetail = 'cedar-wasm module loaded but isAuthorized missing';
+      } else {
+        const probe = cedar.isAuthorized({
+          principal: { type: 'User', id: 'env-probe' },
+          action: { type: 'Action', id: 'read' },
+          resource: { type: 'PigResource', id: 'env-probe' },
+          context: {},
+          policies: { staticPolicies: { probe_permit: 'permit(principal, action, resource);' } },
+          entities: [],
+        });
+        cedarWasmOk = probe?.type === 'success' && probe.response?.decision === 'allow';
+        cedarWasmDetail = cedarWasmOk
+          ? `cedar-wasm isAuthorized ok (decision=${probe.response?.decision})`
+          : `cedar-wasm probe unexpected result: ${JSON.stringify(probe).slice(0, 200)}`;
+      }
+    } catch (e) {
+      cedarWasmDetail = `cedar-wasm load/probe failed: ${(e as Error)?.message || String(e)}`;
+    }
+    checks.push({ name: 'cedar_wasm', ok: cedarWasmOk, detail: cedarWasmDetail });
+
+    // libc 探测：不调用 process.report.getReport()（在 Windows 打开子进程句柄较多时遍历 libuv handles 会同步阻塞数十秒）；
+    // Linux 直接探测 musl loader / glibc 库文件或 ldd --version（1.5s 超时上限），其余平台按运行时如实标注。
+    let libc = '';
+    if (process.platform === 'linux') {
+      try {
+        const libEntries = fs.readdirSync('/lib');
+        const muslFiles = libEntries.filter((f) => f.startsWith('ld-musl-'));
+        if (muslFiles.length > 0) libc = 'musl';
+      } catch { /* ignore */ }
+      if (!libc) {
+        try {
+          const glibcPaths = ['/lib/x86_64-linux-gnu/libc.so.6', '/lib/aarch64-linux-gnu/libc.so.6', '/lib64/libc.so.6', '/usr/lib/libc.so.6'];
+          if (glibcPaths.some((p) => fs.existsSync(p))) libc = 'glibc';
+        } catch { /* ignore */ }
+      }
+      if (!libc) {
+        try {
+          const r = spawnSync('ldd', ['--version'], { encoding: 'utf8', timeout: 1500, windowsHide: true });
+          const first = String(r.stdout || r.stderr || '').split('\n')[0].trim();
+          libc = first ? first.slice(0, 80) : 'linux-unknown-libc';
+        } catch { libc = 'linux-unknown-libc'; }
+      }
+    } else {
+      libc = process.platform === 'win32' ? 'win32-ucrt/msvc' : process.platform === 'darwin' ? 'darwin-libsystem' : process.platform;
+    }
+    checks.push({ name: 'libc', ok: true, detail: libc });
+
+    let vaultProtectionInfo: Record<string, unknown> | null = null;
+    try {
+      const v = this.vault as { vaultProtection?: () => Record<string, unknown>; getProtectionMeta?: () => Record<string, unknown> } | undefined;
+      if (v && typeof v.vaultProtection === 'function') vaultProtectionInfo = v.vaultProtection();
+      else if (v && typeof v.getProtectionMeta === 'function') vaultProtectionInfo = v.getProtectionMeta();
+    } catch { vaultProtectionInfo = null; }
+
+    const platformProfile = {
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+      libc,
+      vaultProtection: vaultProtectionInfo,
+      cedarWasm: cedarWasmOk,
+      termuxSignatureMatch: isTermux ? 'unverified_requires_apk_cert_check' : null,
+      testedAccelerators: [],
+    };
+
     return {
       ok: checks.every(c => c.ok || OPTIONAL_ENV_CHECKS.has(c.name)),
       nodeVersion: process.version,
       platform: process.platform,
       arch: process.arch,
       checks,
+      libc,
+      vaultProtection: vaultProtectionInfo,
+      cedarWasm: cedarWasmOk,
+      platformProfile,
     };
   }
 

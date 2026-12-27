@@ -217,6 +217,9 @@ export class RemoteCore {
   readonly publicKeyPem: string;
   readonly privateKeyPem: string;
   private readonly strictReplay: boolean;
+  private readonly onPeersChanged?: (peers: PairedPeer[]) => void;
+  /** 端点可达性探测缓存（endpoint -> { ok, checkedAt }），供 resolveEndpoint 优选可达地址。 */
+  private readonly endpointHealth = new Map<string, { ok: boolean; checkedAt: number }>();
 
   constructor(opts: {
     nodeId: string;
@@ -225,11 +228,13 @@ export class RemoteCore {
     dataDir?: string;
     db?: SqliteDb;
     strictReplay?: boolean;
+    onPeersChanged?: (peers: PairedPeer[]) => void;
   }) {
     this.nodeId = opts.nodeId;
     this.publicKeyPem = opts.publicKeyPem;
     this.privateKeyPem = opts.privateKeyPem;
     this.strictReplay = opts.strictReplay !== false;
+    this.onPeersChanged = opts.onPeersChanged;
     if (opts.db) {
       this.db = opts.db;
       this.ownsDb = false;
@@ -286,7 +291,28 @@ export class RemoteCore {
           CREATE INDEX IF NOT EXISTS idx_used_nonces_expires ON used_nonces(expires_at);
         `,
       },
+      {
+        version: baseVer + 2,
+        name: 'remote_core_pending_sas_and_endpoint_hints',
+        sql: `
+          ALTER TABLE pairing_sessions ADD COLUMN peer_endpoints TEXT;
+          ALTER TABLE pairing_sessions ADD COLUMN peer_session_id TEXT;
+          CREATE INDEX IF NOT EXISTS idx_pairing_sessions_peer_session ON pairing_sessions(peer_session_id);
+          CREATE TABLE IF NOT EXISTS remote_endpoint_hints (
+            node_id TEXT NOT NULL,
+            endpoint TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual',
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (node_id, endpoint)
+          );
+        `,
+      },
     ]);
+  }
+
+  private notifyPeersChanged(): void {
+    if (!this.onPeersChanged) return;
+    try { this.onPeersChanged(this.getPeers()); } catch { /* listener errors never break DB writes */ }
   }
 
   getFingerprint(publicKeyPem = this.publicKeyPem): string {
@@ -434,13 +460,16 @@ export class RemoteCore {
       ts,
     };
     const ackSignature = ed25519SignHex(this.privateKeyPem, ackSignPayload(ackFields));
+    const autoTrust = opts?.autoTrust === true;
+    const peerEndpoints = [...(opts?.endpoints ?? hello.endpoints ?? [])];
     const bSession = this.createSessionRecord(sasCode);
+    // 默认 autoTrust=false：仅暂存待确认对端证明，不写入互信库；verified 表示 SAS 是否已被用户确认。
     this.db.raw
-      .prepare('UPDATE pairing_sessions SET verified=1, used=1, challenge=?, remote_challenge=?, peer_node_id=?, peer_pub_key=? WHERE session_id=?')
-      .run(challenge, hello.challenge, hello.nodeId, hello.pubKeyPem, bSession.sessionId);
+      .prepare('UPDATE pairing_sessions SET verified=?, used=1, challenge=?, remote_challenge=?, peer_node_id=?, peer_pub_key=?, peer_endpoints=?, peer_session_id=? WHERE session_id=?')
+      .run(autoTrust ? 1 : 0, challenge, hello.challenge, hello.nodeId, hello.pubKeyPem, JSON.stringify(peerEndpoints), hello.sessionId, bSession.sessionId);
 
-    if (opts?.autoTrust !== false) {
-      this.upsertPeer(hello.nodeId, hello.pubKeyPem, opts?.endpoints ?? hello.endpoints ?? [], true);
+    if (autoTrust) {
+      this.upsertPeer(hello.nodeId, hello.pubKeyPem, peerEndpoints, true);
     }
 
     return {
@@ -453,12 +482,18 @@ export class RemoteCore {
     };
   }
 
-  /** Initiator step 3: verify ack signature, challenge binding, SAS match, expiry, attempts and one-time use. */
+  /**
+   * Initiator step 3: verify ack signature, challenge binding, SAS match, expiry, attempts and one-time use.
+   * 默认仅完成证明校验并暂存待 SAS 确认（不写互信库）；显式 `autoTrust:true` 走受控自动互信测试路径。
+   */
   completePairing(
     ackOrSessionId: PairingAck | string,
-    maybeAck?: PairingAck,
-  ): { ok: true; peer: PairedPeer; sasCode: string; sessionId: string } {
-    const ack = (typeof ackOrSessionId === 'string' ? maybeAck : ackOrSessionId) as PairingAck;
+    maybeAck?: PairingAck | { autoTrust?: boolean },
+    opts?: { autoTrust?: boolean },
+  ): { ok: true; peer: PairedPeer; sasCode: string; sessionId: string; pendingConfirmation?: boolean; sasVerified?: boolean } {
+    const isOptsOnly = maybeAck !== undefined && !('sasCode' in maybeAck) && !('pubKeyPem' in maybeAck);
+    const effOpts = (isOptsOnly ? maybeAck : opts) as { autoTrust?: boolean } | undefined;
+    const ack = (typeof ackOrSessionId === 'string' ? (isOptsOnly ? undefined : maybeAck) : ackOrSessionId) as PairingAck;
     const sessionIdHint = typeof ackOrSessionId === 'string' ? ackOrSessionId : ack?.sessionId;
     if (!ack || typeof ack !== 'object') throw new PigException('PIG_INVALID_ARGUMENT', 'Pairing ack is required');
 
@@ -515,11 +550,86 @@ export class RemoteCore {
       failAttempt('Ack signature invalid: peer did not sign challenge/SAS payload with matching private key');
     }
 
-    const peer = this.upsertPeer(ack.nodeId, ack.pubKeyPem, ack.endpoints ?? [], true);
+    const autoTrust = effOpts?.autoTrust === true;
+    const endpoints = [...(ack.endpoints ?? [])];
     this.db.raw
-      .prepare('UPDATE pairing_sessions SET verified=1, used=1, sas_code=?, peer_node_id=?, peer_pub_key=? WHERE session_id=?')
-      .run(expectedSas, ack.nodeId, ack.pubKeyPem, rowSessionId);
-    return { ok: true, peer, sasCode: expectedSas, sessionId: rowSessionId };
+      .prepare('UPDATE pairing_sessions SET verified=?, used=1, sas_code=?, peer_node_id=?, peer_pub_key=?, peer_endpoints=? WHERE session_id=?')
+      .run(autoTrust ? 1 : 0, expectedSas, ack.nodeId, ack.pubKeyPem, JSON.stringify(endpoints), rowSessionId);
+
+    if (autoTrust) {
+      const peer = this.upsertPeer(ack.nodeId, ack.pubKeyPem, endpoints, true);
+      return { ok: true, peer, sasCode: expectedSas, sessionId: rowSessionId, pendingConfirmation: false, sasVerified: true };
+    }
+    const pendingPeer: PairedPeer = {
+      nodeId: ack.nodeId,
+      publicKeyPem: ack.pubKeyPem,
+      fingerprint: this.getFingerprint(ack.pubKeyPem),
+      endpoints,
+      pairedAt: new Date().toISOString(),
+      sasVerified: false,
+    };
+    return { ok: true, peer: pendingPeer, sasCode: expectedSas, sessionId: rowSessionId, pendingConfirmation: true, sasVerified: false };
+  }
+
+  /**
+   * 用户在两端核对 SAS 数字后显式确认（或拒绝）配对。
+   * 支持传本端会话 ID（responderSessionId / 发起方 sessionId）或对端 sessionId；userConfirmed=true 才写入互信库。
+   */
+  confirmSasPairing(sessionId: string, userConfirmed: boolean): {
+    ok: boolean;
+    confirmed: boolean;
+    peer?: PairedPeer;
+    sasCode?: string;
+    reason?: string;
+  } {
+    if (!sessionId || typeof sessionId !== 'string') {
+      throw new PigException('PIG_INVALID_ARGUMENT', 'confirmSasPairing requires sessionId');
+    }
+    const row = this.db.raw
+      .prepare('SELECT * FROM pairing_sessions WHERE session_id=? OR peer_session_id=? ORDER BY created_at DESC LIMIT 1')
+      .get(sessionId, sessionId) as Record<string, unknown> | undefined;
+    if (!row) throw new PigException('PIG_NOT_FOUND', '配对会话不存在');
+    if (Number(row.locked) === 1) throw new PigException('PIG_FORBIDDEN', 'SAS 配对会话已锁定');
+    if (Number(row.expires_at) < Date.now()) throw new PigException('PIG_FORBIDDEN', 'SAS 配对会话已过期');
+    if (!userConfirmed) {
+      return { ok: false, confirmed: false, reason: 'user_rejected_sas', sasCode: row.sas_code ? String(row.sas_code) : undefined };
+    }
+    const peerNodeId = row.peer_node_id ? String(row.peer_node_id) : '';
+    const peerPubKey = row.peer_pub_key ? String(row.peer_pub_key) : '';
+    if (!peerNodeId || !peerPubKey || Number(row.used) !== 1) {
+      throw new PigException('PIG_PRECONDITION_FAILED', '尚未完成配对双方签名证明交换，不能确认互信', {
+        details: { reason: 'pairing_proof_incomplete' },
+      });
+    }
+    let endpoints: string[] = [];
+    try { endpoints = row.peer_endpoints ? JSON.parse(String(row.peer_endpoints)) : []; } catch { endpoints = []; }
+    const peer = this.upsertPeer(peerNodeId, peerPubKey, Array.isArray(endpoints) ? endpoints.map(String) : [], true);
+    this.db.raw.prepare('UPDATE pairing_sessions SET verified=1 WHERE session_id=?').run(String(row.session_id));
+    return {
+      ok: true,
+      confirmed: true,
+      peer,
+      ...(row.sas_code ? { sasCode: String(row.sas_code) } : {}),
+    };
+  }
+
+  /** 待用户核对 SAS 的配对会话列表（仅返回元数据与 SAS 码，不泄露私钥）。 */
+  getPendingPairingSessions(): Array<{ sessionId: string; peerNodeId: string; peerPublicKeyPem: string; sasCode: string; endpoints: string[]; expiresAt: string }> {
+    const rows = this.db.raw
+      .prepare('SELECT * FROM pairing_sessions WHERE verified=0 AND peer_node_id IS NOT NULL AND peer_pub_key IS NOT NULL AND expires_at >= ? ORDER BY created_at DESC')
+      .all(Date.now()) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      let endpoints: string[] = [];
+      try { endpoints = r.peer_endpoints ? JSON.parse(String(r.peer_endpoints)) : []; } catch { endpoints = []; }
+      return {
+        sessionId: String(r.session_id),
+        peerNodeId: String(r.peer_node_id),
+        peerPublicKeyPem: String(r.peer_pub_key),
+        sasCode: String(r.sas_code ?? ''),
+        endpoints: Array.isArray(endpoints) ? endpoints.map(String) : [],
+        expiresAt: new Date(Number(r.expires_at)).toISOString(),
+      };
+    });
   }
 
   addManualTrustedPeer(input: { nodeId: string; publicKeyPem: string; endpoints?: string[] }): PairedPeer {
@@ -535,6 +645,7 @@ export class RemoteCore {
       VALUES(?,?,?,?,?,?)
       ON CONFLICT(node_id) DO UPDATE SET public_key_pem=excluded.public_key_pem, fingerprint=excluded.fingerprint, endpoints_json=excluded.endpoints_json, sas_verified=excluded.sas_verified
     `).run(nodeId, publicKeyPem, fingerprint, JSON.stringify(endpoints), pairedAt, sasVerified ? 1 : 0);
+    if (sasVerified) this.notifyPeersChanged();
     return { nodeId, publicKeyPem, fingerprint, endpoints, pairedAt, sasVerified };
   }
 
@@ -551,15 +662,113 @@ export class RemoteCore {
     return r ? r.public_key_pem : null;
   }
 
-  resolveEndpoint(nodeId: string): string | null {
+  /** 添加额外端点提示（如 Tailscale IP、端口转发公网地址、额外网卡地址）并参与 resolveEndpoint 优选。 */
+  addEndpointHints(nodeId: string, endpoints: string[], source = 'manual'): void {
+    const now = Date.now();
+    const stmt = this.db.raw.prepare(`
+      INSERT INTO remote_endpoint_hints(node_id, endpoint, source, updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(node_id, endpoint) DO UPDATE SET updated_at=excluded.updated_at, source=excluded.source
+    `);
+    for (const raw of endpoints || []) {
+      const ep = String(raw || '').trim().replace(/\/+$/, '');
+      if (!ep || ep.length > 300) continue;
+      try { stmt.run(nodeId, ep, source, now); } catch { /* ignore individual bad hint */ }
+    }
+  }
+
+  /** 记录端点探测可达结果，供 resolveEndpoint 在多个地址间优先选择当前可达者。 */
+  recordEndpointProbeResult(endpoint: string, ok: boolean): void {
+    const ep = String(endpoint || '').trim().replace(/\/+$/, '');
+    if (ep) this.endpointHealth.set(ep, { ok: Boolean(ok), checkedAt: Date.now() });
+  }
+
+  /** 本机 Tailscale selfIps 地址簿缓存 */
+  private selfTailscaleIps: string[] = [];
+
+  /** 本机 Tailscale 可达 URL 列表（selfIps 合入地址簿后可供广播/回写本机 endpoints）。 */
+  getSelfTailscaleEndpoints(port = 17890): string[] {
+    return this.selfTailscaleIps.map((ip) => `http://${ip.includes(':') ? `[${ip}]` : ip}:${port}`);
+  }
+
+  /** 将 Tailscale selfIps/peer IP 合入地址簿（对端按 nodeId / hostName / 已有 IP 匹配，端口沿用其对端端点端口）。 */
+  mergeTailscalePeers(ts?: TailscaleDetectResult): void {
+    const info = ts ?? detectTailscale();
+    if (!info) return;
+    if (Array.isArray(info.selfIps) && info.selfIps.length > 0) this.selfTailscaleIps = info.selfIps.map(String);
+    if (!Array.isArray(info.peers)) return;
+    const peers = this.getPeers();
+    for (const tp of info.peers) {
+      if (!tp || !Array.isArray(tp.ips) || tp.ips.length === 0) continue;
+      const dnsHost = tp.dnsName ? tp.dnsName.replace(/\.$/, '') : '';
+      const matched = peers.filter((p) => {
+        if (p.nodeId === tp.nodeKey || (tp.hostName && p.nodeId === tp.hostName)) return true;
+        return p.endpoints.some((ep) => {
+          const h = (() => { try { return new URL(ep).hostname; } catch { return ''; } })();
+          return h && (h === tp.hostName || h === dnsHost || tp.ips.includes(h));
+        });
+      });
+      for (const peer of matched) {
+        const portFromExisting = (() => {
+          for (const ep of peer.endpoints) {
+            try { const u = new URL(ep); if (u.port) return Number(u.port); } catch { /* ignore */ }
+          }
+          return 17890;
+        })();
+        const urls = tp.ips.map((ip) => `http://${ip.includes(':') ? `[${ip}]` : ip}:${portFromExisting}`);
+        this.addEndpointHints(peer.nodeId, urls, 'tailscale');
+      }
+    }
+  }
+
+  private isLoopbackEndpoint(ep: string): boolean {
+    try {
+      const u = new URL(ep.includes('://') ? ep : `http://${ep}`);
+      const h = u.hostname.toLowerCase();
+      return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+    } catch {
+      return false;
+    }
+  }
+
+  /** 返回按可达性与非回环优先排序的全部候选端点。 */
+  resolveEndpointCandidates(nodeId: string): string[] {
     const r = this.db.raw.prepare('SELECT endpoints_json FROM remote_peers WHERE node_id=?').get(nodeId) as { endpoints_json: string } | undefined;
-    if (!r) return null;
-    const list = JSON.parse(r.endpoints_json) as string[];
+    const out: string[] = [];
+    const pushUnique = (raw: unknown) => {
+      const s = String(raw || '').trim().replace(/\/+$/, '');
+      if (s && !out.includes(s)) out.push(s);
+    };
+    if (r) {
+      try { for (const ep of JSON.parse(r.endpoints_json) as string[]) pushUnique(ep); } catch { /* ignore */ }
+    }
+    try {
+      const hints = this.db.raw.prepare('SELECT endpoint FROM remote_endpoint_hints WHERE node_id=? ORDER BY updated_at DESC').all(nodeId) as Array<{ endpoint: string }>;
+      for (const h of hints) pushUnique(h.endpoint);
+    } catch { /* table absent on legacy db */ }
+
+    const now = Date.now();
+    const score = (ep: string, idx: number): number => {
+      let s = idx; // 保持稳定次序
+      if (this.isLoopbackEndpoint(ep)) s += 100;
+      const health = this.endpointHealth.get(ep);
+      if (health && now - health.checkedAt < 60_000) s += health.ok ? -50 : 200;
+      return s;
+    };
+    return out
+      .map((ep, idx) => ({ ep, s: score(ep, idx) }))
+      .sort((a, b) => a.s - b.s)
+      .map((x) => x.ep);
+  }
+
+  resolveEndpoint(nodeId: string): string | null {
+    const list = this.resolveEndpointCandidates(nodeId);
     return list[0] || null;
   }
 
   removePeer(nodeId: string): boolean {
     const r = this.db.raw.prepare('DELETE FROM remote_peers WHERE node_id=?').run(nodeId);
+    try { this.db.raw.prepare('DELETE FROM remote_endpoint_hints WHERE node_id=?').run(nodeId); } catch { /* ignore */ }
+    if (Number(r.changes) > 0) this.notifyPeersChanged();
     return Number(r.changes) > 0;
   }
 

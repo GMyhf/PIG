@@ -1,4 +1,5 @@
 import { parseFeed, fetchXmlText } from '../lib/rss.mjs';
+import { redactUrl } from '../lib/url-safety.mjs';
 import { notConfiguredError } from './fetch-feed.mjs';
 
 function normalizeTerms(v) {
@@ -63,17 +64,19 @@ export async function run(input = {}, ctx = {}) {
       );
     }
     const maxPerFeed = Number(input.maxPerFeed || 30);
+    const allowLoopback = input.allowLoopback === true || cfg.allowLoopback === true;
     for (const u of urls) {
       try {
         const xml = await fetchXmlText(u, ctx, {
           timeoutMs: Number(input.timeoutMs || cfg.timeoutMs || 10000),
           maxBytes: 2 * 1024 * 1024,
+          allowLoopback,
         });
         const parsed = parseFeed(xml, maxPerFeed);
         if (parsed.title) feedTitles.push(parsed.title);
-        allItems.push(...parsed.items.map((it) => ({ ...it, feedTitle: parsed.title, feedUrl: u })));
+        allItems.push(...parsed.items.map((it) => ({ ...it, feedTitle: parsed.title, feedUrl: redactUrl(u) })));
       } catch (err) {
-        feedErrors.push({ url: u, error: String(err?.message || err) });
+        feedErrors.push({ url: redactUrl(u), error: String(err?.message || err) });
       }
     }
     if (!allItems.length && feedErrors.length && feedErrors.length === urls.length) {

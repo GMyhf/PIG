@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { safeFetchText, redactUrl } from './url-safety.mjs';
 
 export function notConfiguredError(message, missing = []) {
   const err = new Error(message);
@@ -91,7 +92,7 @@ export function extractReadable(htmlInput, url = '') {
   const headerLines = [
     `# ${title || '未命名网页'}`,
     '',
-    `> 来源 URL：${url || '(本地 HTML)'}`,
+    `> 来源 URL：${url ? redactUrl(url) : '(本地 HTML)'}`,
     `> 抓取时间：${fetchedAt}`,
   ];
   if (description) headerLines.push(`> 摘要描述：${description}`);
@@ -111,50 +112,39 @@ function buildLogicalPath(url, title) {
   return `/web-clipper/${slug}-${suffix}.md`;
 }
 
-export async function extractWeb(input = {}, ctx = {}) {
+export async function extractWeb(input = {}, ctx = {}, internalOpts = {}) {
   const cfg = (await ctx.getConfig?.()) || {};
+  const shouldArchive = internalOpts.archive !== undefined
+    ? Boolean(internalOpts.archive)
+    : input.archive !== undefined
+      ? Boolean(input.archive)
+      : true;
   const htmlProvided = typeof input.html === 'string' && input.html.length > 0;
   let html = '';
-  let url = String(input.url || '');
+  let rawUrl = String(input.url || '');
+  let url = rawUrl ? redactUrl(rawUrl) : '';
   let sourceMode = 'live_url';
   let isMock = false;
 
   if (htmlProvided) {
     html = input.html;
-    url = url || String(input.baseUrl || '');
+    rawUrl = rawUrl || String(input.baseUrl || '');
+    url = rawUrl ? redactUrl(rawUrl) : '';
     sourceMode = 'html_fixture';
     isMock = true;
   } else {
-    if (!url) {
+    if (!rawUrl) {
       throw notConfiguredError('网页剪藏需要提供目标 URL（input.url）', ['url']);
     }
-    const f = ctx?.services?.fetch ? (u, init) => ctx.services.fetch(u, init) : (u, init) => globalThis.fetch(u, init);
-    const res = await f(url, {
-      signal: AbortSignal.timeout(Number(input.timeoutMs || 10000)),
+    const res = await safeFetchText(rawUrl, {
+      timeoutMs: Number(input.timeoutMs || 10000),
+      maxBytes: Number(input.maxBytes || 5 * 1024 * 1024),
+      allowLoopback: input.allowLoopback === true || cfg.allowLoopback === true,
+      label: '网页抓取',
       headers: { 'User-Agent': 'PIG-WebClipper/1.0', Accept: 'text/html,application/xhtml+xml,*/*' },
     });
-    if (!res.ok) {
-      throw new Error(`网页抓取失败（HTTP ${res.status}）：${url}`);
-    }
-    const maxBytes = Number(input.maxBytes || 5 * 1024 * 1024);
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      const chunks = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          try { await reader.cancel(); } catch { /* noop */ }
-          throw new Error(`网页体积超过上限（${maxBytes} 字节）：${url}`);
-        }
-        chunks.push(Buffer.from(value));
-      }
-      html = Buffer.concat(chunks).toString('utf8');
-    } else {
-      html = await res.text();
-    }
+    html = res.text;
+    url = res.url || redactUrl(rawUrl);
     sourceMode = 'live_url';
   }
 
@@ -163,7 +153,27 @@ export async function extractWeb(input = {}, ctx = {}) {
   let objectRef;
   let archiveError;
   const dc = ctx.services?.dataCore;
-  if (dc && typeof dc.createObject === 'function') {
+
+  const baseOut = {
+    sourceMode,
+    url,
+    namespace,
+    title: parsed.title,
+    description: parsed.description,
+    text: parsed.text,
+    markdown: parsed.markdown,
+    charCount: parsed.text.length,
+    archived: false,
+  };
+  if (isMock) baseOut.mock = true;
+
+  if (!shouldArchive) {
+    return { ok: true, ...baseOut };
+  }
+
+  if (!dc || typeof dc.createObject !== 'function') {
+    archiveError = 'DataCore 服务不可用（ctx.services.dataCore.createObject 未接入），剪藏未入库';
+  } else {
     try {
       const meta = await dc.createObject({
         namespace,
@@ -173,25 +183,32 @@ export async function extractWeb(input = {}, ctx = {}) {
         data: Buffer.from(parsed.markdown, 'utf8'),
         mimeType: 'text/markdown',
       });
-      objectRef = meta;
+      if (typeof meta === 'string' && meta) objectRef = meta;
+      else if (typeof meta?.ref === 'string' && meta.ref) objectRef = meta.ref;
+      else if (typeof meta?.objectRef === 'string' && meta.objectRef) objectRef = meta.objectRef;
+      else if (meta?.objectId) objectRef = `pig://${meta?.namespace || namespace}/${meta.objectId}`;
+      if (!objectRef) archiveError = 'DataCore 归档返回缺少 objectId/ref，未获得有效对象引用';
     } catch (err) {
       archiveError = String(err?.message || err);
     }
   }
 
-  const out = {
-    ok: true,
-    sourceMode,
-    url,
-    namespace,
-    title: parsed.title,
-    description: parsed.description,
-    text: parsed.text,
-    markdown: parsed.markdown,
-    charCount: parsed.text.length,
-  };
-  if (isMock) out.mock = true;
-  if (objectRef !== undefined) out.objectRef = objectRef;
-  if (archiveError) out.archiveError = archiveError;
-  return out;
+  if (archiveError || !objectRef) {
+    return {
+      ok: false,
+      ...baseOut,
+      archived: false,
+      error: archiveError || '归档失败',
+      archiveError: archiveError || '归档失败',
+      extracted: {
+        title: parsed.title,
+        text: parsed.text,
+        markdown: parsed.markdown,
+        charCount: parsed.text.length,
+        url,
+      },
+    };
+  }
+
+  return { ok: true, ...baseOut, archived: true, objectRef };
 }

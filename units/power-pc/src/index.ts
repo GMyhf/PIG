@@ -10,6 +10,7 @@ export const PowerPcInputSchema = z
   .object({
     nodeId: z.string().optional(),
     timeoutMs: z.number().int().positive().max(15_000).optional(),
+    sysfsDir: z.string().optional(),
   })
   .passthrough();
 
@@ -31,28 +32,69 @@ function metric(value: number | null, quality: 'measured' | 'estimated' | 'unkno
   return { value, meta: { quality, source } };
 }
 
-function buildFallbackAcSnapshot(nodeId: string, detailSource: string, reason?: string): Record<string, unknown> {
-  const now = new Date();
+/** Convert charge_now (uAh) * voltage_now (uV) into Wh (1 Wh = 1e12 uAh*uV). */
+export function chargeMicroUnitsToWh(chargeUah: number, voltageUv: number): number {
+  return (chargeUah * voltageUv) / 1e12;
+}
+
+export function microWhToWh(uwh: number): number {
+  return uwh / 1e6;
+}
+
+function clampPct(n: number): number {
+  return Math.min(100, Math.max(0, n));
+}
+
+function levelFromSoc(soc: number | null): string {
+  if (soc === null) return 'unknown';
+  return soc <= 10 ? 'critical' : soc <= 20 ? 'low' : soc < 95 ? 'normal' : soc < 100 ? 'high' : 'full';
+}
+
+function thermalFromTemp(tempC: number | null): Record<string, unknown> {
+  if (tempC === null || !Number.isFinite(tempC) || tempC < -20 || tempC > 150) {
+    return { status: 'unknown', tempC: null, quality: 'unknown' };
+  }
   return {
+    status: tempC >= 95 ? 'critical' : tempC >= 85 ? 'serious' : tempC >= 75 ? 'fair' : 'nominal',
+    tempC,
+    quality: 'measured',
+  };
+}
+
+/**
+ * Honest fallback snapshot:
+ * - Only explicit known no-battery desktops report powerSource='ac' and capacityLevel='full'.
+ * - Collection/parse/unsupported failures report unknown source/adapter/capacity and socPercent=null.
+ */
+export function buildFallbackAcSnapshot(
+  nodeId: string,
+  detailSource: string,
+  reason?: string,
+  opts?: { knownNoBattery?: boolean },
+): Record<string, unknown> {
+  const now = new Date();
+  const knownNoBattery = opts?.knownNoBattery === true;
+  const sourceTag = knownNoBattery ? 'power-pc:no-battery' : 'power-pc:fallback-unknown';
+  const base: Record<string, unknown> = {
     nodeId,
     collectedAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + 60_000).toISOString(),
     timestamp: now.toISOString(),
-    source: 'fallback_ac',
+    source: knownNoBattery ? 'no_battery_desktop' : 'fallback_unknown',
     quality: 'unknown',
-    socPercent: 100,
-    isCharging: false,
-    powerSource: 'ac',
-    chargingState: 'full',
+    socPercent: null,
+    isCharging: knownNoBattery,
+    powerSource: knownNoBattery ? 'ac' : 'unknown',
+    chargingState: knownNoBattery ? 'full' : 'unknown',
     netDischarging: false,
-    batteryPercent: metric(null, 'unknown', 'fallback_ac'),
-    availableEnergyWh: metric(null, 'unknown', 'fallback_ac'),
-    usableFullCapacityWh: metric(null, 'unknown', 'fallback_ac'),
-    dischargeWatts: metric(null, 'unknown', 'fallback_ac'),
-    estimatedRuntimeSec: metric(null, 'unknown', 'fallback_ac'),
-    adapterOrInputQuality: 'adequate',
+    batteryPercent: metric(null, 'unknown', sourceTag),
+    availableEnergyWh: metric(null, 'unknown', sourceTag),
+    usableFullCapacityWh: metric(null, 'unknown', sourceTag),
+    dischargeWatts: metric(null, 'unknown', sourceTag),
+    estimatedRuntimeSec: metric(null, 'unknown', sourceTag),
+    adapterOrInputQuality: knownNoBattery ? 'adequate' : 'unknown',
     batterySaverOn: null,
-    capacityLevel: 'full',
+    capacityLevel: knownNoBattery ? 'full' : 'unknown',
     thermal: { status: 'unknown', tempC: null, quality: 'unknown' },
     health: { cycleCount: null, fullChargeDesignRatio: null },
     systemLoad: {
@@ -63,6 +105,9 @@ function buildFallbackAcSnapshot(nodeId: string, detailSource: string, reason?: 
     },
     metadata: { fallbackDetail: detailSource, ...(reason ? { reason } : {}) },
   };
+  if (knownNoBattery) base.noBattery = true;
+  base.batteryPresent = knownNoBattery ? false : undefined;
+  return base;
 }
 
 function readTextSafe(p: string): string | null {
@@ -80,13 +125,17 @@ function readNumberSafe(p: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function sampleLinuxPower(nodeId: string): Record<string, unknown> {
-  const baseDir = '/sys/class/power_supply';
+export function sampleLinuxPower(
+  nodeId: string,
+  baseDir = '/sys/class/power_supply',
+  thermalDir = '/sys/class/thermal',
+): Record<string, unknown> {
   const now = new Date();
   try {
     const entries = fs.readdirSync(baseDir).sort();
     const batteries: string[] = [];
     let mainsOnline: boolean | null = null;
+    let usbOnline = false;
     for (const name of entries) {
       const dir = path.join(baseDir, name);
       const type = readTextSafe(path.join(dir, 'type'));
@@ -94,35 +143,43 @@ function sampleLinuxPower(nodeId: string): Record<string, unknown> {
       if (type === 'Mains' || type === 'USB') {
         const online = readNumberSafe(path.join(dir, 'online'));
         if (online !== null) mainsOnline = online === 1;
+        if (type === 'USB' && online === 1) usbOnline = true;
       }
     }
 
     if (batteries.length === 0) {
-      return buildFallbackAcSnapshot(nodeId, 'linux_sysfs_no_battery');
+      return buildFallbackAcSnapshot(nodeId, 'linux_sysfs_no_battery', undefined, { knownNoBattery: true });
     }
 
     const b = batteries[0]!;
     const cap = readNumberSafe(path.join(b, 'capacity'));
     const status = (readTextSafe(path.join(b, 'status')) ?? 'Unknown').toLowerCase();
-    let energyNowWh = readNumberSafe(path.join(b, 'energy_now'));
-    let energyFullWh = readNumberSafe(path.join(b, 'energy_full'));
-    if (energyNowWh === null || energyFullWh === null) {
-      const chargeNow = readNumberSafe(path.join(b, 'charge_now'));
-      const chargeFull = readNumberSafe(path.join(b, 'charge_full'));
-      const voltage = readNumberSafe(path.join(b, 'voltage_now'));
-      // charge_now is in uAh and voltage_now in uV -> uAh * uV = 1e-12 Wh (not 1e-6).
-      if (energyNowWh === null && chargeNow !== null && voltage !== null) energyNowWh = (chargeNow * voltage) / 1e6;
-      if (energyFullWh === null && chargeFull !== null && voltage !== null) energyFullWh = (chargeFull * voltage) / 1e6;
-    }
-    const toWh = (uwh: number | null): number | null => (uwh !== null ? uwh / 1e6 : null);
-    const availableWh = toWh(energyNowWh);
-    const fullWh = toWh(energyFullWh);
+    // energy_now / energy_full are in uWh (1e-6 Wh); charge_now/charge_full (uAh) * voltage_now (uV) = 1e-12 Wh.
+    const energyNowRaw = readNumberSafe(path.join(b, 'energy_now'));
+    const energyFullRaw = readNumberSafe(path.join(b, 'energy_full'));
+    const chargeNow = readNumberSafe(path.join(b, 'charge_now'));
+    const chargeFull = readNumberSafe(path.join(b, 'charge_full'));
+    const voltage = readNumberSafe(path.join(b, 'voltage_now'));
+    const availableWh =
+      energyNowRaw !== null
+        ? microWhToWh(energyNowRaw)
+        : chargeNow !== null && voltage !== null
+          ? chargeMicroUnitsToWh(chargeNow, voltage)
+          : null;
+    const fullWh =
+      energyFullRaw !== null
+        ? microWhToWh(energyFullRaw)
+        : chargeFull !== null && voltage !== null
+          ? chargeMicroUnitsToWh(chargeFull, voltage)
+          : null;
     const energyFullDesignRaw = readNumberSafe(path.join(b, 'energy_full_design'));
-    let fullDesignWh = toWh(energyFullDesignRaw);
+    let fullDesignWh = energyFullDesignRaw !== null ? microWhToWh(energyFullDesignRaw) : null;
     if (fullDesignWh === null) {
       const chargeFullDesign = readNumberSafe(path.join(b, 'charge_full_design'));
       const voltage = readNumberSafe(path.join(b, 'voltage_now'));
-      if (chargeFullDesign !== null && voltage !== null) fullDesignWh = (chargeFullDesign * voltage) / 1e6 / 1e6;
+      if (chargeFullDesign !== null && voltage !== null) {
+        fullDesignWh = chargeMicroUnitsToWh(chargeFullDesign, voltage);
+      }
     }
     const fullChargeDesignRatio =
       fullWh !== null && fullDesignWh !== null && fullDesignWh > 0 ? fullWh / fullDesignWh : null;
@@ -131,17 +188,19 @@ function sampleLinuxPower(nodeId: string): Record<string, unknown> {
 
     const isCharging = status === 'charging';
     const onBattery = mainsOnline !== null ? !mainsOnline : status === 'discharging';
-    const powerSource = onBattery ? 'battery' : 'ac';
+    const powerSource = onBattery ? 'battery' : usbOnline && mainsOnline !== true ? 'usb' : 'ac';
     const netDischarging = powerSource === 'battery' && !isCharging && status !== 'full';
     const chargingState =
       status === 'charging'
         ? 'charging'
         : status === 'full'
           ? 'full'
-          : onBattery
+          : powerSource === 'battery'
             ? 'discharging'
-            : 'not_charging';
-    const soc = cap !== null ? Math.min(100, Math.max(0, cap)) : 100;
+            : status === 'not charging' || powerSource === 'ac'
+              ? 'not_charging'
+              : 'unknown';
+    const soc = cap !== null ? clampPct(cap) : null;
     const estimatedRuntimeSec =
       availableWh !== null && dischargeWatts !== null && dischargeWatts > 0
         ? (availableWh / dischargeWatts) * 3600
@@ -149,9 +208,9 @@ function sampleLinuxPower(nodeId: string): Record<string, unknown> {
 
     let tempC: number | null = null;
     try {
-      const zones = fs.readdirSync('/sys/class/thermal').filter((z) => z.startsWith('thermal_zone'));
+      const zones = fs.readdirSync(thermalDir).filter((z) => z.startsWith('thermal_zone'));
       for (const z of zones) {
-        const t = readNumberSafe(path.join('/sys/class/thermal', z, 'temp'));
+        const t = readNumberSafe(path.join(thermalDir, z, 'temp'));
         if (t !== null) {
           tempC = t > 1000 ? t / 1000 : t;
           break;
@@ -180,13 +239,11 @@ function sampleLinuxPower(nodeId: string): Record<string, unknown> {
       estimatedRuntimeSec: metric(estimatedRuntimeSec, estimatedRuntimeSec !== null ? 'estimated' : 'unknown', 'energy_over_power'),
       adapterOrInputQuality: powerSource === 'ac' ? 'adequate' : 'unknown',
       batterySaverOn: null,
-      capacityLevel: soc <= 10 ? 'critical' : soc <= 20 ? 'low' : soc < 95 ? 'normal' : 'high',
-      thermal:
-        tempC !== null
-          ? { status: tempC >= 95 ? 'critical' : tempC >= 85 ? 'serious' : 'nominal', tempC, quality: 'measured' }
-          : { status: 'unknown', tempC: null, quality: 'unknown' },
+      capacityLevel: levelFromSoc(soc),
+      thermal: thermalFromTemp(tempC),
       health: { cycleCount: null, fullChargeDesignRatio },
       systemLoad: { cpuUtil: null, gpuUtil: null, memAvailableBytes: os.freemem(), quality: 'measured' },
+      batteryPresent: true,
     };
   } catch (err) {
     return buildFallbackAcSnapshot(nodeId, 'linux_sysfs_error', err instanceof Error ? err.message : String(err));
@@ -252,56 +309,144 @@ function runPowerShellJson(command: string, timeoutMs: number, signal?: AbortSig
 }
 
 async function sampleWindowsPower(nodeId: string, timeoutMs: number, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const cmd =
-    'Get-CimInstance Win32_Battery | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress';
+  const cmd = [
+    "$ErrorActionPreference='SilentlyContinue'",
+    "$src='using System; using System.Runtime.InteropServices; public static class PigPowerNative { [StructLayout(LayoutKind.Sequential)] public struct S { public byte ACLineStatus; public byte BatteryFlag; public byte BatteryLifePercent; public byte SystemStatusFlag; public uint BatteryLifeTime; public uint BatteryFullLifeTime; } [DllImport(\"kernel32.dll\")] public static extern bool GetSystemPowerStatus(out S s); }'",
+    'Add-Type -TypeDefinition $src -ErrorAction SilentlyContinue',
+    '$s=New-Object PigPowerNative+S',
+    '$apiOk=$false',
+    'try { $apiOk=[PigPowerNative]::GetSystemPowerStatus([ref]$s) } catch {}',
+    '$b=Get-CimInstance Win32_Battery | Select-Object -First 1 EstimatedChargeRemaining,BatteryStatus',
+    '$tempC=$null',
+    "try { $tz=Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1; if ($tz -and $tz.CurrentTemperature) { $t=[math]::Round($tz.CurrentTemperature/10 - 273.15, 1); if ($t -gt -20 -and $t -lt 150) { $tempC=$t } } } catch {}",
+    '[pscustomobject]@{ apiOk=$apiOk; acLine=[int]$s.ACLineStatus; batteryFlag=[int]$s.BatteryFlag; lifePct=[int]$s.BatteryLifePercent; sysFlag=[int]$s.SystemStatusFlag; lifeTime=[uint32]$s.BatteryLifeTime; cim=$b; tempC=$tempC } | ConvertTo-Json -Compress -Depth 4',
+  ].join('; ');
   const res = await runPowerShellJson(cmd, timeoutMs, signal);
   if (!res.ok) {
-    return buildFallbackAcSnapshot(nodeId, 'powershell_cim_failed', res.error);
+    const legacy = await runPowerShellJson(
+      'Get-CimInstance Win32_Battery | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress',
+      Math.min(timeoutMs, 4000),
+      signal,
+    );
+    if (legacy.ok) return parseWindowsCimOnly(nodeId, legacy.stdout);
+    return buildFallbackAcSnapshot(nodeId, 'powershell_cim_failed', res.error ?? legacy.error);
   }
   const text = res.stdout.trim();
   if (!text) {
-    // Desktop PC without a battery: CIM returned empty result -> AC snapshot.
-    return buildFallbackAcSnapshot(nodeId, 'win32_cim_no_battery');
+    return buildFallbackAcSnapshot(nodeId, 'powershell_empty_output');
   }
   try {
-    const parsed = JSON.parse(text) as unknown;
-    const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
-    if (list.length === 0 || !list[0] || typeof list[0] !== 'object') {
-      return buildFallbackAcSnapshot(nodeId, 'win32_cim_no_battery');
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') {
+      return buildFallbackAcSnapshot(nodeId, 'win32_cim_parse_error', 'not_object');
     }
-    const item = list[0] as { EstimatedChargeRemaining?: unknown; BatteryStatus?: unknown };
-    const pctRaw = Number(item.EstimatedChargeRemaining);
-    const battStatus = Number(item.BatteryStatus);
-    const hasPct = Number.isFinite(pctRaw);
-    const soc = hasPct ? Math.min(100, Math.max(0, pctRaw)) : 100;
-    const discharging = battStatus === 1 || battStatus === 4 || battStatus === 5;
-    const charging = battStatus >= 6 && battStatus <= 9;
-    const chargingState = charging ? 'charging' : battStatus === 3 ? 'full' : discharging ? 'discharging' : 'not_charging';
-    const powerSource = discharging ? 'battery' : 'ac';
+    const cim = (parsed.cim ?? null) as { EstimatedChargeRemaining?: unknown; BatteryStatus?: unknown } | null;
+    const apiOk = parsed.apiOk === true;
+    const batteryFlag = Number(parsed.batteryFlag);
+    const rawAcLine = Number(parsed.acLine);
+    const acLine = apiOk ? rawAcLine : NaN;
+    const lifePct = Number(parsed.lifePct);
+    const sysFlag = Number(parsed.sysFlag);
+    const lifeTime = Number(parsed.lifeTime);
+    const cimPct = cim ? Number(cim.EstimatedChargeRemaining) : NaN;
+    const battStatus = cim ? Number(cim.BatteryStatus) : NaN;
+
+    // BatteryFlag 0x80 explicitly indicates no battery present (desktop).
+    const noBattery =
+      apiOk && Number.isFinite(batteryFlag) && batteryFlag !== 255 && (batteryFlag & 128) !== 0;
+    if (noBattery) {
+      const base = buildFallbackAcSnapshot(nodeId, 'win32_no_battery_flag', undefined, { knownNoBattery: true });
+      if (apiOk) base.batterySaverOn = Number.isFinite(sysFlag) ? (sysFlag & 1) !== 0 : null;
+      if (parsed.tempC !== null && parsed.tempC !== undefined) base.thermal = thermalFromTemp(Number(parsed.tempC));
+      base.source = 'get_system_power_status';
+      return base;
+    }
+    if (!cim && !apiOk) {
+      return buildFallbackAcSnapshot(nodeId, 'powershell_no_power_status');
+    }
+
+    const socCandidate = Number.isFinite(cimPct)
+      ? cimPct
+      : apiOk && lifePct !== 255 && Number.isFinite(lifePct)
+        ? lifePct
+        : null;
+    const hasPct = socCandidate !== null && Number.isFinite(socCandidate);
+    const soc = hasPct ? clampPct(socCandidate!) : null;
+    const discharging =
+      acLine === 0 ||
+      (!Number.isFinite(acLine) || acLine === 255) &&
+        (battStatus === 1 || battStatus === 4 || battStatus === 5);
+    const charging = (battStatus >= 6 && battStatus <= 9) || (apiOk && (batteryFlag & 8) !== 0);
+    const chargingState =
+      charging
+        ? 'charging'
+        : battStatus === 3 || (lifePct === 100 && !discharging)
+          ? 'full'
+          : discharging
+            ? 'discharging'
+            : 'not_charging';
+    const powerSource = discharging ? 'battery' : acLine === 1 || (battStatus > 0 && battStatus !== 2) ? 'ac' : 'unknown';
+    const runtimeSec = lifeTime > 0 && lifeTime !== 0xffffffff ? lifeTime : null;
     const now = new Date();
     return {
       nodeId,
       collectedAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + 60_000).toISOString(),
       timestamp: now.toISOString(),
-      source: 'win32_cim',
-      quality: hasPct ? 'measured' : 'estimated',
+      source: 'get_system_power_status',
+      quality: hasPct ? 'measured' : 'unknown',
       socPercent: soc,
       isCharging: charging,
       powerSource,
       chargingState,
-      netDischarging: discharging,
-      batteryPercent: metric(hasPct ? soc : null, hasPct ? 'measured' : 'unknown', 'win32_cim'),
+      netDischarging: powerSource === 'battery' ? !charging && battStatus !== 3 : false,
+      batteryPercent: metric(soc, hasPct ? 'measured' : 'unknown', 'GetSystemPowerStatus'),
       availableEnergyWh: metric(null, 'unknown', 'unavailable'),
       usableFullCapacityWh: metric(null, 'unknown', 'unavailable'),
       dischargeWatts: metric(null, 'unknown', 'unavailable'),
-      estimatedRuntimeSec: metric(null, 'unknown', 'unavailable'),
+      estimatedRuntimeSec: metric(runtimeSec, runtimeSec !== null ? 'estimated' : 'unknown', 'GetSystemPowerStatus:BatteryLifeTime'),
       adapterOrInputQuality: powerSource === 'ac' ? 'adequate' : 'unknown',
-      batterySaverOn: null,
-      capacityLevel: soc <= 10 ? 'critical' : soc <= 20 ? 'low' : soc < 95 ? 'normal' : 'high',
-      thermal: { status: 'unknown', tempC: null, quality: 'unknown' },
+      batterySaverOn: apiOk && Number.isFinite(sysFlag) ? (sysFlag & 1) !== 0 : null,
+      capacityLevel: levelFromSoc(soc),
+      thermal: thermalFromTemp(parsed.tempC !== null && parsed.tempC !== undefined ? Number(parsed.tempC) : null),
       health: { cycleCount: null, fullChargeDesignRatio: null },
       systemLoad: { cpuUtil: null, gpuUtil: null, memAvailableBytes: os.freemem(), quality: 'measured' },
+      batteryPresent: true,
+    };
+  } catch (err) {
+    return buildFallbackAcSnapshot(nodeId, 'win32_cim_parse_error', err instanceof Error ? err.message : String(err));
+  }
+}
+
+function parseWindowsCimOnly(nodeId: string, text: string): Record<string, unknown> {
+  try {
+    if (!text.trim()) {
+      return buildFallbackAcSnapshot(nodeId, 'win32_cim_no_battery', undefined, { knownNoBattery: true });
+    }
+    const parsed = JSON.parse(text) as unknown;
+    const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+    if (!list[0] || typeof list[0] !== 'object') {
+      return buildFallbackAcSnapshot(nodeId, 'win32_cim_no_battery', undefined, { knownNoBattery: true });
+    }
+    const item = list[0] as { EstimatedChargeRemaining?: unknown; BatteryStatus?: unknown };
+    const pctRaw = Number(item.EstimatedChargeRemaining);
+    const battStatus = Number(item.BatteryStatus);
+    const hasPct = Number.isFinite(pctRaw);
+    const soc = hasPct ? clampPct(pctRaw) : null;
+    const discharging = battStatus === 1 || battStatus === 4 || battStatus === 5;
+    const charging = battStatus >= 6 && battStatus <= 9;
+    const now = new Date();
+    return {
+      nodeId, collectedAt: now.toISOString(), expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+      timestamp: now.toISOString(), source: 'win32_cim', quality: hasPct ? 'measured' : 'unknown',
+      socPercent: soc, isCharging: charging, powerSource: discharging ? 'battery' : 'ac',
+      chargingState: charging ? 'charging' : battStatus === 3 ? 'full' : discharging ? 'discharging' : 'not_charging',
+      netDischarging: discharging && !charging, batteryPercent: metric(soc, hasPct ? 'measured' : 'unknown', 'win32_cim'),
+      availableEnergyWh: metric(null, 'unknown', 'unavailable'), usableFullCapacityWh: metric(null, 'unknown', 'unavailable'),
+      dischargeWatts: metric(null, 'unknown', 'unavailable'), estimatedRuntimeSec: metric(null, 'unknown', 'unavailable'),
+      adapterOrInputQuality: discharging ? 'unknown' : 'adequate', batterySaverOn: null, capacityLevel: levelFromSoc(soc),
+      thermal: { status: 'unknown', tempC: null, quality: 'unknown' }, health: { cycleCount: null, fullChargeDesignRatio: null },
+      systemLoad: { cpuUtil: null, gpuUtil: null, memAvailableBytes: os.freemem(), quality: 'measured' }, batteryPresent: true,
     };
   } catch (err) {
     return buildFallbackAcSnapshot(nodeId, 'win32_cim_parse_error', err instanceof Error ? err.message : String(err));
@@ -312,7 +457,7 @@ export async function samplePower(opts?: PowerPcInput & { signal?: AbortSignal }
   const nodeId = opts?.nodeId ?? os.hostname() ?? 'local';
   const timeoutMs = opts?.timeoutMs ?? 3000;
   if (process.platform === 'linux') {
-    return sampleLinuxPower(nodeId);
+    return sampleLinuxPower(nodeId, opts?.sysfsDir ?? '/sys/class/power_supply');
   }
   if (process.platform === 'win32') {
     return sampleWindowsPower(nodeId, timeoutMs, opts?.signal);

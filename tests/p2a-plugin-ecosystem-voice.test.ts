@@ -273,9 +273,9 @@ describe('Vault secret 配置与脱敏、权限差集审批、回滚与开机自
       },
       {
         'adapters/probe.mjs': `export async function run(input, ctx) {
-  const cfg = ctx.getConfig();
-  const ref = ctx.putSecret('side-car-secret-777', 'probe-put');
-  return { apiKey: cfg.apiKey, endpoint: cfg.endpoint, roundtripSecret: ctx.getSecret(ref), modelIds: [] };
+  const cfg = await ctx.getConfig();
+  const ref = await ctx.putSecret('side-car-secret-777', 'probe-put');
+  return { apiKey: cfg.apiKey, endpoint: cfg.endpoint, roundtripSecret: await ctx.getSecret(ref), modelIds: [] };
 }`,
       },
     );

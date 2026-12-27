@@ -131,7 +131,9 @@ describe('ADR-0041 capability placement is not device-hardcoded', () => {
     expect(res.ok).toBe(true);
     const candidateIds = res.candidates.map((c) => c.nodeId);
     expect(candidateIds).toContain('phone');
-    expect(candidateIds).toContain('pc');
+    // PC battery 15% (7.5Wh available < 10Wh reserve -> E_allocatable=0) is now rejected by L1 energy budget.
+    expect(candidateIds).not.toContain('pc');
+    expect(res.rejected.some((r) => r.nodeId === 'pc' && r.reason === 'energy_constraint')).toBe(true);
     expect(res.selectedNodeId).toBe('phone');
 
     // Embedding likewise on phone — no hardcoded phone ban
@@ -139,7 +141,7 @@ describe('ADR-0041 capability placement is not device-hardcoded', () => {
     calc.registerCapability('pc', { ...asrOnPc, capabilityId: 'ai.pig.embedding.embed' });
     const emb = await calc.scorePlacement({ capabilityId: 'ai.pig.embedding.embed', dataFlow: 'owned_nodes_only' });
     expect(emb.ok).toBe(true);
-    expect(emb.candidates.map((c) => c.nodeId).sort()).toEqual(['pc', 'phone']);
+    expect(emb.candidates.map((c) => c.nodeId)).toEqual(['phone']);
     expect(emb.selectedNodeId).toBe('phone');
 
     // local_first preference when phone IS the local node of this CalcCore

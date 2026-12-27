@@ -219,8 +219,11 @@ export class MobileAuthService {
         throw makeAuthError('PIG_PRECONDITION_FAILED', '配对会话不存在、已使用、已作废或已过期');
       }
       if (!sasInput) {
-        // pairingId alone is a high-entropy random bearer handle; allow direct confirm when sasCode omitted
-      } else if (row.sas_code !== sasInput) {
+        // Never allow pairingId-only confirmation: explicit SAS proof-of-possession is mandatory.
+        throw makeAuthError('PIG_FORBIDDEN', '确认配对必须提供 6 位 SAS 配对码');
+      }
+      if (row.sas_code !== sasInput) {
+        // Bind failure counting strictly to the addressed pairingId (5-attempt lock per pairing).
         this.recordFailure(row);
         throw makeAuthError('PIG_FORBIDDEN', `SAS 配对码错误（已尝试 ${row.attempts}/${MAX_PAIRING_ATTEMPTS} 次）`);
       }
@@ -230,19 +233,11 @@ export class MobileAuthService {
         .all(sasInput, MAX_PAIRING_ATTEMPTS) as any[];
       row = candidates.find((r) => !this.isExpired(r, nowMs)) || null;
       if (!row) {
-        // Brute-force protection: wrong SAS against an outstanding active pairing increments its attempts
-        const activeRows = this.rawDb
-          .prepare('SELECT * FROM mobile_pairings WHERE used = 0 AND attempts < ? ORDER BY created_at DESC, rowid DESC')
-          .all(MAX_PAIRING_ATTEMPTS) as any[];
-        const active = activeRows.find((r) => !this.isExpired(r, nowMs));
-        if (active) {
-          this.recordFailure(active);
-          throw makeAuthError('PIG_FORBIDDEN', `SAS 配对码错误（已尝试 ${active.attempts}/${MAX_PAIRING_ATTEMPTS} 次）`);
-        }
-        throw makeAuthError('PIG_PRECONDITION_FAILED', '未找到有效且未过期的配对会话，请先发起配对');
+        // Anti-DoS: an unmatched SAS guess must never penalize/lock an unrelated active pairing session.
+        throw makeAuthError('PIG_FORBIDDEN', 'SAS 配对码错误或配对会话不存在/已过期');
       }
     } else {
-      throw makeAuthError('PIG_PRECONDITION_FAILED', '请提供 pairingId 或 6 位 sasCode');
+      throw makeAuthError('PIG_PRECONDITION_FAILED', '请提供有效的 6 位 sasCode');
     }
 
     const allowedScopes = parseScopesJson(row.scopes_json);

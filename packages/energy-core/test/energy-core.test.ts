@@ -273,8 +273,10 @@ describe('Energy red lines, modes, discharge drift and stale refresh', () => {
     const em = core.getEnergyConstraint();
     expect(em.allowed).toBe(false);
     expect(em.reason).toBe('emergency_reserve_protected');
-    expect(core.getEnergyConstraint({ allowEmergencyReserve: true }).allowed).toBe(true);
-    expect(core.getEnergyConstraint({ allowEmergencyReserve: true, taskEnergyWh: 100 }).reason).toBe(
+    // P1-CEN-6: bare allowEmergencyReserve=true can no longer bypass Emergency Reserve.
+    expect(core.getEnergyConstraint({ allowEmergencyReserve: true }).allowed).toBe(false);
+    expect(core.getEnergyConstraint({ interactive: true }).allowed).toBe(true);
+    expect(core.getEnergyConstraint({ taskPriority: 'interactive', taskEnergyWh: 100 }).reason).toBe(
       'energy_budget_exceeded',
     );
 

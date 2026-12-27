@@ -1,5 +1,5 @@
-export { CalcCore } from './calc-core.js';
-export type { LocalResourceSnapshot, CalcTaskRecord, MigrateTaskOptions } from './calc-core.js';
+export { CalcCore, createProviderLlmRanker } from './calc-core.js';
+export type { LocalResourceSnapshot, CalcTaskRecord, MigrateTaskOptions, CalcConfigureOptions, ProviderLikeForRanker } from './calc-core.js';
 export type {
   CapabilityDescriptor,
   NodeMeta,

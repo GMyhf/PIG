@@ -152,38 +152,37 @@ const TOPOLOGY_EDGES: Array<[string, string, string]> = [
   ['chat', 'provider', '多轮对话模型推理'],
   ['chat', 'memory', '对话长期记忆召回'],
   ['chat', 'data', '不可变消息批次归档'],
-  ['chat', 'context', '会话上下文候选'],
-  ['display', 'routine', '读取日程与免打扰状态'],
+  ['display', 'routine', '通知投递前评估日程/免打扰与主动策略'],
   ['pet', 'chat', '语音输入转对话 handler'],
   ['pet', 'policy', '硬件运动 / 应用启动权限门控'],
-  ['camera', 'data', '采集帧 ObjectRef 存取'],
-  ['camera', 'policy', '摄像头开启权限检查'],
+  ['camera', 'data', '采集帧 ObjectRef 存取（CameraManager.dataCore.createObject）'],
+  ['camera', 'policy', '摄像头快照保存权限检查（CameraManager 调 policy.authorize）'],
   ['agent', 'context', '组装任务上下文快照'],
   ['agent', 'workflow', '编排子任务 / DAG'],
   ['agent', 'memory', '经验记忆读取与提议'],
   ['agent', 'provider', 'Agent 推理路由'],
   ['agent', 'policy', '工具调用权限与执行票'],
   ['analysis', 'provider', '前置 LLM 任务拆解'],
+  ['analysis', 'calc', 'TaskComputeProfile 计算画像供 Calc 选址消费'],
   ['routine', 'workflow', '日程到点触发工作流'],
-  ['routine', 'policy', '主动服务权限/风险边界'],
   ['workflow', 'provider', 'LLM 步骤推理调用'],
-  ['workflow', 'data', '步骤大输出 Blob 归档'],
-  ['context', 'memory', 'Memory Core 槽位/召回源'],
-  ['context', 'data', 'Knowledge 检索源'],
-  ['context', 'workflow', '任务状态上下文源'],
-  ['memory', 'data', 'ObjectRef 来源对象引用'],
+  ['workflow', 'data', '步骤大输出 Blob 归档与检查点对象'],
+  ['context', 'memory', 'Memory Core 槽位/召回源（NodeRuntime 注入闭包）'],
+  ['context', 'data', 'Knowledge 检索源（NodeRuntime 注入闭包）'],
+  ['context', 'workflow', '任务状态上下文源（NodeRuntime 注入闭包）'],
+  ['memory', 'data', 'Memory 写入/更新登记 memories 命名空间 record_set 对象'],
   ['search', 'data', 'Knowledge 全文/向量检索'],
   ['search', 'memory', 'Memory 混合检索'],
   ['search', 'connectorFramework', 'Connector 搜索源联邦查询'],
   ['connectorFramework', 'policy', 'Connector 操作授权'],
   ['connectorFramework', 'vault', '凭据按引用代理注入'],
   ['provider', 'vault', '按 credentialRef 解密密钥'],
-  ['data', 'policy', '命名空间与对象 ACL 策略'],
+  ['data', 'policy', '命名空间与对象 ACL 策略（policy.checkAccess）'],
   ['calc', 'energy', '电力约束与预算代价账本'],
-  ['evolution', 'packageManager', '提交 Unit/插件安装提案'],
   ['evolution', 'connectorFramework', 'Connector 提案测试与热替换'],
   ['evolution', 'provider', '代码生成/修复模型调用'],
   ['evolution', 'policy', '权限差集与审批摘要'],
+  ['evolution', 'memory', 'Skill 经验草稿写入 Memory 技能索引'],
 ];
 
 function coreTagToNodeId(tag: string): string {
@@ -258,7 +257,13 @@ export class CoreInspector {
       calc: () => `${scalar(callRaw(rt), 'SELECT COUNT(*) FROM node_capabilities')} 节点能力`,
       policy: () => `${scalar(callRaw(rt), 'SELECT COUNT(*) FROM grants WHERE revoked = 0')} 有效授权`,
       vault: () => `${Array.isArray(rt?.vault?.listRefs?.()) ? rt.vault.listRefs().length : 0} 个凭据引用`,
-      context: () => `${scalar(callRaw(rt), 'SELECT COUNT(*) FROM sqlite_master WHERE type="table"', 0)} 张表(运行库)`,
+      context: () => {
+        const sit = safeCall(() => rt?.context?.querySituation?.({ includeStale: true }) || [], [] as any[]);
+        const snaps = rt?.context?.snapshots instanceof Map
+          ? rt.context.snapshots.size
+          : (Array.isArray(rt?.context?.snapshots) ? rt.context.snapshots.length : 0);
+        return `${Array.isArray(sit) ? sit.length : 0} 条实时情境 / ${snaps} 个上下文快照`;
+      },
     };
 
     const nodes: TopologyNode[] = CORE_DEFS.map((d) => {
@@ -283,7 +288,8 @@ export class CoreInspector {
         from,
         to,
         label,
-        active: activeNodeIds.has(from) || activeNodeIds.has(to),
+        // 仅两端同时有真实活跃调用时才点亮，避免任一端点活跃即整边 OR 常亮
+        active: activeNodeIds.has(from) && activeNodeIds.has(to),
       }));
 
     return { nodes, edges, activeCalls: safeJson(activeCalls, []) };
@@ -996,6 +1002,7 @@ export class CoreInspector {
           computeProfile: res.computeProfile, steps: res.steps, dag,
         }, { ok: false });
         out.lastResult = safeJson({ goal: res.goal, source: res.source, steps: res.steps }, {});
+        try { (analysis as any).lastComputeProfile = res.computeProfile ?? null; (analysis as any).__lastDecomposeResult = res; } catch { /* ignore */ }
         out.steps = res.steps || [];
         out.dag = dag;
       } catch (err: any) {
@@ -1005,11 +1012,20 @@ export class CoreInspector {
     }
 
     const sampleProfile = safeCall(() => analysis?.deterministicProfile?.(sampleText, { preferLocalOnly: false }), null);
-    const sampleDecomp = safeCall(() => analysis?.deterministicDecompose?.(sampleText, { text: sampleText }), null);
-    out.lastTaskComputeProfile = sampleProfile;
+    const lastResult: any = (analysis as any)?.__lastDecomposeResult ?? null;
+    const fromCore = typeof (analysis as any)?.getLastTaskComputeProfile === 'function'
+      ? safeCall(() => (analysis as any).getLastTaskComputeProfile(), null)
+      : null;
+    const realProfile = fromCore ?? (analysis as any)?.lastComputeProfile ?? null;
+    // lastTaskComputeProfile 只返回真实最近一次分析结果；尚无任务时如实返回 null + no_task_yet，不拿固定样例冒充
+    out.lastTaskComputeProfile = realProfile ? safeJson(realProfile, null) : null;
+    out.no_task_yet = !realProfile;
+    out.lastResult = lastResult ? safeJson({ goal: lastResult.goal, source: lastResult.source, steps: lastResult.steps }, {}) : null;
+    out.steps = Array.isArray(lastResult?.steps) ? lastResult.steps : [];
+    out.dag = buildDag(Array.isArray(lastResult?.steps) ? lastResult.steps : []);
+    // 示例仅放在显式 sample* 字段供界面预览
     out.sampleProfile = sampleProfile;
-    out.steps = sampleDecomp?.steps || [];
-    out.dag = buildDag(sampleDecomp?.steps || []);
+    out.sampleSteps = safeCall(() => analysis?.deterministicDecompose?.(sampleText, { text: sampleText })?.steps || [], [] as any[]);
     return out;
   }
 
@@ -1345,7 +1361,7 @@ export class CoreInspector {
       : [];
     const situation = safeCall(() => ctx?.querySituation?.({ includeStale: true }) || [], []);
     return {
-      slots: ['pinned', 'task', 'knowledge', 'memory_core', 'memory_recall', 'skill', 'environment'],
+      slots: ['pinned', 'env_live', 'task_state', 'memory_core', 'memory_recall', 'knowledge', 'skills'],
       config: {
         sourceTimeoutMs: Number(ctx?.sourceTimeoutMs ?? 2500),
         inputRatio: Number(ctx?.assembler?.inputRatio ?? 0.6),
@@ -1368,6 +1384,7 @@ export class CoreInspector {
       count: refs.length,
       refs,
       protection: safeJson(safeCall(() => vault?.getProtectionMeta?.() || { effectiveProtection: vault?.requestedProtection }, {}), {}),
+      vaultProtection: safeJson(safeCall(() => vault?.vaultProtection?.() || null, null), null),
       dir: vault?.dir,
       note: '仅返回凭据引用元数据（credentialRef/label/时间），不解密也不输出秘密明文',
     };

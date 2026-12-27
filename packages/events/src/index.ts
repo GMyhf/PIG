@@ -5,12 +5,21 @@ export {
   MAX_OUTBOX_BATCH,
   MAX_OUTBOX_ATTEMPTS,
   MAX_OUTBOX_AGE_MS,
+  DEFAULT_INBOX_MAX_ATTEMPTS,
+  DEFAULT_OUTBOX_TIMEOUT_MS,
 } from './event-bus.js';
 export type {
   EventBusOptions,
   EventBusSqliteDb,
   PublishOptions,
+  SubscribeOptions,
   FlushOutboxOptions,
   FlushOutboxResult,
   AutoFlushOptions,
+  IngestRemoteResult,
+  DlqEntry,
+  DlqFilter,
+  ReplayDlqResult,
+  MissingRange,
+  GetEventBusHeadersFn,
 } from './event-bus.js';

@@ -21,6 +21,9 @@ interface ManifestLock {
   files: LockEntry[];
 }
 
+// Cross-instance (same modelsDir) serialization of pull() per modelKey so .part files never collide.
+const modelPullQueues = new Map<string, Promise<unknown>>();
+
 function sha256File(filePath: string): string {
   const hash = crypto.createHash('sha256');
   const fd = fs.openSync(filePath, 'r');
@@ -109,10 +112,46 @@ export class ModelStore {
 
   isInstalled(modelKey: string): boolean {
     try {
-      return fs.existsSync(this.getModelDir(modelKey)) && fs.existsSync(this.lockPath(modelKey));
+      if (!fs.existsSync(this.getModelDir(modelKey)) || !fs.existsSync(this.lockPath(modelKey))) return false;
+      return this.checkModelComplete(modelKey).ok;
     } catch {
       return false;
     }
+  }
+
+  private requiredFileNames(modelKey: string): string[] {
+    const entry = this.catalog[modelKey];
+    if (!entry) return [];
+    const custom = (entry as unknown as { requiredFiles?: string[] }).requiredFiles;
+    if (Array.isArray(custom) && custom.length > 0) return [...custom];
+    if (Array.isArray(entry.files) && entry.files.length > 0) {
+      return entry.files.map((f) => f.name);
+    }
+    return [];
+  }
+
+  /** Check catalog-required multi-file completeness (lock entries + actual files on disk). */
+  checkModelComplete(modelKey: string): {
+    ok: boolean;
+    complete: boolean;
+    missingFiles: string[];
+    missing: string[];
+    presentFiles: string[];
+  } {
+    const lock = this.readLock(modelKey);
+    const lockNames = new Set((lock?.files ?? []).map((f) => f.name));
+    const required = this.requiredFileNames(modelKey);
+    const missingFiles = required.filter(
+      (name) => !lockNames.has(name) || !fs.existsSync(this.getModelFilePath(modelKey, name)),
+    );
+    const ok = Boolean(lock && lock.files.length > 0) && missingFiles.length === 0;
+    return {
+      ok,
+      complete: ok,
+      missingFiles,
+      missing: missingFiles,
+      presentFiles: [...lockNames].filter((n) => fs.existsSync(this.getModelFilePath(modelKey, n))),
+    };
   }
 
   getModelDir(modelKey: string): string {
@@ -159,7 +198,7 @@ export class ModelStore {
     if (!lock || !Array.isArray(lock.files) || lock.files.length === 0) {
       return { ok: false, files: [] };
     }
-    const files = lock.files.map((f) => {
+    const files: Array<{ name: string; ok: boolean; expected?: string; actual?: string }> = lock.files.map((f) => {
       const fp = this.getModelFilePath(modelKey, f.name);
       const actual = fs.existsSync(fp) ? sha256File(fp) : undefined;
       const ok = actual !== undefined && actual.toLowerCase() === f.sha256.toLowerCase();
@@ -168,6 +207,15 @@ export class ModelStore {
       if (actual !== undefined) item.actual = actual;
       return item;
     });
+    const presentNames = new Set(files.map((f) => f.name));
+    const entry = this.catalog[modelKey];
+    for (const reqName of this.requiredFileNames(modelKey)) {
+      if (presentNames.has(reqName)) continue;
+      const catSha = entry?.files?.find((f) => f.name === reqName)?.sha256;
+      const item: { name: string; ok: boolean; expected?: string } = { name: reqName, ok: false };
+      if (catSha) item.expected = catSha;
+      files.push(item);
+    }
     return { ok: files.every((f) => f.ok), files };
   }
 
@@ -185,11 +233,18 @@ export class ModelStore {
     return urls;
   }
 
-  private async downloadOne(file: ModelCatalogFile, modelKey: string, timeoutMs: number, onProgress?: (info: { fileName: string; loadedBytes: number; totalBytes?: number }) => void): Promise<string> {
+  private async downloadOne(
+    file: ModelCatalogFile,
+    modelKey: string,
+    timeoutMs: number,
+    onProgress?: (info: { fileName: string; loadedBytes: number; totalBytes?: number }) => void,
+    fetchFn?: typeof fetch,
+  ): Promise<string> {
     const target = this.getModelFilePath(modelKey, file.name);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const part = `${target}.part`;
     const candidates = this.candidateUrls(file);
+    const doFetch = fetchFn ?? this.fetchFn;
     let lastError: unknown = null;
 
     for (const url of candidates) {
@@ -197,7 +252,7 @@ export class ModelStore {
       try {
         const headers: Record<string, string> = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' };
         if (existingBytes > 0) headers.Range = `bytes=${existingBytes}-`;
-        const resp = await this.fetchFn(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+        const resp = await doFetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
         if (resp.status !== 200 && resp.status !== 206) {
           throw new PigException('PIG_UPSTREAM_ERROR', `download failed HTTP ${resp.status} from ${url}`);
         }
@@ -235,6 +290,27 @@ export class ModelStore {
       allowUnverifiedLock?: boolean;
       onProgress?: (info: { fileName: string; loadedBytes: number; totalBytes?: number }) => void;
       timeoutMs?: number;
+      fetchFn?: typeof fetch;
+    },
+  ): Promise<{ ok: boolean; modelKey: string; files: string[]; sha256Verified: boolean }> {
+    const queueKey = `${this.modelsDir}::${modelKey}`;
+    const prev = modelPullQueues.get(queueKey) ?? Promise.resolve();
+    const next = prev.then(() => this.pullInternal(modelKey, opts), () => this.pullInternal(modelKey, opts));
+    const tracked: Promise<{ ok: boolean; modelKey: string; files: string[]; sha256Verified: boolean }> = next.finally(() => {
+      if (modelPullQueues.get(queueKey) === tracked) modelPullQueues.delete(queueKey);
+    });
+    modelPullQueues.set(queueKey, tracked);
+    return tracked;
+  }
+
+  private async pullInternal(
+    modelKey: string,
+    opts?: {
+      expectedSha256?: string;
+      allowUnverifiedLock?: boolean;
+      onProgress?: (info: { fileName: string; loadedBytes: number; totalBytes?: number }) => void;
+      timeoutMs?: number;
+      fetchFn?: typeof fetch;
     },
   ): Promise<{ ok: boolean; modelKey: string; files: string[]; sha256Verified: boolean }> {
     const entry = this.catalog[modelKey];
@@ -246,20 +322,29 @@ export class ModelStore {
       throw new PigException('PIG_PRECONDITION_FAILED', `model ${modelKey} has no pre-locked sha256 in catalog; pass expectedSha256 or allowUnverifiedLock: true`);
     }
 
+    const multiFile = entry.files.length > 1;
     const timeoutMs = opts?.timeoutMs ?? 120_000;
     const lockEntries: LockEntry[] = [];
     let allVerified = true;
 
     for (const file of entry.files) {
-      const actualSha = await this.downloadOne(file, modelKey, timeoutMs, opts?.onProgress);
-      const expectedSha = file.sha256 || opts?.expectedSha256;
+      // A single opts.expectedSha256 only applies to single-file models; multi-file models use per-file catalog sha.
+      const expectedSha = file.sha256 || (!multiFile ? opts?.expectedSha256 : undefined);
+      const target = this.getModelFilePath(modelKey, file.name);
+      let actualSha: string;
+      if (fs.existsSync(target) && expectedSha && sha256File(target).toLowerCase() === expectedSha.toLowerCase()) {
+        actualSha = sha256File(target);
+      } else {
+        actualSha = await this.downloadOne(file, modelKey, timeoutMs, opts?.onProgress, opts?.fetchFn);
+      }
       if (expectedSha && actualSha.toLowerCase() !== expectedSha.toLowerCase()) {
         try { fs.rmSync(`${this.getModelFilePath(modelKey, file.name)}.part`, { force: true }); } catch { /* ignore */ }
         throw new PigException('PIG_INVALID_ARGUMENT', `sha256 mismatch for ${file.name}: expected ${expectedSha}, got ${actualSha}`);
       }
       if (!expectedSha) allVerified = false;
-      const target = this.getModelFilePath(modelKey, file.name);
-      fs.renameSync(`${target}.part`, target);
+      if (fs.existsSync(`${target}.part`)) {
+        fs.renameSync(`${target}.part`, target);
+      }
       lockEntries.push({ name: file.name, sha256: actualSha, sizeBytes: fs.statSync(target).size });
     }
 

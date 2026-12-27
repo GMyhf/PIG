@@ -20,8 +20,24 @@ export const RiskClassSchema = z.enum([
 ]);
 export type RiskClass = z.infer<typeof RiskClassSchema>;
 
-export const DurationSchema = z.enum(['Once', 'Task', 'Session', 'Persistent']);
+const TTL_DURATION_RE = /^\d+(?:s|m|h|d|w)$/i;
+export const DurationSchema = z.union([
+  z.enum(['Once', 'Task', 'Session', 'Persistent']),
+  z.string().regex(TTL_DURATION_RE),
+]);
 export type Duration = z.infer<typeof DurationSchema>;
+
+export function parseDurationTtlMs(duration: string): { kind: 'Once' | 'Task' | 'Session' | 'Persistent'; ttlMs?: number } {
+  if (duration === 'Once' || duration === 'Task' || duration === 'Session' || duration === 'Persistent') {
+    return { kind: duration };
+  }
+  const m = duration.match(/^(\d+)(s|m|h|d|w)$/i);
+  if (m) {
+    const mult: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+    return { kind: 'Session', ttlMs: Number(m[1]) * mult[m[2].toLowerCase()] };
+  }
+  return { kind: 'Session' };
+}
 
 const PrincipalPatternSchema = z.union([
   z.string(),
@@ -63,7 +79,9 @@ export const GrantSpecSchema = z
         maxConcurrent: z.number().optional(),
       })
       .optional(),
-    purpose: z.string().optional(),
+    purpose: z.union([z.string(), z.array(z.string())]).optional(),
+    taskId: z.string().optional(),
+    sessionId: z.string().optional(),
     createdAt: z.union([z.string(), z.number()]),
     expiresAt: z.union([z.number(), z.string()]).optional(),
     revokedAt: z.union([z.number(), z.string()]).optional(),
@@ -90,6 +108,7 @@ export const ExecutionPermitSchema = z
     expiresAt: z.number(),
     maxUses: z.number().int().positive(),
     usedCount: z.number().int().nonnegative().optional(),
+    issuerPubKey: z.string().optional(),
     signature: z.string().min(1),
   })
   .loose();
@@ -156,6 +175,8 @@ export interface RiskAssessmentInput {
   sensitivityLevel?: number;
   paramsContainUntrusted?: boolean;
   reversible?: boolean;
+  blastRadiusCount?: number;
+  budgetRemaining?: number;
   thresholds?: { lowMax?: number; highMax?: number };
   aiAssessment?:
     | unknown
@@ -171,6 +192,30 @@ export interface RiskAssessmentResult {
   reasons: string[];
 }
 
+export const AuthorizeRequestSchema = z
+  .object({
+    principal: z.union([
+      z.string(),
+      z.object({ type: z.string(), id: z.string() }).loose(),
+    ]),
+    action: z.string().min(1),
+    resource: z.string(),
+    context: z.record(z.string(), z.unknown()).optional(),
+    params: z.unknown().optional(),
+    riskClass: RiskClassSchema.optional(),
+    permitTicket: z.union([z.string(), ExecutionPermitSchema]).optional(),
+    expectedAud: z.string().optional(),
+    targetDeployment: z.string().optional(),
+    sensitivityLevel: z.number().optional(),
+    paramsContainUntrusted: z.boolean().optional(),
+    aiAssessment: z.unknown().optional(),
+    reversible: z.boolean().optional(),
+    taskId: z.string().optional(),
+    attemptId: z.string().optional(),
+    sessionId: z.string().optional(),
+  })
+  .loose();
+
 export interface AuthorizeRequest {
   principal: { type: string; id: string } | string;
   action: string;
@@ -183,6 +228,14 @@ export interface AuthorizeRequest {
   targetDeployment?: string;
   sensitivityLevel?: number;
   paramsContainUntrusted?: boolean;
+  aiAssessment?: unknown;
+  reversible?: boolean;
+  taskId?: string;
+  attemptId?: string;
+  sessionId?: string;
+  skipPermitPrecheck?: boolean;
+  /** 仅由 CapabilityGateway 设置：允许本地低风险只读与中风险 local_write 基线放行（仍审计、查急停与 Cedar forbid）。 */
+  allowLocalBaseline?: boolean;
 }
 
 export interface AuthorizeResult {

@@ -75,6 +75,7 @@ export interface DisplayCoreOptions {
   actionHandlers?: Record<string, (ctx: any) => unknown>;
   onAction?: (ctx: any) => unknown;
   permissionResolver?: (ctx: any) => unknown;
+  osNotifier?: (input: { notificationId: string; title: string; body: string; priority: string; category: string }) => Promise<boolean> | boolean;
 }
 
 function parseHHmm(value: string | undefined, fallbackH: number, fallbackM: number) {
@@ -106,10 +107,12 @@ export class DisplayCore {
   private readonly policy?: any;
   private readonly ownsDb: boolean;
   private readonly subscribers = new Set<(event: UiEvent) => void>();
+  private readonly broadcastEvents = new WeakSet<UiEvent>();
   private readonly actionHandlers = new Map<string, (ctx: any) => unknown>();
   private readonly onAction?: (ctx: any) => unknown;
   private permissionResolver?: (ctx: any) => unknown;
   private petAdapter: PetAdapter | null = null;
+  private readonly osNotifier?: DisplayCoreOptions['osNotifier'];
 
   constructor(opts: DisplayCoreOptions = {}) {
     this.quietHours = opts.quietHours ? { ...opts.quietHours } : { start: '23:00', end: '08:00' };
@@ -119,6 +122,7 @@ export class DisplayCore {
     this.policy = opts.policy;
     this.onAction = opts.onAction;
     this.permissionResolver = opts.permissionResolver;
+    this.osNotifier = opts.osNotifier;
     if (opts.actionHandlers) {
       for (const [k, fn] of Object.entries(opts.actionHandlers)) {
         if (typeof fn === 'function') this.actionHandlers.set(k, fn);
@@ -188,13 +192,15 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
     this.permissionResolver = fn;
   }
 
-  emitUiEvent(type: string, data: unknown, opts?: { targetScreens?: string[] }): UiEvent {
+  emitUiEvent(type: string, data: unknown, opts?: { targetScreens?: string[]; broadcast?: boolean }): UiEvent {
     const event: UiEvent = {
       type,
       data,
       createdAt: new Date().toISOString(),
       targetScreens: opts?.targetScreens ?? [...this.activeScreens],
     };
+    const isBroadcast = opts?.broadcast ?? (!Array.isArray(opts?.targetScreens) || opts!.targetScreens!.length === 0);
+    if (isBroadcast) this.broadcastEvents.add(event);
     this.uiEvents.push(event);
     if (this.uiEvents.length > 2000) this.uiEvents.splice(0, this.uiEvents.length - 2000);
     this.db.raw
@@ -210,10 +216,22 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
     return event;
   }
 
-  subscribeUi(handler: (event: UiEvent) => void): () => void {
-    this.subscribers.add(handler);
+  subscribeUi(handler: (event: UiEvent) => void, opts?: { screenId?: string } | string): () => void {
+    const screenId = typeof opts === 'string' ? opts : opts?.screenId;
+    const filtered = screenId
+      ? (ev: UiEvent) => {
+          if (this.broadcastEvents.has(ev) || !Array.isArray(ev.targetScreens) || ev.targetScreens.length === 0 || ev.targetScreens.includes(screenId)) {
+            handler(ev);
+          }
+        }
+      : (ev: UiEvent) => {
+          if (this.broadcastEvents.has(ev) || !Array.isArray(ev.targetScreens) || ev.targetScreens.length === 0) {
+            handler(ev);
+          }
+        };
+    this.subscribers.add(filtered);
     return () => {
-      this.subscribers.delete(handler);
+      this.subscribers.delete(filtered);
     };
   }
 
@@ -273,9 +291,23 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
 
     const isPopup = channel === 'popup';
     const status = isPopup ? 'delivered_popup' : 'inbox_only';
-    const osNotification = isPopup;
+    const osNotificationRequested = isPopup;
     const notificationId = input.notificationId || `ntf_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
-    const targetScreens = Array.isArray(input.activeScreens) ? input.activeScreens : [...this.activeScreens];
+    const explicitTargets = Array.isArray(input.targetScreens)
+      ? input.targetScreens.map(String)
+      : (Array.isArray(input.activeScreens) ? input.activeScreens.map(String) : undefined);
+    const isBroadcastTargets = !explicitTargets || explicitTargets.length === 0;
+    const targetScreens = explicitTargets ?? [...this.activeScreens];
+
+    let osNotification = false;
+    if (isPopup && this.osNotifier) {
+      try {
+        osNotification = Boolean(await this.osNotifier({ notificationId, title: input.title, body: input.body, priority, category }));
+      } catch {
+        osNotification = false;
+      }
+    }
+    const deliveredChannel = isPopup ? (osNotification ? 'popup+os_notification' : 'ui_popup') : channel;
 
     const rawCard: Record<string, unknown> = {
       notificationId,
@@ -324,16 +356,18 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
       status,
       channel,
       osNotification,
+      osNotificationRequested,
+      deliveredChannel,
       read: false,
       activeScreens: targetScreens,
       ...(decisionReason ? { decisionReason } : {}),
     };
 
     if (isPopup) {
-      this.emitUiEvent('notification.popup', result, { targetScreens });
+      this.emitUiEvent('notification.popup', result, { targetScreens, broadcast: isBroadcastTargets });
       this.publishEvent('ai.pig.display.notification', notificationId, result);
     } else {
-      this.emitUiEvent('notification.inbox', { notificationId, status, channel, category, title: card.title }, { targetScreens });
+      this.emitUiEvent('notification.inbox', { notificationId, status, channel, category, title: card.title }, { targetScreens, broadcast: isBroadcastTargets });
     }
 
     return result;
@@ -357,6 +391,8 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
       status: String(row.status),
       channel: String(row.channel),
       osNotification: Number(row.os_notification) === 1,
+      osNotificationRequested: String(row.channel) === 'popup',
+      deliveredChannel: Number(row.os_notification) === 1 ? 'popup+os_notification' : (String(row.channel) === 'popup' ? 'ui_popup' : String(row.channel)),
       read: Number(row.read) === 1,
       activeScreens: JSON.parse(String(row.active_screens_json || '[]')),
     };
@@ -412,6 +448,18 @@ CREATE TABLE IF NOT EXISTS ui_event_log (
       this.actionHandlers.get(String(action.actionType)) ??
       this.actionHandlers.get(String(action.id)) ??
       (card.category === 'permission' ? this.actionHandlers.get('permission_decision') : undefined);
+
+    const hasHandler = Boolean(handler || (card.category === 'permission' && this.permissionResolver) || this.onAction);
+    if (!hasHandler) {
+      return {
+        ok: false,
+        reason: 'no_action_handler',
+        notificationId,
+        actionId: action.id,
+        actionType: action.actionType,
+        payload: action.payload ?? null,
+      };
+    }
 
     if (handler) {
       result = await handler(ctx);

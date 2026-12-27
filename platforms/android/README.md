@@ -1,60 +1,140 @@
 # PIG Android 原生保活壳与本地能力桥（ADR-0010 / ADR-0041 / ADR-0042）
 
-本目录提供 PIG 移动端非视觉 Android 原生壳的完整源码工程（Kotlin + Gradle KTS）。
-> 更新（2026-12-25）：已使用本机 `D:/Code/Android/Sdk`（Android SDK，`android-35` 平台 + build-tools `35.0.0`）与 Android Studio JBR（JDK 21）、Gradle 9.4.1 编译真实生成 Debug APK：`app/build/outputs/apk/debug/app-debug.apk`（包名 `ai.pig.mobile`、compileSdk 35、minSdk 26、debug 签名）。当前 `adb devices` 无已连接设备，未做真机安装运行截图。验证哈希见 `docs/impl/android-apk-build-verification.json`。
+本目录提供 PIG 移动端 Android 原生壳的源码工程（Kotlin + Gradle KTS，纯 Android SDK 框架组件，不依赖外部 UI 库）。
 
-## 职责与设计边界
-1. **双层分工（ADR-0010）**：Android 原生壳负责系统级保活（前台服务 + 部分唤醒锁 + 开机自启广播 + 电源遥测采集），执行环境运行在 **Termux** 中的 PIG Node Runtime。原生壳通过 **Termux 官方公开的 `com.termux.app.RUN_COMMAND` Intent**（参数为数组形式传递，非拼接 shell 字符串）在后台安全启动 Termux 内的 `pig` 进程；Termux 需在 `~/.termux/termux.properties` 开启 `allow-external-apps = true`。
-2. **本地垂类 ASR 能力桥（`ai.pig.asr.transcribe`）**：通过 `SherpaAsrBridge.kt` 定义 JNI 原生接口（`System.loadLibrary("sherpa-onnx-jni")` 动态加载，ABI `arm64-v8a`），`LoopbackAsrHttpServer.kt` 在 **仅回环地址 `127.0.0.1`** 监听带一次性随机 Bearer Token 校验的 HTTP 接口。PIG 的 `CalcCore` 把手机的 ASR 能力当作标准 Compute Unit 注册进 `CapabilityRegistry`，与 PC 上 Node Addon 的 `ai.pig.asr.transcribe` 同名同契约，由 Calc 结合 Energy/电量/网络/偏好动态选址（**不写死手机禁止或必须跑模型**）。
-3. **电源遥测桥（`PowerTelemetryBridge.kt`）**：读取系统电池广播状态与 `BatteryManager` 遥测数据，按 PIG `PowerSnapshot` 契约 POST 到本地/局域网 Runtime 的 `/v1/energy/report` 接口供 `EnergyCore` 消费。
-4. **模型边界（ADR-0040）**：本工程**不打包任何本地通用 LLM/VLM 权重或推理引擎**；唯一预留的 JNI 原生库接口是 `sherpa-onnx` 的 Paraformer ASR（垂类小模型），模型文件需用户显式导入。
+> **真实构建与装机状态（修正 V-4 文档矛盾，2026-12-27 Wave 2）**：
+> - **本机已完成真实 Debug APK 编译**：使用 `D:/Code/Android/Sdk`（`platforms/android-35`、`build-tools/35.0.0`）、Android Studio JBR（JDK 21）、Gradle 9.4.1 + AGP 9.2.0 + Kotlin 2.2.10 离线构建 `assembleDebug` 多次 `BUILD SUCCESSFUL`，产物为 `app/build/outputs/apk/debug/app-debug.apk`（包名 `ai.pig.mobile`，debug 签名）。验证记录见 `docs/impl/android-apk-build-verification.json`，Wave 2 修复后亦在隔离 worktree 重新实测编译通过。
+> - **后续提交记录显示已做过 vivo V2458A 真机安装测试**：提交 `dfe56e1`（`feat(android): install PIG app on vivo V2458A device...`）与提交 `b13346c`（一键安装脚本）证明本机后续确有连接 vivo V2458A 真机并安装测试的记录。因此 README 早期写的“当前 `adb devices` 无设备、未做真机安装运行截图”**已过时**（那是 2026-12-25 首次编译时刻的状态，不是后续现状）；同时 `docs/impl/21-*.md`（`impl21:117`）所称“Android 无 SDK、APK 未编译、仍是源码骨架”也**早已过时**。
+> - **Wave 2 本轮验证说明**：本轮整改在隔离 worktree（`fix/w2-android`）完成 Kotlin 真实编译（`assembleDebug` 成功）与静态契约测试；为避开主工作区未提交文件（`MainActivity.kt` / `AndroidManifest.xml` 等）冲突，本轮**未改动、也未在真机上重测合并后的完整壳行为**（详见文末“与用户未提交改动合并清单”）。
 
-## 目录结构
+## 职责与设计边界（与当前真实代码一致）
+
+1. **双层分工与跨 UID 边界（ADR-0010 / v1.3 §14.2，P1-AND-1 修正后）**：
+   - 原生壳（APK UID `ai.pig.mobile`）负责前台服务保活、WakeLock 滚动续期、开机自启与健康监管、电源遥测采集、本地 ASR 回环服务；Termux（UID `com.termux`）内运行 Node Runtime。
+   - **跨 UID 现实**：原生壳与 Termux 是不同 Linux UID，原生侧**没有** Termux 子进程的 Java `Process` 句柄，也没有直接 stdio/UDS 句柄继承（计划书同 UID UDS/stdio 形态在当前 Termux 外部共存方案下不成立；`scripts/deploy-phone-mesh-node.py` 走 shell UID `/data/local/tmp` 又是另一条游离路径）。
+   - **真实桥接机制（`TermuxCommandBridge.kt`）**：通过 Termux 官方 `com.termux.app.RUN_COMMAND` Intent 发送，参数用 `String[]` 传递：
+     - 命令形式为 `bash -lc <固定脚本常量> pig-launch <projectDir> <dataDir> <port> ...`，脚本内只引用 `"$1"` / `"$2"` / `"$@"`，**绝不把路径或参数拼接进 shell 脚本字符串**；确需单值转义时用 `shSingleQuote`（`'` → `'\''`）。
+     - **项目根与数据目录分离且与 `scripts/termux/setup-termux.sh` 三处统一**：
+       - 项目根 `projectDir` 默认 `/data/data/com.termux/files/home/pig`（脚本 `$HOME/pig`，含 `apps/cli/dist/cli.js` 或 `cli.mjs`）；
+       - 数据目录 `dataDir`（`--dir` / `--data-dir`）默认 `/data/data/com.termux/files/home/pig-data`（脚本 `$HOME/pig-data`），同时用于存放 `node.pid`、`pig-node.log`、`pig-launch.log`。
+       - 脚本先检查 CLI 入口文件存在，不存在立即非零退出（`exit 2`）并写日志，**不盲目 `cd` 后 `nohup` 假装启动**。
+     - **健康确认**：`sendRunCommand` 仅表示广播已发出；`launchAndVerify` 会带超时（默认 45s）与间隔（1.5s）轮询 `http://127.0.0.1:<port>/health`，**校验 HTTP 200 且 JSON `ok:true`**（并记录 `nodeId`）后才判定运行成功；超时返回失败结果并给出排查日志命令。
+2. **保活服务、健康监管与 WakeLock（`PigKeepAliveService.kt` / `BootCompletedReceiver.kt`）**：
+   - `PigKeepAliveService` 内建 Handler 定期健康监控（默认每 15s 探测 `/health`）：连续失败达到阈值（3 次）后重新走 Termux RUN_COMMAND 拉起并做健康确认；失败重试采用指数退避（30s → 60s → 120s…上限 10min）防风暴。`onStartCommand` 返回 `START_STICKY`，被系统重启时恢复监控；`termuxBackendHealthy` 只有健康确认通过才置 `true`，不会一次拉起永久锁死。
+   - `PARTIAL_WAKE_LOCK` 不再只拿一次固定 10h 到期裸奔：每次申请为 **1h 分段超时**，服务 Handler 每 **30min** 检查 `isHeld` 并续期，`onDestroy` 正确 `release`。
+   - `BootCompletedReceiver` 开机读取 `pig_shell` SharedPreferences（默认目录与上述一致），在 `goAsync()` 预算内对启动前台服务失败做最多 3 次有限重试（间隔 2s），后续后端可用性由保活服务持续健康监控兜底。
+   - **已知缺口（需合并用户未提交文件）**：HEAD 版 `MainActivity.kt` 启动 App 时**不会**自动调用 `PigKeepAliveService.start(...)`（目前只有开机广播启动它）；用户未提交的 `MainActivity.kt` / `AndroidManifest.xml` 合并时需一并补上启动与权限声明（见文末清单）。
+3. **本地垂类 ASR 能力桥（`ai.pig.asr.transcribe`，P1-AND-2 修正后）**：
+   - `SherpaAsrBridge.kt` **不再声明自定义 JNI `external` 方法**（官方 `libsherpa-onnx-jni.so` 只导出 `com.k2fsa.sherpa.onnx.*` 的 JNI 符号，不导出 `ai.pig.mobile.*` 符号）。改为在运行时通过**反射**调用官方 sherpa-onnx AAR 的 `OfflineRecognizer` / `OfflineRecognizerConfig` / `OfflineModelConfig` / `OfflineParaformerModelConfig` / `FeatureConfig` API（类名、无参构造、setter 与 `OfflineRecognizer(null, config)` / `createStream` / `acceptWaveform` / `decode` / `getResult` / `release` 已用官方 `sherpa-onnx-1.13.4` AAR `javap` 核对）。
+   - 编译期不依赖未声明的 AAR 类，因此未放入 AAR 时工程照常编译；运行时 `System.loadLibrary("sherpa-onnx-jni")` 捕获 `Throwable`，并暴露 `isBackendAvailable()` 与诚实的 `lastInitError`。仅在 `.int8.onnx`（优先 `model.int8.onnx`）与 `tokens.txt` 都存在且反射创建成功后才可用；缺失时返回明确不可用原因，**绝不抛 `UnsatisfiedLinkError` 崩溃**。
+   - `PigKeepAliveService` 启动时在后台线程实例化 `SherpaAsrBridge` 与 `LoopbackAsrHttpServer`（销毁时正确 `close()`/`stop()`）。回环 HTTP 服务只绑 `127.0.0.1`（默认端口 `17895`）、校验 `Authorization: Bearer <token>`（`MessageDigest.isEqual` 常量时间比较）；token 从 Intent `EXTRA_ASR_AUTH_TOKEN` 或 `pig_shell` 的 `asr_auth_token` 读取，缺失时用 `SecureRandom` 生成并持久化，**无硬编码密钥**。桥不可用时不会启动伪造 `modelReady` 的服务，`getCapabilityRegistrationPayload()` 的 `modelReady` 如实反映 `bridge.isReady`。
+   - 电源遥测桥（`PowerTelemetryBridge.kt`）：由 `PigKeepAliveService` 实例化并每 60s 调度上报；读取电池广播生成 `PowerSnapshot` JSON，POST 到配置的 `<power_report_url>/v1/energy/report`（若 URL 已以该路径结尾则不重复拼接）。上报 URL 从 Intent `EXTRA_POWER_REPORT_URL` 或 `pig_shell` 的 `power_report_url` 读取，**默认空字符串不上报**；Bearer 从 `EXTRA_POWER_BEARER_TOKEN` / `power_bearer_token` 读取，非空才附 `Authorization` 头。
+4. **模型边界（ADR-0040）**：本工程**不打包任何本地通用大模型权重或推理引擎**；唯一原生推理接口是 `sherpa-onnx` 的 Paraformer ASR（垂类小模型），`.so`/AAR 与模型文件均需用户显式提供。
+
+## 目录结构与职责
+
 ```
 platforms/android/
-├── build.gradle.kts
+├── build.gradle.kts          # buildscript 固定 AGP 9.2.0 / Kotlin 2.2.10（settings/根脚本，沿用现状）
 ├── settings.gradle.kts
+├── gradle.properties         # android.builtInKotlin=false / newDsl=false 兼容独立 Kotlin 插件（入库文件，勿写密码）
 ├── README.md
-└── src/main/
-    ├── AndroidManifest.xml
-    └── java/ai/pig/mobile/
-        ├── PigKeepAliveService.kt     # 前台保活服务 + WakeLock + Termux 拉起
-        ├── TermuxCommandBridge.kt     # Termux RUN_COMMAND 官方 Intent 数组参数桥
-        ├── SherpaAsrBridge.kt         # Paraformer ASR JNI 封装与能力注册描述
-        ├── LoopbackAsrHttpServer.kt   # 127.0.0.1 回环 + Token 鉴权的最小 HTTP 能力服务
-        ├── PowerTelemetryBridge.kt    # 电池遥测读取与 /v1/energy/report 上报
-        └── BootCompletedReceiver.kt   # 开机自启广播接收器
+└── app/
+    ├── build.gradle.kts      # release 签名配置从环境变量/keystore.properties/local.properties 读取
+    └── src/main/
+        ├── AndroidManifest.xml
+        └── java/ai/pig/mobile/
+            ├── MainActivity.kt             # [用户未提交改动占用] WebView 容器（本轮未改）
+            ├── FloatingPetService.kt       # [用户未提交改动占用] 系统级悬浮球（本轮未改）
+            ├── PetChatActivity.kt          # [用户未提交改动占用] 对话窗口（本轮未改）
+            ├── NodeEndpoint.kt             # [用户未提交改动占用] 节点地址候选（本轮未改）
+            ├── PigKeepAliveService.kt      # 前台保活 + WakeLock 滚动续期 + 健康监管退避拉起 + ASR/电源桥启停
+            ├── TermuxCommandBridge.kt      # RUN_COMMAND 位置参数启动脚本 + /health JSON 健康确认
+            ├── BootCompletedReceiver.kt    # 开机拉起保活服务（目录统一 + 有限重试）
+            ├── SherpaAsrBridge.kt          # Paraformer ASR：反射调用官方 sherpa-onnx AAR API（无自定义 JNI 符号）
+            ├── LoopbackAsrHttpServer.kt    # 127.0.0.1 回环 + 常量时间 Bearer 校验的最小 HTTP ASR 服务
+            └── PowerTelemetryBridge.kt     # 电池遥测读取与 /v1/energy/report 上报（Bearer 可配置）
 ```
 
-## 构建与部署说明（诚实状态）
+## 构建与签名说明（诚实状态）
 
-- **当前状态**：Kotlin 源码、工程配置与 APK 打包均已在本机真实构建通过。本机 Android 环境位于自定义目录（未设 `ANDROID_HOME` 系统环境变量，故默认路径探测容易漏判）：
-  - Android SDK：`D:\Code\Android\Sdk`（`platforms/android-35`、`build-tools/35.0.0`、`platform-tools/adb.exe`）
-  - Android Studio：`D:\Code\Android Studio`（JBR JDK 21：`jbr/bin/java.exe`）
-  - Gradle 发行版：`D:\Code\GradleDist\gradle-9.4.1`（及 `C:\Users\user\.gradle` 下 8.14.4），缓存 `D:\Code\GradleHome`
-  - `JAVA_HOME` 系统变量为 `D:\Code\JavaJDK`（Temurin 17）
+### 本机环境（自定义目录，未设系统 `ANDROID_HOME`）
+- Android SDK：`D:\Code\Android\Sdk`（`platforms/android-35`、`build-tools/35.0.0`、`platform-tools/adb.exe`）
+- JDK：`D:\Code\Android Studio\jbr`（Android Studio 自带 JBR）
+- Gradle 发行版：`D:\Code\GradleDist\gradle-9.4.1`；依赖缓存 `GRADLE_USER_HOME=D:\Code\GradleHome`
+- 工程 `local.properties` 写 `sdk.dir=D:/Code/Android/Sdk`（已加入 `.gitignore` 不入库）。
 
-  构建脚本在 `build.gradle.kts` 中通过 `buildscript classpath` 固定使用 AGP `9.2.0` 与 Kotlin 插件 `2.2.10`，并在 `gradle.properties` 配置 `android.builtInKotlin=false`、`android.newDsl=false` 兼容独立 Kotlin 插件。本机重编命令（PowerShell）：
-  ```powershell
-  $env:ANDROID_HOME = 'D:\Code\Android\Sdk'
-  $env:ANDROID_SDK_ROOT = 'D:\Code\Android\Sdk'
-  $env:JAVA_HOME = 'D:\Code\Android Studio\jbr'
-  $env:GRADLE_USER_HOME = 'D:\Code\GradleHome'
-  & 'D:\Code\GradleDist\gradle-9.4.1\bin\gradle.bat' -p 'D:\Work\PIG\platforms\android' assembleDebug --no-daemon
-  ```
-  若首次补齐缺失传递依赖需联网（后续离线加 `--offline` 即可）；工程根 `local.properties` 写 `sdk.dir=D:/Code/Android/Sdk`（已加入 `.gitignore` 不入库）。
-- 构建 APK：在本机安装 Android Studio（或 Android command-line tools + SDK Platform 34 / Build-Tools），在 `platforms/android` 目录执行 `gradle :assembleRelease`（或 `./gradlew` 由 Android Studio 自动生成 wrapper）。
-- 原生 ASR `.so`：放置官方 `sherpa-onnx` Android AAR 中的 `libsherpa-onnx-jni.so` 与 `libsherpa-onnx-c-api.so`（`arm64-v8a` 与 `armeabi-v7a`）到 `src/main/jniLibs/<abi>/`，并在模型导入后通过参数传入模型路径（`model.int8.onnx` + `tokens.txt`，模型不在 APK 内捆绑）。
-- Termux 端配置：在 Termux 中编辑 `~/.termux/termux.properties` 加入 `allow-external-apps = true` 后执行 `termux-reload-settings`。PIG 端使用 `scripts/termux/setup-termux.sh` 安装 Node 环境。
+### Debug 构建（已实测 `BUILD SUCCESSFUL`）
+在仓库根目录通过全局互斥锁运行（离线 `--offline`、`--no-daemon` 已写入 `D:/Work/PIG/tmp/run-android-gradle.mjs`）：
+```bash
+node D:/Work/PIG/tmp/global-test-mutex.mjs D:/Work/PIG/tmp/run-android-gradle.mjs <worktree-or-main>/platforms/android assembleDebug
+```
+也可在本机 PowerShell 中直接执行：
+```powershell
+$env:ANDROID_HOME = 'D:\Code\Android\Sdk'
+$env:ANDROID_SDK_ROOT = 'D:\Code\Android\Sdk'
+$env:JAVA_HOME = 'D:\Code\Android Studio\jbr'
+$env:GRADLE_USER_HOME = 'D:\Code\GradleHome'
+& 'D:\Code\GradleDist\gradle-9.4.1\bin\gradle.bat' -p '<worktree-or-main>\platforms\android' assembleDebug --no-daemon --offline
+```
 
-## 三种移动端使用方式（2026-12-24 补齐）
+### Release 签名配置（防密码硬编码与签名冲突）
+
+- `app/build.gradle.kts` 按以下优先级读取 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`：
+  1. 环境变量：`PIG_STORE_FILE`、`PIG_STORE_PASSWORD`、`PIG_KEY_ALIAS`、`PIG_KEY_PASSWORD`；
+  2. `platforms/android/keystore.properties` 或 `platforms/android/app/keystore.properties`（**自行创建、绝不入库**；仓库当前 `.gitignore` 已忽略 `*.keystore`，建议同时在本地 `.git/info/exclude` 加 `keystore.properties`）；
+  3. 已 gitignore 的 `platforms/android/local.properties`、用户级 `~/.gradle/gradle.properties` 或命令行 `-PstoreFile=...` 等 Gradle properties。
+- **四项齐全**且 `storeFile` 文件存在时：挂载 `signingConfigs.create("releaseSigning")` 并赋给 `release`；若配置了路径但文件不存在，构建立即报明确错误。
+- **未配置完整签名**时：**不写死任何密码、不挂 debug 签名伪造已签名 release**。实测离线 `assembleRelease` 产出 `app/build/outputs/apk/release/app-release-unsigned.apk`，`apksigner verify` 报 `DOES NOT VERIFY`（未签名）。
+  - **未签名的 release APK 不可直接安装或覆盖安装**，需先用 `apksigner` 或自己的 keystore 签名。
+  - 已安装 debug 签名 APK 的手机若改用另一把 release 密钥覆盖安装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，须先卸载旧包（注意备份本地配置）再安装。
+  - 为兼容本机离线缓存未预置 lint-gradle 工具依赖的情况，`lint { checkReleaseBuilds = false }` 关闭了 release 打包强制 `lintVital`；release 构建前建议手动跑 `lintDebug`。
+
+### 原生 ASR `.so` / AAR 接入
+- 将官方 `sherpa-onnx` AAR 中的 `jni/arm64-v8a/libsherpa-onnx-jni.so` 与 `libsherpa-onnx-c-api.so` 放到 `app/src/main/jniLibs/arm64-v8a/`（或在 `app/build.gradle.kts` 的 `dependencies` 添加官方 AAR 文件依赖）。
+- 将 Paraformer 模型（如 `model.int8.onnx` 和 `tokens.txt`）放入应用私有目录 `filesDir/models/asr-paraformer-zh-int8/`（或通过 `PigKeepAliveService.EXTRA_ASR_MODEL_DIR` / `pig_shell` 的 `asr_model_dir` 指定其他路径）。
+- Termux 端配置：在 `~/.termux/termux.properties` 加 `allow-external-apps = true` 并执行 `termux-reload-settings`（APK 需声明 `com.termux.permission.RUN_COMMAND` 权限，Manifest 中已声明）。PIG 环境安装用 `scripts/termux/setup-termux.sh`（默认装到 `$HOME/pig`、数据目录 `$HOME/pig-data`）。
+
+## 与用户未提交改动合并后的待办清单（重要）
+
+为避免与主工作区未提交改动冲突，本轮**严格未改** `AndroidManifest.xml`、`MainActivity.kt`、`FloatingPetService.kt`、`NodeEndpoint.kt`、`PetChatActivity.kt`。已核对主工作区这 5 个未提交改动的真实内容（`git diff` 只读检查），合回主工作区时请按以下清单处理：
+
+1. **5 个占用文件必须作为整体采用用户未提交版（防 `PetChatActivity` 编译断裂）**：
+   - 用户未提交版已删除 `PetChatActivity.kt`，并同步在 `AndroidManifest.xml` 删除了 `.PetChatActivity` `<activity>` 声明（manifest diff 删除了第 39–45 行附近的 activity 块），用户版 `FloatingPetService.kt` 也已改为原生 `AlertDialog` 而不再引用 `PetChatActivity`。
+   - 但分支 HEAD 版 `FloatingPetService.kt` 仍含 `Intent(this, PetChatActivity::class.java)`。**切勿只合用户版 manifest 而保留 HEAD 版 `FloatingPetService.kt`**，否则编译报 `Unresolved reference: PetChatActivity`。反之保留 HEAD manifest + 用户版 `PetChatActivity.kt` 删除/保留均需匹配。
+2. **`MainActivity` 启动保活服务（补 ADR-0010 主入口断链）**：
+   - 已核实用户未提交版 `MainActivity.kt`（`onCreate` 在第 53 行附近，`webViewClient` 在第 100 行附近）仍未调用 `PigKeepAliveService.start(...)`。
+   - 在其 `onCreate` UI 初始化完成后补入：
+     ```kotlin
+     PigKeepAliveService.start(
+         this,
+         dataDir = PigKeepAliveService.DEFAULT_DATA_DIR,
+         autoStartTermux = true,
+         projectDir = PigKeepAliveService.DEFAULT_PROJECT_DIR
+     )
+     ```
+   - 若需配置端口或开机拉起偏好，可用 `Intent` 附 `PigKeepAliveService.EXTRA_PORT` 启动服务或写入 `pig_shell` SharedPreferences（`runtime_port` / `termux_project_dir` / `termux_data_dir`）。
+3. **`MainActivity` WebView 文件选择与麦克风权限链路（P1-MOB-1，用户版仍未实现）**：
+   - 用户未提交版 `MainActivity.kt` 在第 99 行加了 `addJavascriptInterface(NativeBridge(), "PigNativeBridge")`、第 100 行只设了 `webViewClient = object : WebViewClient()`，仍无 `webChromeClient`。
+   - 在 `webView` 初始化块（`webViewClient = ...` 旁）补设 `webChromeClient = object : WebChromeClient()`：
+     - 重写 `onShowFileChooser` 拉起系统文件选择器并用 `ValueCallback<Uri[]>` 回传结果；
+     - 重写 `onPermissionRequest` 仅对可信本地/已配置源且确实请求 `RESOURCE_AUDIO_CAPTURE` 时授予权限；
+     - 在 `AndroidManifest.xml` `<manifest>` 权限区（第 4–15 行一带）补充 `<uses-permission android:name="android.permission.RECORD_AUDIO" />`（若支持拍照再补 `CAMERA`），并在运行时申请麦克风权限。
+   - **注意保留用户版改动**：`PigNativeBridge` JS 接口、单页 `/mobile/`（用户版已去掉原生底栏 `routes = listOf("/mobile/", "/console", "/settings", "/pet")`）。因此合并后 `tests/mobile-web-and-native.test.ts:102`（断言含 `"/console", "/settings", "/pet"`）会失败，属审计 V-1 已指出的测试预期过时，需由负责用户合并的人更新该测试，不在本轮越权修改。
+4. **Android 12+ 后台启动 FGS、悬浮球鉴权与节点地址安全**：
+   - 用户版 `AndroidManifest.xml` 保留了 `.PigKeepAliveService`（约第 41 行，`specialUse` FGS）与 `BootCompletedReceiver`（`BOOT_COMPLETED`）声明；合并后请确认二者及权限未丢失。
+   - 若后台拉起 FGS 遇 `ForegroundServiceStartNotAllowedException`，引导用户关闭电池优化并允许自启动。
+   - 合入用户版 `FloatingPetService.kt` / `NodeEndpoint.kt` / `MainActivity.kt` 时检查：长按换肤 `/v1/pet/skin` 是否带 `Authorization: Bearer`（用户未提交版仍需复核）、是否仍硬编码个人 Tailscale IP `100.64.0.10`、`base_url` extra 信任与 SAS 候选地址喷洒。
+
+## 三种移动端使用方式
 
 1. **手机浏览器 / PWA 访问电脑上的 PIG（最快，免编译 APK）**：
    - 电脑上执行 `node apps/cli/dist/cli.js start --dir ./data --host 0.0.0.0 --port 17890`，CLI 输出 `lanUrls`（局域网访问地址）。
    - 手机与电脑连同一 Wi-Fi（Windows 防火墙首次弹窗允许 Node 专用网络访问），手机浏览器打开 `http://<电脑局域网IP>:17890/console`。
-   - 界面已针对手机窄屏做响应式适配，并带 `manifest.webmanifest` + Service Worker：在手机 Chrome「添加到主屏幕」或 iPhone Safari「分享 → 添加到主屏幕」后可全屏当 App 使用（访问局域网 HTTP 时 Service Worker 受安全上下文限制自动跳过不影响网页功能；本机 HTTPS 或 localhost 时完整启用 PWA）。
-2. **手机本地原生 App（本工程 `MainActivity.kt`）**：
-   - 手机已装 Termux 并在 Termux 里跑起 `pig start`（或连接局域网 PC 的地址）时，APK 内是一个纯 Android 原生壳（无外部 UI 库依赖）：原生顶部按钮（启动 Termux 后端 / 开启系统悬浮球）+ WebView 三标签切换「总控制台 / 设置 / 猪球预览」。
-3. **系统级原生悬浮猪球（本工程 `FloatingPetService.kt`）**：
-   - 使用 Android `WindowManager` `TYPE_APPLICATION_OVERLAY`，**真正浮在手机所有 App 上方**（不只是网页）。
-   - 直接使用打包进 `res/drawable-nodpi/` 的原画抠图 `mecha_front.png` / `mochi1.png`（透明窗 `PixelFormat.TRANSLUCENT`），可手指拖动换位；单击换肤、双击打开总控制台 App；后台每 6 秒轮询本地 `/v1/approvals`，有待审批事项自动冒泡，点按弹出**原生 `AlertDialog`**，点「批准一次」直接 POST `/v1/approvals/resolve` 签发并核销 Once 执行票。
+   - 界面已针对手机窄屏做响应式适配，并带 `manifest.webmanifest` + Service Worker：在手机 Chrome「添加到主屏幕」后可全屏当 App 使用（局域网 HTTP 非安全上下文时 Service Worker 自动跳过，不影响网页功能）。
+2. **手机本地原生 App（本工程 `MainActivity.kt` + Termux 后端）**：
+   - 手机已装 Termux（F-Droid 同源版本）并运行 `scripts/termux/setup-termux.sh` 安装到 `$HOME/pig`、初始化 `$HOME/pig-data`、开启 `allow-external-apps = true`。
+   - 安装 `app-debug.apk`（或由 `MainActivity` 入口/开机广播启动 `PigKeepAliveService`），保活服务会探测 `127.0.0.1:17890/health`、必要时通过 Termux RUN_COMMAND 拉起 Node，并提供 WebView 三/四标签页面与系统级悬浮球。
+   - 也可直接连接局域网 PC 的地址（App 内「节点地址」按钮配置）。
+3. **系统级原生悬浮猪球（`FloatingPetService.kt`）**：
+   - 使用 Android `WindowManager` `TYPE_APPLICATION_OVERLAY` 浮在其他 App 上方；打包原画抠图 `mecha_front.png` / `mochi1.png`（`PixelFormat.TRANSLUCENT`），可拖动换位、双击打开对话/控制台，轮询 `/v1/approvals` 弹原生 `AlertDialog` 批准一次并核销 Once 执行票。

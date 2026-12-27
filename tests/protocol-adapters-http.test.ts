@@ -43,16 +43,25 @@ describe('HTTP exposure of MCP / A2A / AG-UI adapters on NodeRuntime HTTP server
     expect(initRes.id).toBe(1);
     expect(initRes.result?.serverInfo?.name || initRes.result?.capabilities).toBeTruthy();
 
-    const listRes = await (await fetch(`${base}/mcp`, {
+    // Default /mcp excludes test_fixture capabilities; explicit includeTestFixtures=true opts in.
+    const defaultListRes = await (await fetch(`${base}/mcp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 20, method: 'tools/list', params: {} }),
+    })).json() as any;
+    const toolName = encodeCapabilityIdToToolName('test.mcp.add');
+    expect((defaultListRes.result?.tools || []).some((t: any) => t.name === toolName)).toBe(false);
+
+    const listRes = await (await fetch(`${base}/mcp?includeTestFixtures=true`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
     })).json() as any;
     const tools: any[] = listRes.result?.tools || [];
     expect(tools.length).toBeGreaterThan(0);
-    const toolName = encodeCapabilityIdToToolName('test.mcp.add');
-    expect(tools.some(t => t.name === toolName || t.name.includes('mcp'))).toBe(true);
+    const addTool = tools.find((t) => t.name === toolName);
+    expect(addTool).toBeTruthy();
+    expect(addTool.inputSchema?.properties?.a?.type).toBe('number');
 
-    const callRes = await (await fetch(`${base}/mcp`, {
+    const callRes = await (await fetch(`${base}/mcp?includeTestFixtures=true`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: toolName, arguments: { a: 3, b: 4 } } }),
     })).json() as any;

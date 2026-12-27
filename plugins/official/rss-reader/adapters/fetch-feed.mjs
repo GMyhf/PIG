@@ -20,6 +20,7 @@ export async function run(input = {}, ctx = {}) {
   const xml = await fetchXmlText(url, ctx, {
     timeoutMs: Number(input.timeoutMs || cfg.timeoutMs || 10000),
     maxBytes: 2 * 1024 * 1024,
+    allowLoopback: input.allowLoopback === true || cfg.allowLoopback === true,
   });
   const parsed = parseFeed(xml, maxItems);
   return {

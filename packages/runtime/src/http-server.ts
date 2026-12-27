@@ -23,10 +23,14 @@ const STATUS_BY_CODE: Record<string, number> = {
   PIG_CONFLICT: 409,
   PIG_PRECONDITION_FAILED: 409,
   PIG_RATE_LIMITED: 429,
+  PIG_RESOURCE_EXHAUSTED: 429,
   PIG_TIMEOUT: 504,
   PIG_CAPABILITY_UNAVAILABLE: 503,
   PIG_ENERGY_CONSTRAINT: 503,
   PIG_PLATFORM_UNSUPPORTED: 501,
+  PIG_UPSTREAM_ERROR: 502,
+  PIG_VERSION_INCOMPATIBLE: 400,
+  PIG_RESYNC_REQUIRED: 409,
 };
 
 function statusForCode(code: string): number {
@@ -38,6 +42,20 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.statusCode = status;
   res.setHeader('content-type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
+}
+
+function assertJsonContentType(req: http.IncomingMessage): void {
+  const rawCt = req.headers['content-type'];
+  const ct = String(Array.isArray(rawCt) ? rawCt[0] : rawCt || '').split(';')[0].trim().toLowerCase();
+  if (!ct || ct === 'application/json' || ct.endsWith('+json')) return;
+  throw new PigException('PIG_INVALID_ARGUMENT', `Unsupported Content-Type '${ct}': expected application/json`, { retryable: false });
+}
+
+function cacheRawBody(req: http.IncomingMessage, raw: string): void {
+  (req as any)._prefetchedRawBody = raw;
+  const buf = Buffer.from(raw, 'utf8');
+  // Preserve body for downstream handlers that iterate `for await (const ch of req)` (e.g. ui-api.ts).
+  (req as any)[Symbol.asyncIterator] = async function* () { yield buf; };
 }
 
 async function readRawBody(req: http.IncomingMessage): Promise<string> {
@@ -52,10 +70,13 @@ async function readRawBody(req: http.IncomingMessage): Promise<string> {
     }
     chunks.push(buf);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  const raw = Buffer.concat(chunks).toString('utf8');
+  cacheRawBody(req, raw);
+  return raw;
 }
 
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+  assertJsonContentType(req);
   const raw = (await readRawBody(req)).trim();
   if (!raw) return {};
   try {
@@ -65,6 +86,74 @@ async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, a
   } catch {
     throw new PigException('PIG_INVALID_ARGUMENT', 'Request body is not valid JSON');
   }
+}
+
+function isLoopbackOriginHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
+/** Origin allowlist: loopback origins or exact same-host origin matching the request Host header. Never '*'. */
+function isOriginAllowedForRequest(origin: string | undefined, req: http.IncomingMessage): boolean {
+  if (!origin) return true;
+  try {
+    const u = new URL(origin);
+    if (isLoopbackOriginHostname(u.hostname)) return true;
+    const hostHeader = String(req.headers.host || '').toLowerCase();
+    if (hostHeader && u.host.toLowerCase() === hostHeader) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function applyCorsHeaders(req: http.IncomingMessage, res: http.ServerResponse): void {
+  const origin = req.headers.origin ? String(req.headers.origin) : '';
+  res.setHeader('access-control-allow-methods', 'GET,POST,OPTIONS');
+  res.setHeader('access-control-allow-headers', 'content-type,authorization,last-event-id,x-pig-node,x-pig-ts,x-pig-nonce,x-pig-sig');
+  res.setHeader('vary', 'Origin');
+  if (origin && isOriginAllowedForRequest(origin, req)) {
+    res.setHeader('access-control-allow-origin', origin);
+  }
+}
+
+function hasAnyNodeSigHeader(headers: http.IncomingHttpHeaders): boolean {
+  return Boolean(headers['x-pig-node'] || headers['x-pig-ts'] || headers['x-pig-nonce'] || headers['x-pig-sig']);
+}
+
+function makeNodeCaller(nodeId: string): Record<string, unknown> {
+  return { type: 'node', id: nodeId, principalType: 'node', principalId: nodeId, authenticatedNode: nodeId };
+}
+
+function makeDeviceCaller(devAuth: any): Record<string, unknown> {
+  return {
+    type: 'device',
+    id: devAuth.deviceId,
+    principalType: 'device',
+    principalId: devAuth.deviceId,
+    scopes: devAuth.scopes,
+    deviceName: devAuth.name,
+  };
+}
+
+function resolveHttpDataPrincipal(req: http.IncomingMessage, isLoopback: boolean, requestedCaller?: unknown): string | undefined {
+  const nodeId = (req as any)._pigNodeAuth?.nodeId;
+  if (nodeId) return 'core';
+  const deviceId = (req as any)._pigDeviceAuth?.deviceId;
+  if (deviceId) return `device:${deviceId}`;
+  if (isLoopback) return requestedCaller ? String(requestedCaller) : undefined;
+  return 'unauthenticated-remote';
+}
+
+function writeSseResyncError(res: http.ServerResponse, code: string, message: string): void {
+  if (res.writableEnded || res.destroyed) return;
+  res.statusCode = 200;
+  res.setHeader('content-type', 'text/event-stream; charset=utf-8');
+  res.setHeader('cache-control', 'no-cache');
+  res.setHeader('connection', 'keep-alive');
+  res.flushHeaders?.();
+  res.write(`event: error\ndata: ${JSON.stringify({ code, type: 'resync_required', resync_required: true, message })}\n\n`);
+  res.end();
 }
 
 function writeSseChunk(res: http.ServerResponse, chunk: any): void {
@@ -79,11 +168,11 @@ function writeSseChunk(res: http.ServerResponse, chunk: any): void {
 
 export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseClients: Set<http.ServerResponse> } {
   const sseClients = new Set<http.ServerResponse>();
+  let mcpBridge: McpServerBridge | undefined;
+  let a2aAdapter: A2AJsonRpcAdapter | undefined;
 
   const server = http.createServer(async (req, res) => {
-    res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('access-control-allow-methods', 'GET,POST,OPTIONS');
-    res.setHeader('access-control-allow-headers', 'content-type,authorization,last-event-id,x-pig-node,x-pig-ts,x-pig-nonce,x-pig-sig');
+    applyCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
@@ -96,29 +185,99 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
-      // ---- 局域网移动设备权限门：非回环请求除健康检查/移动静态壳/配对确认外，必须持有有效 Bearer 设备令牌 ----
+      // ---- CSRF Origin guard: cross-site browser Origins / sec-fetch-site: cross-site cannot trigger writes ----
+      const origin = req.headers.origin ? String(req.headers.origin) : '';
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      const isUnsafeMethod = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+      if (isUnsafeMethod && ((origin && !isOriginAllowedForRequest(origin, req)) || secFetchSite === 'cross-site')) {
+        sendJson(res, 403, {
+          ok: false,
+          error: { code: 'PIG_FORBIDDEN', message: '跨站 Origin 写请求被拒绝（CSRF 防护）：仅允许同源或本机 loopback 来源' },
+        });
+        return;
+      }
+
+      // ---- 双轨非回环鉴权门：节点签名轨 与 移动设备 Bearer 轨按凭证类型分流，不再一刀切互撞 ----
       const loopbackClient = isLoopbackRequest(req);
-      if (!loopbackClient && pathname.startsWith('/v1/')) {
-        const publicAllowed = pathname === '/v1/mobile/pair/confirm' || pathname === '/v1/mobile/pair/start';
-        if (!publicAllowed) {
+      const isLoopback = loopbackClient;
+      const ma: any = (runtime as any).mobileAuth;
+      const remoteCore: any = (runtime as any).remote;
+      const allowRemoteExternalAdapters = Boolean((runtime.config as any)?.allowRemoteExternalAdapters);
+      const publicMobilePair = pathname === '/v1/mobile/pair/confirm' || pathname === '/v1/mobile/pair/start';
+      const publicStaticOrHealth = method === 'GET' && (pathname === '/health' || pathname === '/mobile' || pathname.startsWith('/mobile/'));
+      const isExternalAdapterPath = pathname === '/mcp' || pathname === '/v1/mcp' || pathname === '/a2a' || pathname === '/v1/a2a';
+
+      let verifiedNodeId: string | undefined;
+      if (!loopbackClient && !publicMobilePair && !publicStaticOrHealth) {
+        if (hasAnyNodeSigHeader(req.headers)) {
+          // Track A: node Ed25519 signature. Verify once (nonce consumed once) and cache verdict for route handlers.
+          const rawForSig = await readRawBody(req);
+          const v = verifySignedHeaders(remoteCore, req.headers, method, pathname, rawForSig, { required: true });
+          if (!v.ok || !v.nodeId) {
+            sendJson(res, 401, {
+              ok: false,
+              error: { code: 'PIG_UNAUTHENTICATED', message: `节点签名验证失败：${v.reason || 'invalid_signature'}`, details: { reason: v.reason } },
+            });
+            return;
+          }
+          verifiedNodeId = v.nodeId;
+          (req as any)._pigNodeVerify = v;
+          (req as any)._pigNodeAuth = { nodeId: v.nodeId };
+        } else if (isExternalAdapterPath || !pathname.startsWith('/v1/')) {
+          // /mcp、/a2a and all non-/v1/ API/RPC paths never run bare on non-loopback.
           const authHeader = String(req.headers.authorization || '');
           const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
-          const ma: any = (runtime as any).mobileAuth;
+          const authInfo = ma ? ma.verifyToken(token) : { ok: false };
+          if (!authInfo || !authInfo.ok) {
+            sendJson(res, 401, {
+              ok: false,
+              error: { code: 'PIG_UNAUTHENTICATED', message: '非回环访问外部适配器/API 需要已验证节点签名，或开启 allowRemoteExternalAdapters 并持 admin 令牌' },
+            });
+            return;
+          }
+          if (!allowRemoteExternalAdapters) {
+            sendJson(res, 403, {
+              ok: false,
+              error: { code: 'PIG_FORBIDDEN', message: '未配置 allowRemoteExternalAdapters，外部适配器与非标准 API 不对非回环开放' },
+            });
+            return;
+          }
+          if (!ma.hasScope(authInfo, 'admin')) {
+            sendJson(res, 403, {
+              ok: false,
+              error: { code: 'PIG_FORBIDDEN', message: '外部适配器非回环访问需要 admin 权限作用域', details: { requiredScope: 'admin' } },
+            });
+            return;
+          }
+          (req as any)._pigDeviceAuth = authInfo;
+        } else {
+          // Track B: mobile device Bearer (no node signature headers).
+          const authHeader = String(req.headers.authorization || '');
+          const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
           const authInfo = ma ? ma.verifyToken(token) : { ok: false, reason: 'mobile_auth_unavailable' };
           if (!authInfo || !authInfo.ok) {
             sendJson(res, 401, {
               ok: false,
-              error: { code: 'PIG_UNAUTHENTICATED', message: '局域网访问需要有效设备令牌：请在电脑控制台「设备/配对」获取 6 位 SAS 码完成配对' },
+              error: { code: 'PIG_UNAUTHENTICATED', message: '局域网访问需要有效设备令牌或节点签名：请在电脑控制台「设备/配对」获取 6 位 SAS 码完成配对' },
+            });
+            return;
+          }
+          if (pathname.startsWith('/v1/data/sync/')) {
+            sendJson(res, 403, {
+              ok: false,
+              error: { code: 'PIG_FORBIDDEN', message: '跨机数据同步必须携带已互信节点的私钥签名，手机令牌不可拉取全量同步数据' },
             });
             return;
           }
           let requiredScope = requiredScopeForRequest(method, pathname);
           if (pathname === '/v1/capabilities/invoke') {
             const rawCap = await readRawBody(req);
-            (req as any)._prefetchedRawBody = rawCap;
             let capId = '';
             try { capId = String(JSON.parse(rawCap)?.capabilityId || ''); } catch { /* invalid json handled downstream */ }
             requiredScope = requiredScopeForCapability(capId);
+          } else if (method !== 'GET' && (pathname.startsWith('/v1/cores/inspect/') || pathname === '/v1/pet/chat' || pathname === '/v1/ui/chat')) {
+            const rawPeek = await readRawBody(req);
+            try { requiredScope = requiredScopeForRequest(method, pathname, JSON.parse(rawPeek || '{}')); } catch { /* invalid json handled downstream */ }
           }
           if (!ma.hasScope(authInfo, requiredScope)) {
             sendJson(res, 403, {
@@ -129,28 +288,39 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           }
           (req as any)._pigDeviceAuth = authInfo;
         }
+      } else if (loopbackClient) {
+        // Optional Bearer on loopback binds real device identity when presented (does not require it).
+        const authHeader = String(req.headers.authorization || '');
+        const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+        if (token && ma) {
+          const authInfo = ma.verifyToken(token);
+          if (authInfo?.ok) (req as any)._pigDeviceAuth = authInfo;
+        }
       }
 
       // 新生态接口（插件市场、场景桥接、Core 可视化与配置、移动配对/设备管理、/mobile PWA 静态资源）
       if (await handleEcosystemHttpRequest(runtime, req, res, method, pathname, url)) return;
 
-      const remoteAddr = String(req.socket?.remoteAddress || '');
-      const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1' || remoteAddr === '';
       const requirePeerSig = !isLoopback || Boolean((runtime.config as any).requireSignedRemote);
 
       // DataCore cross-device HTTP sync routes (Merkle manifest / version DAG / CAS blob / proposal push)
       if (pathname.startsWith('/v1/data/sync/')) {
         const rawSync = method === 'GET' ? '' : await readRawBody(req);
-        const v = verifySignedHeaders((runtime as any).remote, req.headers, method, pathname, rawSync, { required: requirePeerSig });
-        if (!v.ok) {
-          throw new PigException('PIG_FORBIDDEN', `同步请求验签失败：${v.reason}`, { details: { reason: v.reason } });
+        const cachedVerify = (req as any)._pigNodeVerify as { ok: boolean; nodeId?: string; reason?: string } | undefined;
+        const v = cachedVerify
+          ? cachedVerify
+          : verifySignedHeaders((runtime as any).remote, req.headers, method, pathname, rawSync, { required: requirePeerSig });
+        if (!v.ok || (requirePeerSig && !v.nodeId)) {
+          throw new PigException('PIG_FORBIDDEN', `同步请求验签失败：${v.reason || 'missing_node_signature'}`, { details: { reason: v.reason || 'missing_node_signature' } });
         }
         let parsedBody: any = undefined;
         if (rawSync.trim()) {
           try { parsedBody = JSON.parse(rawSync); } catch { throw new PigException('PIG_INVALID_ARGUMENT', '同步请求 body 不是合法 JSON'); }
         }
         const syncHandler = createSyncHttpHandler(runtime.data);
-        const out = await syncHandler({ method, url: req.url || pathname, body: parsedBody });
+        // Authenticated SAS peer nodes act as the trusted grid 'core' principal for shared namespaces; never trust query/body principal spoofing.
+        const syncPrincipal = v.nodeId ? 'core' : undefined;
+        const out = await syncHandler({ method, url: req.url || pathname, body: parsedBody, headers: req.headers as Record<string, unknown>, principal: syncPrincipal });
         sendJson(res, out.status, out.body);
         return;
       }
@@ -177,58 +347,110 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       }
       if (method === 'POST' && pathname === '/v1/capabilities/invoke') {
         const rawInvoke = await readRawBody(req);
-        const vSig = verifySignedHeaders((runtime as any).remote, req.headers, method, pathname, rawInvoke, { required: requirePeerSig });
-        if (!vSig.ok) {
-          throw new PigException('PIG_FORBIDDEN', `远程调用验签失败：${vSig.reason}`, { details: { reason: vSig.reason } });
+        const cachedVerify = (req as any)._pigNodeVerify as { ok: boolean; nodeId?: string; reason?: string } | undefined;
+        const devAuth = (req as any)._pigDeviceAuth;
+        // Mobile Bearer already authenticated in the non-loopback gate: do NOT demand node private-key signature.
+        const invokeSigRequired = cachedVerify ? false : Boolean((runtime.config as any).requireSignedRemote) && !devAuth && !isLoopback;
+        const vSig = cachedVerify
+          ? cachedVerify
+          : verifySignedHeaders((runtime as any).remote, req.headers, method, pathname, rawInvoke, { required: invokeSigRequired });
+        if (!vSig.ok || (invokeSigRequired && !vSig.nodeId)) {
+          throw new PigException('PIG_FORBIDDEN', `远程调用验签失败：${vSig.reason || 'missing_node_signature'}`, { details: { reason: vSig.reason || 'missing_node_signature' } });
         }
-        const body = rawInvoke.trim() ? JSON.parse(rawInvoke) : {};
+        let body: any = {};
+        try { body = rawInvoke.trim() ? JSON.parse(rawInvoke) : {}; } catch { throw new PigException('PIG_INVALID_ARGUMENT', 'Request body is not valid JSON'); }
         if (!body.capabilityId || typeof body.capabilityId !== 'string') {
           throw new PigException('PIG_INVALID_ARGUMENT', 'capabilityId is required');
         }
-        // 若请求经过可信节点私钥验签，强制使用认证出的节点身份作为 caller，防止远端伪造 caller 主体提权
-        const devAuth = (req as any)._pigDeviceAuth;
-        const authedCaller = vSig.nodeId
-          ? { type: 'node', id: vSig.nodeId, principalType: 'node', principalId: vSig.nodeId, authenticatedNode: vSig.nodeId }
-          : (devAuth
-            ? { type: 'device', id: devAuth.deviceId, principalType: 'device', principalId: devAuth.deviceId, scopes: devAuth.scopes, deviceName: devAuth.name }
-            : body.caller);
+        // Verified node signature or mobile Bearer always overrides untrusted body.caller.
+        const nodeId = verifiedNodeId || vSig.nodeId;
+        const authedCaller = nodeId
+          ? makeNodeCaller(nodeId)
+          : (devAuth ? makeDeviceCaller(devAuth) : (isLoopback ? body.caller : undefined));
+        const headerIdem = req.headers['idempotency-key'];
         const result = await runtime.gateway.invoke(body.capabilityId, body.input ?? {}, {
           targetNodeId: body.targetNodeId,
           caller: authedCaller,
           timeoutMs: body.timeoutMs,
           permitTicket: body.permitTicket,
+          idempotencyKey: body.idempotencyKey ?? (Array.isArray(headerIdem) ? headerIdem[0] : headerIdem),
+          fencingToken: body.fencingToken,
+          riskClass: body.riskClass,
+          taskId: body.taskId,
+          attemptId: body.attemptId,
           signal: undefined,
         });
+        if (result && typeof result === 'object') {
+          const rObj = result as Record<string, any>;
+          if (rObj.decision === 'require_approval' || rObj.status === 'require_approval') {
+            sendJson(res, 200, {
+              ok: false,
+              result,
+              details: rObj.details ?? rObj,
+              ...(rObj.permissionRequest || rObj.details?.permissionRequest ? { permissionRequest: rObj.permissionRequest ?? rObj.details.permissionRequest } : {}),
+            });
+            return;
+          }
+        }
         sendJson(res, 200, { ok: true, result: result ?? null });
         return;
       }
 
-      // Memory
+      // Memory — caller 一律绑定服务端认证主体，不信任非本机自报 verifiedUserStated/sourceKind
+      const httpCaller = verifiedNodeId || (req as any)._pigNodeAuth?.nodeId
+        ? makeNodeCaller(verifiedNodeId || (req as any)._pigNodeAuth.nodeId)
+        : ((req as any)._pigDeviceAuth
+          ? makeDeviceCaller((req as any)._pigDeviceAuth)
+          : { type: 'user', principalType: 'user', id: 'local-user', principalId: 'local-user', isLocal: true, isLocalUser: true });
+      const localUserUiChannel = isLoopback && !verifiedNodeId && !(req as any)._pigNodeAuth && !(req as any)._pigDeviceAuth;
+
       if (method === 'POST' && pathname === '/v1/memory/propose') {
         const body = await readJsonBody(req);
+        const { verifiedUserStated: _untrustedVus, permissionToken, caller: bodyCaller, ...restBody } = body;
+        const rawKind = localUserUiChannel
+          ? (restBody.sourceKind ?? 'user_stated')
+          : (restBody.sourceKind && restBody.sourceKind !== 'user_stated' ? restBody.sourceKind : 'tool_derived');
         const candidate = {
-          sourceKind: 'user_stated',
-          subject: { type: 'user', id: 'user_local' },
-          ...body,
+          ...restBody,
+          sourceKind: rawKind,
+          subject: restBody.subject ?? { type: 'user', id: 'user_local' },
         };
-        const out = await runtime.memory.propose(candidate as any);
+        const ctx: Record<string, any> = {
+          caller: localUserUiChannel && bodyCaller ? bodyCaller : httpCaller,
+          actorContext: localUserUiChannel && bodyCaller ? bodyCaller : httpCaller,
+          ...(localUserUiChannel && rawKind === 'user_stated' ? { verifiedUserStated: true } : {}),
+          ...(body.sessionId ? { sessionId: String(body.sessionId) } : {}),
+          ...(body.batchId ? { batchId: String(body.batchId) } : {}),
+          ...(body.episodeId ? { episodeId: String(body.episodeId) } : {}),
+        };
+        const out = await runtime.memory.propose(candidate as any, ctx, permissionToken);
         sendJson(res, 200, out);
         return;
       }
       if (method === 'POST' && pathname === '/v1/memory/query') {
         const body = await readJsonBody(req);
-        const out = await runtime.memory.query(body);
+        const { aclCheck: _ac, ...restQuery } = body;
+        const queryCaller = !isLoopback || (req as any)._pigDeviceAuth || (req as any)._pigNodeAuth
+          ? httpCaller
+          : (body.caller ?? httpCaller);
+        const out = await runtime.memory.query({ ...restQuery, caller: queryCaller });
         sendJson(res, 200, out);
         return;
       }
       if (method === 'POST' && pathname === '/v1/memory/feedback') {
         const body = await readJsonBody(req);
-        sendJson(res, 200, await runtime.memory.feedback(body as any));
+        const { permissionToken, actorContext: _untrustedAc, ...fbInput } = body;
+        const actor = localUserUiChannel && body.caller ? body.caller : httpCaller;
+        const { caller: _bc, ...cleanFb } = fbInput;
+        sendJson(res, 200, await runtime.memory.feedback(cleanFb as any, actor, permissionToken));
         return;
       }
       if (method === 'POST' && pathname === '/v1/memory/graph') {
         const body = await readJsonBody(req);
-        sendJson(res, 200, await Promise.resolve(runtime.memory.graphQuery(body as any)));
+        const graphCaller = !isLoopback || (req as any)._pigDeviceAuth || (req as any)._pigNodeAuth
+          ? httpCaller
+          : (body.caller ?? httpCaller);
+        sendJson(res, 200, await Promise.resolve(runtime.memory.graphQuery({ ...body, caller: graphCaller } as any)));
         return;
       }
 
@@ -264,15 +486,17 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         if (input.data === undefined && input.payload === undefined && input.carrier !== 'record_set') {
           input.data = '';
         }
-        const meta = runtime.data.createObject(input as any, actor);
+        const meta = runtime.data.createObject(input as any, resolveHttpDataPrincipal(req, isLoopback, actor));
         sendJson(res, 200, { ...meta, ref: makeFloatingRef(meta.namespace, meta.objectId) });
         return;
       }
       if (method === 'GET' && pathname === '/v1/data/object') {
         const ref = url.searchParams.get('ref');
         if (!ref) throw new PigException('PIG_INVALID_ARGUMENT', 'query parameter ref is required');
+        const callerPrincipal = resolveHttpDataPrincipal(req, isLoopback, url.searchParams.get('caller'));
         const result = runtime.data.readObject(ref, {
-          ...(url.searchParams.get('caller') ? { caller: url.searchParams.get('caller') } : {}),
+          ...(callerPrincipal ? { caller: callerPrincipal } : {}),
+          ...(callerPrincipal || !isLoopback ? { verifyAcl: true } : {}),
         });
         const { data, ...rest } = result;
         sendJson(res, 200, {
@@ -283,7 +507,8 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       }
       if (method === 'POST' && pathname === '/v1/data/search') {
         const body = await readJsonBody(req);
-        const out = await Promise.resolve(runtime.data.search(body as any));
+        const searchCaller = resolveHttpDataPrincipal(req, isLoopback, body.caller ?? body.principal);
+        const out = await Promise.resolve(runtime.data.search({ ...body, ...(searchCaller ? { caller: searchCaller } : {}) } as any));
         const results = Array.isArray(out) ? out : ((out as any)?.results ?? (out as any)?.items ?? []);
         sendJson(res, 200, { ok: true, results, items: results });
         return;
@@ -328,15 +553,27 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       // Standard protocol adapters over HTTP: MCP JSON-RPC, A2A JSON-RPC, AG-UI SSE
       if (method === 'POST' && (pathname === '/mcp' || pathname === '/v1/mcp')) {
         const body = await readJsonBody(req);
+        const includeTestFixtures =
+          url.searchParams.get('includeTestFixtures') === '1' || url.searchParams.get('includeTestFixtures') === 'true' ||
+          body?.includeTestFixtures === true || body?.params?.includeTestFixtures === true ||
+          Boolean((runtime.config as any)?.mcpIncludeTestFixtures);
         const caps = runtime.capabilities.list()
           .filter((c: any) => c && typeof c.capabilityId === 'string')
+          .filter((c: any) => includeTestFixtures || (c.deliveryClass !== 'test_fixture' && !(Array.isArray(c.tags) && c.tags.includes('test_fixture'))))
           .map((c: any) => ({ capabilityId: c.capabilityId, description: c.description || c.capabilityId, inputSchema: c.inputSchema }));
-        const bridge = new McpServerBridge({
-          capabilities: caps,
-          gateway: { invoke: (id: string, input?: any, opts?: any) => runtime.gateway.invoke(id, input, opts) },
-          serverInfo: { name: 'pig-mcp-bridge', version: '0.1.0' },
-        });
-        const resp = await Promise.resolve(bridge.handleJsonRpc(body as any));
+        if (!mcpBridge) {
+          mcpBridge = new McpServerBridge({
+            capabilities: caps,
+            gateway: { invoke: (id: string, input?: any, opts?: any) => runtime.gateway.invoke(id, input, opts) },
+            serverInfo: { name: 'pig-mcp-bridge', version: '0.1.0' },
+          });
+        } else {
+          mcpBridge.setCapabilities(caps);
+        }
+        const caller = verifiedNodeId
+          ? makeNodeCaller(verifiedNodeId)
+          : ((req as any)._pigDeviceAuth ? makeDeviceCaller((req as any)._pigDeviceAuth) : undefined);
+        const resp = await Promise.resolve(mcpBridge.handleJsonRpc(body as any, { caller }));
         if (resp === null || resp === undefined) {
           res.statusCode = 202;
           res.end();
@@ -347,8 +584,18 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       }
       if (method === 'POST' && (pathname === '/a2a' || pathname === '/v1/a2a')) {
         const body = await readJsonBody(req);
-        const adapter = new A2AJsonRpcAdapter({ workflow: runtime.workflow, gateway: runtime.gateway });
-        const resp = await Promise.resolve(adapter.handleRequest(body as any));
+        // Reuse singleton adapter per HTTP server so taskCache is preserved across requests.
+        if (!a2aAdapter) {
+          a2aAdapter = new A2AJsonRpcAdapter({
+            workflow: runtime.workflow,
+            gateway: runtime.gateway,
+            agent: (runtime as any).agent,
+          });
+        }
+        const caller = verifiedNodeId
+          ? makeNodeCaller(verifiedNodeId)
+          : ((req as any)._pigDeviceAuth ? makeDeviceCaller((req as any)._pigDeviceAuth) : undefined);
+        const resp = await Promise.resolve(a2aAdapter.handleRequest(body as any, { caller }));
         sendJson(res, 200, resp);
         return;
       }
@@ -356,25 +603,49 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       const aguiMatch = pathname.match(/^\/v1\/ag-ui\/stream\/([^/]+)$/);
       if (method === 'GET' && aguiMatch) {
         const taskId = decodeURIComponent(aguiMatch[1]);
-        runtime.workflow.getTask(taskId);
+        const task: any = runtime.workflow.getTask(taskId);
         const lastSeq = Number(url.searchParams.get('lastSeq') || 0) || 0;
+        const mapper = new AgUiStreamMapper({ threadId: task.sessionId || taskId, runId: task.attemptId || taskId });
+        const pendingEvents: any[] = [];
+        let live = false;
+        const sendEvent = (ev: any): void => {
+          if (!res.writableEnded && !res.destroyed) res.write(`event: ag-ui\ndata: ${JSON.stringify(ev)}\n\n`);
+        };
+        let sub: any;
+        try {
+          sub = runtime.workflow.subscribeStream(taskId, lastSeq, (chunk: any) => {
+            try {
+              for (const ev of mapper.mapChunk(chunk)) {
+                if (!live) pendingEvents.push(ev);
+                else sendEvent(ev);
+              }
+            } catch { /* malformed chunk ignored */ }
+          });
+        } catch (err) {
+          const pig = toPigException(err);
+          if (pig.code === 'PIG_RESYNC_REQUIRED' || pig.code === 'PIG_VERSION_INCOMPATIBLE') {
+            writeSseResyncError(res, pig.code, pig.message);
+            return;
+          }
+          throw err;
+        }
         res.statusCode = 200;
         res.setHeader('content-type', 'text/event-stream; charset=utf-8');
         res.setHeader('cache-control', 'no-cache');
         res.setHeader('connection', 'keep-alive');
         res.flushHeaders?.();
         res.write(': connected\n\n');
-        sseClients.add(res);
-        const task: any = runtime.workflow.getTask(taskId);
-        const mapper = new AgUiStreamMapper({ threadId: task.sessionId || taskId, runId: task.attemptId || taskId });
-        const sendEvent = (ev: any): void => {
-          if (!res.writableEnded && !res.destroyed) res.write(`event: ag-ui\ndata: ${JSON.stringify(ev)}\n\n`);
-        };
         if (typeof (mapper as any).start === 'function') {
           for (const ev of (mapper as any).start() || []) sendEvent(ev);
         }
+        for (const ev of pendingEvents.splice(0)) sendEvent(ev);
+        live = true;
+        sseClients.add(res);
         let closed = false;
-        let sub: any;
+        const pingTimer = setInterval(() => {
+          if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
+        }, 15_000);
+        pingTimer.unref?.();
         const cleanup = (): void => {
           if (closed) return;
           closed = true;
@@ -385,21 +656,8 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
             else if (sub && typeof sub.unsubscribe === 'function') sub.unsubscribe();
           } catch { /* ignore */ }
         };
-        const pingTimer = setInterval(() => {
-          if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
-        }, 15_000);
-        pingTimer.unref?.();
-        try {
-          sub = runtime.workflow.subscribeStream(taskId, lastSeq, (chunk: any) => {
-            try {
-              for (const ev of mapper.mapChunk(chunk)) sendEvent(ev);
-            } catch { /* malformed chunk ignored */ }
-          });
-        } catch (err) {
-          cleanup();
-          throw err;
-        }
         req.on('close', cleanup);
+        res.on('close', cleanup);
         return;
       }
 
@@ -410,16 +668,39 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         // Validate task exists before committing SSE headers (allows clean 404 JSON on missing task).
         runtime.workflow.getTask(taskId);
         const lastSeq = Number(url.searchParams.get('lastSeq') || 0) || 0;
+        const buffered: unknown[] = [];
+        let live = false;
+        let sub: any;
+        // Subscribe BEFORE writing 200 headers so window-overflow errors never degrade into silent EOF.
+        try {
+          sub = runtime.workflow.subscribeStream(taskId, lastSeq, (chunk: unknown) => {
+            if (!live) buffered.push(chunk);
+            else writeSseChunk(res, chunk);
+          });
+        } catch (err) {
+          const pig = toPigException(err);
+          if (pig.code === 'PIG_RESYNC_REQUIRED' || pig.code === 'PIG_VERSION_INCOMPATIBLE') {
+            writeSseResyncError(res, pig.code, pig.message);
+            return;
+          }
+          throw err;
+        }
+
         res.statusCode = 200;
         res.setHeader('content-type', 'text/event-stream; charset=utf-8');
         res.setHeader('cache-control', 'no-cache');
         res.setHeader('connection', 'keep-alive');
         res.flushHeaders?.();
         res.write(': connected\n\n');
+        for (const chunk of buffered.splice(0)) writeSseChunk(res, chunk);
+        live = true;
 
         sseClients.add(res);
         let closed = false;
-        let sub: any;
+        const pingTimer = setInterval(() => {
+          if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
+        }, 15_000);
+        pingTimer.unref?.();
         const cleanup = (): void => {
           if (closed) return;
           closed = true;
@@ -432,19 +713,35 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
             // ignore unsubscribe errors
           }
         };
-        const pingTimer = setInterval(() => {
-          if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
-        }, 15_000);
-        pingTimer.unref?.();
-
-        try {
-          sub = runtime.workflow.subscribeStream(taskId, lastSeq, (chunk: unknown) => writeSseChunk(res, chunk));
-        } catch (err) {
-          cleanup();
-          throw err;
-        }
         req.on('close', cleanup);
         res.on('close', cleanup);
+        return;
+      }
+
+      // Uncertain side-effect manual reconciliation (W1-8 reconcileUncertainStep)
+      if (method === 'POST' && (pathname === '/v1/workflow/reconcile-uncertain' || /^\/v1\/tasks\/([^/]+)\/reconcile-step$/.test(pathname))) {
+        const body = await readJsonBody(req);
+        const m = pathname.match(/^\/v1\/tasks\/([^/]+)\/reconcile-step$/);
+        const taskId = m ? decodeURIComponent(m[1]!) : String(body.taskId || '');
+        if (!taskId) throw new PigException('PIG_INVALID_ARGUMENT', 'taskId required');
+        const stepIndex = Number(body.stepIndex ?? body.step_index);
+        if (!Number.isInteger(stepIndex) || stepIndex < 0) throw new PigException('PIG_INVALID_ARGUMENT', 'non-negative integer stepIndex required');
+        const rawRes = body.resolution ?? body.decision ?? body.action ?? body.status;
+        const resolution: Record<string, any> = typeof rawRes === 'string'
+          ? { decision: rawRes }
+          : { ...(rawRes && typeof rawRes === 'object' ? rawRes as Record<string, unknown> : {}), ...(body.output !== undefined ? { output: body.output } : {}), ...(body.resume !== undefined ? { resume: body.resume } : {}) };
+        if (!resolution.decision && !resolution.action && !resolution.userDecision && !resolution.status) {
+          throw new PigException('PIG_INVALID_ARGUMENT', 'resolution/decision required (succeeded | retry | failed)');
+        }
+        resolution.caller = verifiedNodeId || (req as any)._pigNodeAuth?.nodeId
+          ? makeNodeCaller(verifiedNodeId || (req as any)._pigNodeAuth.nodeId)
+          : ((req as any)._pigDeviceAuth ? makeDeviceCaller((req as any)._pigDeviceAuth) : undefined);
+        const wf = runtime.workflow as any;
+        if (typeof wf.reconcileUncertainStep !== 'function') {
+          throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Workflow 不支持 reconcileUncertainStep');
+        }
+        const result = await wf.reconcileUncertainStep(taskId, stepIndex, resolution);
+        sendJson(res, 200, { ok: true, result, task: runtime.workflow.getTask(taskId) });
         return;
       }
 
@@ -527,9 +824,49 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, active: runtime.policy.isPanicActive() });
         return;
       }
+      // EventBus DLQ 管理与历史区间补洞（W2-EV 可选方法存在时才开放）
+      if (method === 'GET' && pathname === '/v1/events/dlq') {
+        const evBus = runtime.events as any;
+        if (typeof evBus.listDlq !== 'function') throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'EventBus 不支持 listDlq');
+        const opts: Record<string, unknown> = {};
+        if (url.searchParams.has('limit')) opts.limit = Number(url.searchParams.get('limit'));
+        if (url.searchParams.get('type')) opts.type = url.searchParams.get('type');
+        if (url.searchParams.get('consumerId')) opts.consumerId = url.searchParams.get('consumerId');
+        const rows = await Promise.resolve(evBus.listDlq(opts));
+        sendJson(res, 200, { ok: true, items: Array.isArray(rows) ? rows : (rows?.items ?? []), dlq: Array.isArray(rows) ? rows : (rows?.items ?? rows) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/events/dlq/replay') {
+        const evBus = runtime.events as any;
+        if (typeof evBus.replayDlq !== 'function') throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'EventBus 不支持 replayDlq');
+        const body = await readJsonBody(req);
+        const out = await Promise.resolve(evBus.replayDlq(body));
+        sendJson(res, 200, { ok: out?.ok !== false, result: out });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/events:missing') {
+        const evBus = runtime.events as any;
+        if (typeof evBus.getPublishedRange !== 'function') throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'EventBus 不支持 getPublishedRange');
+        const body = await readJsonBody(req);
+        const rangeRes = await Promise.resolve(evBus.getPublishedRange(String(body.source || ''), Number(body.fromSeq || 0), Number(body.toSeq || 0)));
+        const events = Array.isArray(rangeRes) ? rangeRes : (Array.isArray(rangeRes?.events) ? rangeRes.events : []);
+        sendJson(res, 200, { ok: true, events });
+        return;
+      }
       if (method === 'POST' && pathname === '/v1/events:ingest') {
         const body = await readJsonBody(req);
-        const out = await Promise.resolve(runtime.events.ingestRemote(body.events ?? [], body.consumerId));
+        const devAuthEv = (req as any)._pigDeviceAuth;
+        // Bind inbox consumerId to authenticated identity so remote callers cannot rotate consumerId to bypass dedup.
+        const consumerId = verifiedNodeId
+          ? `node:${verifiedNodeId}`
+          : (devAuthEv?.deviceId
+            ? `device:${devAuthEv.deviceId}`
+            : (isLoopback ? (body.consumerId ? String(body.consumerId) : undefined) : 'http-remote-ingest'));
+        const out: any = await Promise.resolve(runtime.events.ingestRemote(body.events ?? [], consumerId));
+        if (out && out.ok === false && Array.isArray(out.deliveredEventIds) && out.deliveredEventIds.length === 0) {
+          sendJson(res, 503, { ok: false, deliveredEventIds: [], result: out, error: { code: 'PIG_UPSTREAM_ERROR', message: '事件远端入库全部失败', retryable: true } });
+          return;
+        }
         sendJson(res, 200, { ok: true, deliveredEventIds: out.deliveredEventIds, result: out });
         return;
       }
@@ -539,7 +876,13 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       const pig = toPigException(err);
       const status = statusForCode(pig.code);
       if (!res.headersSent) {
-        sendJson(res, status, { ok: false, error: pig.toPigError() });
+        const details = (pig as any).details;
+        sendJson(res, status, {
+          ok: false,
+          error: pig.toPigError(),
+          ...(details !== undefined ? { details } : {}),
+          ...(details?.permissionRequest ? { permissionRequest: details.permissionRequest } : {}),
+        });
       } else if (!res.writableEnded) {
         res.end();
       }

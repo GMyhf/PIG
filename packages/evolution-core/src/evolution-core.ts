@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
 import { PigException } from '@pig/contract';
 import {
   canonicalJsonStringify,
@@ -28,10 +30,23 @@ export interface EvolutionCoreOptions {
   memory?: any;
   sandboxRunner?: (dir: string, fixture: any, codePath?: string) => Promise<SandboxTestOutcome | boolean | any>;
   shadowRun?: (input: any, code?: string) => Promise<any> | any;
+  shadowRunCount?: number;
   dataDir?: string;
   autoHotSwap?: boolean;
   versionRetention?: number;
   sandboxTimeoutMs?: number;
+  /** Preset permission strings eligible for policy-whitelist auto staging. */
+  autoInstallPermissionWhitelist?: string[];
+  /** Package verifier or verify hook for determining verified trustTier (manifest self-report is never trusted). */
+  packageVerifier?: { verifyPackageDir: (dir: string, opts?: any) => { ok: boolean; reasons?: string[] } };
+  verifyPackage?: (dir: string) => { ok: boolean } | boolean;
+  /** Explicitly allow loopback/private research URLs (default false; SSRF protection on by default). */
+  allowPrivateResearchHosts?: boolean;
+  /** Optional fixture contract validator hook (e.g. DataCore/interface contract checks). */
+  fixtureValidator?: (input: { code: string; manifest: Record<string, any>; fixtures: any[] }) => { ok: boolean; reasons?: string[] } | Promise<{ ok: boolean; reasons?: string[] }>;
+  /** Injected installed capability/plugin catalog providers for findCapabilityGaps. */
+  installedCapabilities?: string[] | (() => string[]);
+  installedManifests?: Array<Record<string, any>> | (() => Array<Record<string, any>>);
 }
 
 export interface GeneratedConnectorPackage {
@@ -180,6 +195,12 @@ const SANDBOX_RUNNER_SOURCE = [
   '    const ctx = { sandbox: true, allowedRoots: fixture.allowedRoots };',
   '    try {',
   '      const raw = await withTimeout(Promise.resolve().then(() => invoke(opId, fixture.input, ctx)), job.perFixtureTimeoutMs, "fixture " + i);',
+  '      if (fixture.expectedOk === false) {',
+  '        const errObj = raw && typeof raw === "object" && raw.ok === false ? (raw.error || {}) : null;',
+  '        const codeOk = Boolean(errObj && (!fixture.expectedErrorCode || errObj.code === fixture.expectedErrorCode));',
+  '        results.push({ index: i, ok: codeOk, ...(codeOk ? {} : { error: "期望 ok=false 契约错误响应未满足: actual=" + safeJson(raw, 200) }) });',
+  '        continue;',
+  '      }',
   '      if (raw && typeof raw === "object" && raw.ok === false) {',
   '        const e = raw.error;',
   '        const msg = e && typeof e === "object" ? (e.messageSafe || e.message || e.code || safeJson(e, 200)) : String(e || "ok=false");',
@@ -431,6 +452,8 @@ export class EvolutionCore {
   private customSandboxRunner: boolean;
   private versionRetention: number;
   private sandboxTimeoutMs: number;
+  private shadowRunCount: number;
+  private outcomeWindows = new Map<string, Array<{ ts: number; ok: boolean; crashed: boolean }>>();
 
   constructor(opts: EvolutionCoreOptions = {}) {
     this.opts = opts;
@@ -444,7 +467,8 @@ export class EvolutionCore {
     this.sandboxRunner = opts.sandboxRunner ?? defaultSubprocessSandboxRunner;
     this.shadowRun = opts.shadowRun;
     this.autoHotSwap = opts.autoHotSwap ?? true;
-    this.versionRetention = Math.max(3, Math.floor(opts.versionRetention ?? 20));
+    this.versionRetention = Math.max(1, Math.floor(opts.versionRetention ?? 3));
+    this.shadowRunCount = Math.max(1, Math.floor(opts.shadowRunCount ?? 3));
     this.sandboxTimeoutMs = opts.sandboxTimeoutMs ?? 10_000;
     fs.mkdirSync(path.join(this.dataDir, 'proposals'), { recursive: true });
 
@@ -478,7 +502,7 @@ export class EvolutionCore {
       this.errorRateRollbackThreshold = opts.errorRateRollbackThreshold;
     }
     if (typeof opts.versionRetention === 'number' && Number.isFinite(opts.versionRetention)) {
-      this.versionRetention = Math.max(3, Math.floor(opts.versionRetention));
+      this.versionRetention = Math.max(1, Math.floor(opts.versionRetention));
     }
   }
 
@@ -639,6 +663,9 @@ export class EvolutionCore {
     status: string;
   }): void {
     const now = new Date().toISOString();
+    const activePid = this.getKv<any>(`activeVersion:${entry.connectorId}`)?.proposalId ?? null;
+    const prevPid = this.getKv<any>(`previousStableVersion:${entry.connectorId}`)?.proposalId ?? null;
+    const protectedPids = new Set([activePid, prevPid].filter(Boolean));
     if (this.db) {
       const raw = this.rawDb();
       raw
@@ -656,19 +683,36 @@ export class EvolutionCore {
           entry.status,
           now,
         );
-      // Retain recent history snapshots (well above the required 3-version window).
-      raw
-        .prepare(
-          `DELETE FROM evo_versions WHERE connector_id = ? AND id NOT IN (
-             SELECT id FROM evo_versions WHERE connector_id = ? ORDER BY id DESC LIMIT ?
-           )`,
-        )
-        .run(entry.connectorId, entry.connectorId, this.versionRetention);
+      // Retain recent versionRetention snapshots while always preserving active & previousStable snapshots.
+      const rows = raw
+        .prepare('SELECT id, proposal_id FROM evo_versions WHERE connector_id = ? ORDER BY id DESC')
+        .all(entry.connectorId) as Array<{ id: number; proposal_id: string | null }>;
+      const keepIds = new Set<number>();
+      let recentCount = 0;
+      for (const r of rows) {
+        const isProtected = r.proposal_id !== null && protectedPids.has(r.proposal_id);
+        if (isProtected || recentCount < this.versionRetention) {
+          keepIds.add(r.id);
+          if (!isProtected) recentCount++;
+        }
+      }
+      for (const r of rows) {
+        if (!keepIds.has(r.id)) raw.prepare('DELETE FROM evo_versions WHERE id = ?').run(r.id);
+      }
     } else {
       this.versionsMem.unshift({ id: ++this.seqCounter, ...entry, createdAt: now });
       const sameConnector = this.versionsMem.filter((v) => v.connectorId === entry.connectorId);
-      for (const old of sameConnector.slice(this.versionRetention)) {
-        this.versionsMem = this.versionsMem.filter((v) => v !== old);
+      const keepObjs = new Set<any>();
+      let recentCount = 0;
+      for (const v of sameConnector) {
+        const isProtected = v.proposalId && protectedPids.has(v.proposalId);
+        if (isProtected || recentCount < this.versionRetention) {
+          keepObjs.add(v);
+          if (!isProtected) recentCount++;
+        }
+      }
+      for (const old of sameConnector) {
+        if (!keepObjs.has(old)) this.versionsMem = this.versionsMem.filter((v) => v !== old);
       }
     }
   }
@@ -782,7 +826,6 @@ export class EvolutionCore {
 
     const spec = {
       contractVersion: '1.0',
-      sandboxTier: 'N',
       kind: 'api',
       platforms: [],
       capabilities: [],
@@ -793,6 +836,8 @@ export class EvolutionCore {
       riskClass: 'read_only',
       networkDependency: 'offline_capable',
       ...specToCheck,
+      // Evolution-generated code is unaudited external code: never tag as native N (default P).
+      sandboxTier: specToCheck.sandboxTier === 'W' ? 'W' : 'P',
     };
     const permissionsDigest = computePermissionsDigest(spec);
     const proposalId = proposalIdOverride ?? `prop_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
@@ -846,11 +891,17 @@ export class EvolutionCore {
           const r = await sandboxRunner(dir, enrichedInput, codeFile);
           let ok: boolean;
           let errMsg: string | undefined;
-          if (typeof r === 'boolean') ok = r;
-          else if (r && typeof r === 'object' && 'ok' in r) ok = r.ok === true;
-          else if (r && typeof r === 'object' && 'passed' in r) ok = r.passed === true;
-          else ok = r !== false && r !== null && r !== undefined;
-          if (ok && fixture && typeof fixture === 'object') {
+          if (fixture && typeof fixture === 'object' && fixture.expectedOk === false) {
+            const errObj = r && typeof r === 'object' && r.ok === false ? (r.error ?? {}) : (r && typeof r === 'object' && r.output && r.output.ok === false ? r.output.error : null);
+            ok = Boolean(errObj && (!fixture.expectedErrorCode || errObj?.code === fixture.expectedErrorCode));
+            if (!ok) errMsg = '期望 ok=false 契约错误响应未满足';
+          } else {
+            if (typeof r === 'boolean') ok = r;
+            else if (r && typeof r === 'object' && 'ok' in r) ok = r.ok === true;
+            else if (r && typeof r === 'object' && 'passed' in r) ok = r.passed === true;
+            else ok = r !== false && r !== null && r !== undefined;
+          }
+          if (ok && fixture && typeof fixture === 'object' && fixture.expectedOk !== false) {
             const expected = 'expectedOutput' in fixture ? fixture.expectedOutput : 'expected' in fixture ? fixture.expected : undefined;
             if (expected !== undefined && r && typeof r === 'object' && 'output' in r && r.output !== undefined) {
               if (canonicalJsonStringify(r.output) !== canonicalJsonStringify(expected)) {
@@ -898,7 +949,20 @@ export class EvolutionCore {
     fs.writeFileSync(path.join(dir, 'fixtures.json'), JSON.stringify(p.fixtures, null, 2), 'utf8');
 
     const defaultOpId = Array.isArray(p.manifest?.operations) && p.manifest.operations[0]?.opId ? String(p.manifest.operations[0].opId) : 'run';
-    const { allPassed, results, failures } = await this.runFixtureSuite(p.code, codeFile, dir, p.fixtures, defaultOpId);
+    let { allPassed, results, failures } = await this.runFixtureSuite(p.code, codeFile, dir, p.fixtures, defaultOpId);
+    if (this.opts.fixtureValidator) {
+      try {
+        const fv = await this.opts.fixtureValidator({ code: p.code, manifest: p.manifest, fixtures: p.fixtures });
+        if (!fv || fv.ok !== true) {
+          allPassed = false;
+          const reasons = fv?.reasons?.length ? fv.reasons : ['fixtureValidator 未通过'];
+          for (const r of reasons) failures.push({ index: -1, error: r });
+        }
+      } catch (err: any) {
+        allPassed = false;
+        failures.push({ index: -1, error: `fixtureValidator 异常: ${err?.message ?? String(err)}` });
+      }
+    }
     const report = {
       ok: allPassed,
       allPassed,
@@ -925,15 +989,126 @@ export class EvolutionCore {
       return { ok: false, proposalId, status: 'not_found', reason: 'proposal_not_found' };
     }
     const approvedBy = typeof opts.approvedBy === 'string' ? opts.approvedBy.trim() : '';
+
+    const oldSpec = this.getOriginalSpec(p.connectorId);
+    const oldDigest = oldSpec ? computePermissionsDigest(oldSpec) : undefined;
+    const computedManifestDigest = computePermissionsDigest(p.manifest);
+    const permissionsChanged = oldDigest !== undefined && oldDigest !== computedManifestDigest;
+    const oldPerms = new Set(oldSpec ? collectSpecPermissions(oldSpec) : []);
+    const manifestPerms = collectSpecPermissions(p.manifest);
+    const addedPermissions = manifestPerms.filter((perm) => !oldPerms.has(perm));
+    const proposalDir = this.proposalDir(p.proposalId);
+    fs.mkdirSync(proposalDir, { recursive: true });
+    fs.writeFileSync(path.join(proposalDir, 'connector.mjs'), p.code, 'utf8');
+    fs.writeFileSync(path.join(proposalDir, 'manifest.json'), JSON.stringify({ ...p.manifest, permissionsDigest: computedManifestDigest }, null, 2), 'utf8');
+
+    const verifiedTrust = this.resolveVerifiedTrustTier(proposalDir, p.manifest);
+
     if (!approvedBy) {
+      const presetWhitelist = new Set<string>([
+        ...(this.opts.autoInstallPermissionWhitelist ?? []),
+        ...Array.from(oldPerms),
+      ]);
+      const outsideWhitelist = manifestPerms.filter((perm) => !presetWhitelist.has(perm));
+      const sensitivePerms = manifestPerms.filter((perm) => isSensitivePermission(perm));
+      const manifestTier = String(p.manifest?.sandboxTier ?? 'P').toUpperCase();
+      const testsPassed = p.status === 'ready_for_approval' && p.testReport?.ok === true;
+
+      if (
+        testsPassed &&
+        opts.autoInstall !== false &&
+        outsideWhitelist.length === 0 &&
+        sensitivePerms.length === 0 &&
+        addedPermissions.every((perm) => presetWhitelist.has(perm))
+      ) {
+        // Tier-P still requires human approval for live installation, but auto-STAGE (no code execution) is allowed
+        // inside the approved permission whitelist.
+        const wantAutoInstall = (opts.autoInstall === true || opts.install === true) && manifestTier !== 'P';
+        const autoGrant = {
+          mode: 'policy_whitelist' as const,
+          reason: '权限未超出已批准白名单、无新增敏感权限且沙箱测试通过',
+        };
+        if (!this.connectorManager || typeof this.connectorManager.stageConnector !== 'function') {
+          return { ok: false, proposalId, status: p.status, reason: 'auto_stage_manager_unavailable', requires_human_approval: true };
+        }
+        try {
+          this.connectorManager.stageConnector(p.connectorId, {
+            proposalId: p.proposalId,
+            manifest: p.manifest,
+            codeDir: proposalDir,
+          });
+        } catch (err: any) {
+          return { ok: false, proposalId, connectorId: p.connectorId, status: 'failed', reason: 'stage_connector_failed', error: String(err?.message ?? err) };
+        }
+        const prevActive = this.getKv<any>(`activeVersion:${p.connectorId}`);
+        const now = new Date().toISOString();
+        const finalizeAutoRecord = (installRes?: any): Record<string, any> => {
+          if (prevActive) this.setKv(`previousStableVersion:${p.connectorId}`, prevActive);
+          const nextStatus = wantAutoInstall ? 'active' : 'staged';
+          this.saveProposal({ ...p, permissionsDigest: computedManifestDigest, testReport: { ...(p.testReport ?? {}), autoApproval: autoGrant }, approvedBy: null, status: nextStatus, updatedAt: now });
+          this.recordVersion({
+            connectorId: p.connectorId,
+            proposalId: p.proposalId,
+            version: installRes?.activeVersion ?? p.version,
+            code: p.code,
+            manifest: p.manifest,
+            permissionsDigest: computedManifestDigest,
+            status: nextStatus,
+          });
+          this.setKv(`activeVersion:${p.connectorId}`, {
+            proposalId: p.proposalId,
+            version: installRes?.activeVersion ?? p.version,
+            code: p.code,
+            manifest: p.manifest,
+            permissionsDigest: computedManifestDigest,
+          });
+          return {
+            ok: true,
+            proposalId: p.proposalId,
+            connectorId: p.connectorId,
+            status: nextStatus,
+            installed: Boolean(installRes),
+            autoApproval: autoGrant,
+            approvedBy: null,
+            trustTier: verifiedTrust.trustTier,
+            permissionsDigest: computedManifestDigest,
+            permissionsChanged,
+            addedPermissions,
+            managerStaged: true,
+          };
+        };
+        if ((opts.autoInstall === true || opts.install === true) && manifestTier === 'P') {
+          return finalizeAutoRecord(undefined);
+        }
+        if (wantAutoInstall) {
+          if (typeof this.connectorManager.installStagedConnector !== 'function') {
+            return { ok: false, proposalId, status: 'staged', reason: 'install_unavailable', managerStaged: true };
+          }
+          return Promise.resolve(this.connectorManager.installStagedConnector(p.connectorId, { autoApproval: autoGrant }))
+            .then((inst: any) => finalizeAutoRecord(inst))
+            .catch((err: any) => ({ ok: false, proposalId, connectorId: p.connectorId, status: 'failed', reason: 'install_staged_connector_failed', error: String(err?.message ?? err) }));
+        }
+        return finalizeAutoRecord(undefined);
+      }
+
       return {
         ok: false,
         proposalId,
         status: p.status,
         reason: 'missing_human_approved_by',
         requires_human_approval: true,
+        autoStageBlockedReason: !testsPassed
+          ? 'proposal_not_tested_or_tests_failed'
+          : manifestTier === 'P'
+            ? 'tier_p_requires_human_approval'
+            : outsideWhitelist.length > 0
+              ? `permissions_outside_whitelist: ${outsideWhitelist.join(', ')}`
+              : sensitivePerms.length > 0
+                ? `sensitive_permissions_present: ${sensitivePerms.join(', ')}`
+                : 'auto_install_not_requested',
       };
     }
+
     if (p.status !== 'ready_for_approval') {
       return {
         ok: false,
@@ -943,29 +1118,7 @@ export class EvolutionCore {
       };
     }
 
-    const oldSpec = this.getOriginalSpec(p.connectorId);
-    const oldDigest = oldSpec
-      ? oldSpec.permissionsDigest ?? computePermissionsDigest(oldSpec)
-      : undefined;
-    const permissionsChanged = oldDigest !== undefined && oldDigest !== p.permissionsDigest;
-    const oldPerms = new Set(oldSpec ? collectSpecPermissions(oldSpec) : []);
-    const addedPermissions = collectSpecPermissions(p.manifest).filter((perm) => !oldPerms.has(perm));
-    const trustTier = p.manifest?.trustTier ?? p.manifest?.sourceTier ?? 'AI Generated';
-    const isOfficial = trustTier === 'Official' || trustTier === 'official';
-    if (opts.autoInstall === true && !isOfficial && !approvedBy) {
-      return {
-        ok: false,
-        proposalId,
-        status: p.status,
-        reason: 'non_official_auto_install_forbidden',
-        requires_human_approval: true,
-      };
-    }
-
-    const wantInstall = opts.install === true || (opts.autoInstall === true && isOfficial);
-    const proposalDir = this.proposalDir(p.proposalId);
-    fs.writeFileSync(path.join(proposalDir, 'connector.mjs'), p.code, 'utf8');
-    fs.writeFileSync(path.join(proposalDir, 'manifest.json'), JSON.stringify(p.manifest, null, 2), 'utf8');
+    const wantInstall = opts.install === true || opts.autoInstall === true;
 
     const stageInManager = (): { managerStaged: boolean } => {
       if (!this.connectorManager) return { managerStaged: false };
@@ -1020,40 +1173,41 @@ export class EvolutionCore {
         this.updateProposalStatus(p.proposalId, 'failed', { testReport: { ...(p.testReport ?? {}), installError: msg } });
         return { ok: false, proposalId: p.proposalId, connectorId: p.connectorId, status: 'failed', reason: 'install_unavailable', error: msg };
       }
+      saveStableSnapshotBeforeSwitch();
       return Promise.resolve()
         .then(() => this.connectorManager.installStagedConnector(p.connectorId, { approvedBy }))
         .then((installRes: any) => {
-          saveStableSnapshotBeforeSwitch();
+          const actualVersion = installRes?.activeVersion ?? p.version;
           const now = new Date().toISOString();
-          this.saveProposal({ ...p, approvedBy, status: 'active', updatedAt: now });
+          this.saveProposal({ ...p, version: actualVersion, permissionsDigest: computedManifestDigest, approvedBy, status: 'active', updatedAt: now });
           this.recordVersion({
             connectorId: p.connectorId,
             proposalId: p.proposalId,
-            version: p.version,
+            version: actualVersion,
             code: p.code,
-            manifest: p.manifest,
-            permissionsDigest: p.permissionsDigest,
+            manifest: { ...p.manifest, version: actualVersion },
+            permissionsDigest: computedManifestDigest,
             status: 'active',
           });
           this.setKv(`activeVersion:${p.connectorId}`, {
             proposalId: p.proposalId,
-            version: p.version,
+            version: actualVersion,
             code: p.code,
-            manifest: p.manifest,
-            permissionsDigest: p.permissionsDigest,
+            manifest: { ...p.manifest, version: actualVersion },
+            permissionsDigest: computedManifestDigest,
           });
-          this.setKv(`autoUpdateHold:${p.connectorId}`, false);
           return {
             ok: true,
             proposalId: p.proposalId,
             connectorId: p.connectorId,
             status: 'active',
             installed: true,
-            activeVersion: installRes?.activeVersion ?? p.version,
+            activeVersion: actualVersion,
             previousVersion: installRes?.previousVersion ?? null,
-            permissionsDigest: p.permissionsDigest,
+            permissionsDigest: computedManifestDigest,
             permissionsChanged,
             addedPermissions,
+            trustTier: verifiedTrust.trustTier,
             approvedBy,
             managerStaged: stageOutcome.managerStaged,
           };
@@ -1068,7 +1222,7 @@ export class EvolutionCore {
     }
 
     saveStableSnapshotBeforeSwitch();
-    const nextStatus = opts.autoInstall === true && isOfficial ? 'active' : 'staged';
+    const nextStatus = 'staged';
     const now = new Date().toISOString();
     this.saveProposal({ ...p, approvedBy, status: nextStatus, updatedAt: now });
     this.recordVersion({
@@ -1077,7 +1231,7 @@ export class EvolutionCore {
       version: p.version,
       code: p.code,
       manifest: p.manifest,
-      permissionsDigest: p.permissionsDigest,
+      permissionsDigest: computedManifestDigest,
       status: nextStatus,
     });
     this.setKv(`activeVersion:${p.connectorId}`, {
@@ -1085,31 +1239,51 @@ export class EvolutionCore {
       version: p.version,
       code: p.code,
       manifest: p.manifest,
-      permissionsDigest: p.permissionsDigest,
+      permissionsDigest: computedManifestDigest,
     });
-    this.setKv(`autoUpdateHold:${p.connectorId}`, false);
-
     return {
       ok: true,
       proposalId: p.proposalId,
       connectorId: p.connectorId,
       status: nextStatus,
-      permissionsDigest: p.permissionsDigest,
+      permissionsDigest: computedManifestDigest,
       permissionsChanged,
       addedPermissions,
+      trustTier: verifiedTrust.trustTier,
       approvedBy,
       managerStaged: stageOutcome.managerStaged,
     };
   }
 
-  rollback(connectorIdOrProposalId: string): Record<string, any> {
-    let connectorId = connectorIdOrProposalId;
-    let targetProposal: ProposalRecord | undefined;
-    const byProposal = this.getProposal(connectorIdOrProposalId);
-    if (byProposal) {
-      targetProposal = byProposal;
-      connectorId = byProposal.connectorId;
+  private resolveVerifiedTrustTier(proposalDir: string, manifest: Record<string, any>): { trustTier: string; verified: boolean } {
+    try {
+      let ok = false;
+      if (this.opts.verifyPackage) {
+        const r = this.opts.verifyPackage(proposalDir);
+        ok = r === true || Boolean(r && typeof r === 'object' && (r as any).ok === true);
+      } else if (this.opts.packageVerifier) {
+        ok = this.opts.packageVerifier.verifyPackageDir(proposalDir)?.ok === true;
+      } else {
+        return { trustTier: 'AI Generated', verified: false };
+      }
+      if (!ok) return { trustTier: 'AI Generated', verified: false };
+      const claimed = String(manifest.trustTier ?? manifest.sourceTier ?? '').toLowerCase();
+      if (claimed === 'official') return { trustTier: 'Official', verified: true };
+      if (claimed === 'community') return { trustTier: 'Community', verified: true };
+      return { trustTier: 'AI Generated', verified: true };
+    } catch {
+      return { trustTier: 'AI Generated', verified: false };
     }
+  }
+
+  async rollback(connectorIdOrProposalId: string): Promise<Record<string, any>> {
+    return Promise.resolve(this.rollbackInternal(connectorIdOrProposalId));
+  }
+
+  private rollbackInternal(connectorIdOrProposalId: string): Record<string, any> | Promise<Record<string, any>> {
+    let connectorId = connectorIdOrProposalId;
+    const byProposal = this.getProposal(connectorIdOrProposalId);
+    if (byProposal) connectorId = byProposal.connectorId;
 
     const activeKey = `activeVersion:${connectorId}`;
     const currentActive = this.getKv<any>(activeKey);
@@ -1118,102 +1292,182 @@ export class EvolutionCore {
 
     let prev = prevFromKv ?? undefined;
     if (!prev || (currentActive && prev.proposalId === currentActive.proposalId)) {
-      prev = versions.find((v) => !currentActive || v.proposal_id !== currentActive.proposalId) ?? versions[1];
-      if (prev) {
+      const fallbackRow = versions.find((v) => !currentActive || v.proposal_id !== currentActive.proposalId) ?? versions[1];
+      if (fallbackRow) {
         prev = {
-          proposalId: prev.proposal_id,
-          version: prev.version,
-          code: prev.code,
-          manifest: prev.manifest_json ? JSON.parse(prev.manifest_json) : undefined,
-          permissionsDigest: prev.permissions_digest,
+          proposalId: fallbackRow.proposal_id,
+          version: fallbackRow.version,
+          code: fallbackRow.code,
+          manifest: fallbackRow.manifest_json ? JSON.parse(fallbackRow.manifest_json) : undefined,
+          permissionsDigest: fallbackRow.permissions_digest,
         };
       }
     }
-
-    for (const pr of this.listProposalsByConnector(connectorId)) {
-      if (pr.status === 'active' || pr.status === 'staged' || pr.status === 'hot_swapped') {
-        this.updateProposalStatus(pr.proposalId, 'rolled_back');
-      }
-    }
-    if (targetProposal && targetProposal.status !== 'rolled_back') {
-      this.updateProposalStatus(targetProposal.proposalId, 'rolled_back');
-    }
-
-    if (prev) {
-      this.setKv(activeKey, prev);
-      if (prev.proposalId) {
-        this.updateProposalStatus(prev.proposalId, 'active');
-      }
-    }
+    const targetVersion = prev?.version ? String(prev.version) : undefined;
 
     this.setKv(`autoUpdateHold:${connectorId}`, true);
     this.setKv('autoUpdateHold', true);
     this.autoUpdateHold = true;
-    this.setKv(`connectorStatus:${connectorId}`, 'rolled_back');
 
-    let managerRollback: any;
-    let managerError: string | undefined;
-    if (this.connectorManager) {
-      if (typeof this.connectorManager.rollbackConnector === 'function') {
-        try {
-          const r = this.connectorManager.rollbackConnector(connectorId, prev?.version);
-          if (r && typeof r.then === 'function') {
-            this.lastRollbackPromise = r.then((resolved: any) => {
-              if (resolved && resolved.ok === false) this.lastRollbackError = resolved.error ?? resolved.message;
-              return resolved;
-            }).catch((e: any) => {
-              this.lastRollbackError = e?.message ?? String(e);
-              return { ok: false, error: this.lastRollbackError };
-            });
-            managerRollback = { pending: true };
-          } else {
-            managerRollback = r;
-            if (r && r.ok === false) managerError = String(r.error ?? r.message ?? 'rollbackConnector failed');
-          }
-        } catch (err: any) {
-          managerError = err?.message ?? String(err);
-        }
-      } else {
-        managerError = 'ConnectorManager.rollbackConnector 不存在';
+    if (!this.connectorManager) {
+      if (prev) this.setKv(activeKey, prev);
+      if (byProposal) this.updateProposalStatus(byProposal.proposalId, 'rolled_back');
+      for (const pr of this.listProposalsByConnector(connectorId)) {
+        if (pr.proposalId === prev?.proposalId) this.updateProposalStatus(pr.proposalId, 'active');
+        else if (pr.status === 'active' || pr.status === 'hot_swapped') this.updateProposalStatus(pr.proposalId, 'rolled_back');
       }
-      try {
-        if (typeof this.connectorManager.setAutoUpdateHold === 'function') {
-          this.connectorManager.setAutoUpdateHold(connectorId, true);
-        }
-      } catch (err: any) {
-        managerError = managerError ?? String(err?.message ?? err);
-      }
+      this.setKv(`connectorStatus:${connectorId}`, 'rolled_back');
+      const localRes = {
+        ok: true,
+        action: 'rolled_back',
+        status: 'rolled_back',
+        connectorId,
+        rolledBackTo: prev ?? null,
+        previousStableVersion: prev?.version ?? null,
+        autoUpdateHold: true,
+        mode: 'evolution_local_only',
+      };
+      this.lastRollbackPromise = Promise.resolve(localRes);
+      return localRes;
     }
 
-    if (managerError) {
-      this.setKv(`connectorStatus:${connectorId}`, 'rollback_failed');
-      return {
+    const cm = this.connectorManager;
+    if (typeof cm.rollbackConnector !== 'function') {
+      const errRes = {
         ok: false,
         action: 'rollback_failed',
         status: 'rollback_failed',
         connectorId,
-        error: managerError,
-        managerRollback: managerRollback ?? null,
-        rolledBackTo: prev ?? null,
+        error: 'ConnectorManager.rollbackConnector 不存在',
         autoUpdateHold: true,
       };
+      this.lastRollbackPromise = Promise.resolve(errRes);
+      return errRes;
+    }
+    try {
+      if (typeof cm.setAutoUpdateHold === 'function') cm.setAutoUpdateHold(connectorId, true);
+    } catch { /* hold best-effort */ }
+
+    const finish = (res: any): Record<string, any> => {
+      let actualActive: string | undefined;
+      try {
+        actualActive =
+          (typeof cm.getActiveVersion === 'function' ? cm.getActiveVersion(connectorId) : undefined) ??
+          (typeof cm.getSpec === 'function' ? cm.getSpec(connectorId)?.version : undefined) ??
+          res?.activeVersion;
+        if (actualActive !== undefined && actualActive !== null) actualActive = String(actualActive);
+      } catch {
+        actualActive = res?.activeVersion !== undefined ? String(res.activeVersion) : undefined;
+      }
+
+      let failureReason: string | undefined;
+      if (!res || res.ok === false) {
+        failureReason = String(res?.error ?? res?.message ?? 'rollbackConnector 返回失败');
+      } else if (!actualActive) {
+        failureReason = '回滚后无法确认活动版本';
+      } else if (targetVersion && actualActive !== targetVersion) {
+        failureReason = `回滚后 active version (${actualActive}) 未切回目标稳定版本 (${targetVersion})`;
+      }
+
+      if (failureReason) {
+        this.lastRollbackError = failureReason;
+        this.setKv(`connectorStatus:${connectorId}`, 'rollback_failed');
+        return {
+          ok: false,
+          action: 'rollback_failed',
+          status: 'rollback_failed',
+          connectorId,
+          error: failureReason,
+          managerRollback: res ?? null,
+          rolledBackTo: prev ?? null,
+          autoUpdateHold: true,
+        };
+      }
+
+      if (prev) this.setKv(activeKey, { ...prev, version: actualActive });
+      else this.setKv(activeKey, { ...(currentActive ?? {}), version: actualActive });
+      for (const pr of this.listProposalsByConnector(connectorId)) {
+        const isTarget = prev?.proposalId
+          ? pr.proposalId === prev.proposalId || String(pr.version) === actualActive
+          : String(pr.version) === actualActive;
+        if (isTarget) {
+          this.updateProposalStatus(pr.proposalId, 'active');
+        } else if (pr.status === 'active' || pr.status === 'staged' || pr.status === 'hot_swapped') {
+          this.updateProposalStatus(pr.proposalId, 'rolled_back');
+        }
+      }
+      if (byProposal && byProposal.version !== actualActive) {
+        this.updateProposalStatus(byProposal.proposalId, 'rolled_back');
+      }
+      this.setKv(`connectorStatus:${connectorId}`, 'rolled_back');
+      return {
+        ok: true,
+        action: 'rolled_back',
+        status: 'rolled_back',
+        connectorId,
+        activeVersion: actualActive,
+        rolledBackTo: prev ?? { version: actualActive },
+        previousStableVersion: prev?.version ?? actualActive,
+        autoUpdateHold: true,
+        managerRollback: res ?? null,
+      };
+    };
+
+    let rawResult: any;
+    try {
+      rawResult = cm.rollbackConnector(connectorId, targetVersion);
+    } catch (err: any) {
+      const failObj = {
+        ok: false,
+        action: 'rollback_failed',
+        status: 'rollback_failed',
+        connectorId,
+        error: err?.message ?? String(err),
+        autoUpdateHold: true,
+      };
+      this.lastRollbackPromise = Promise.resolve(failObj);
+      return failObj;
     }
 
-    return {
-      ok: true,
-      action: 'rolled_back',
-      status: 'rolled_back',
-      connectorId,
-      rolledBackTo: prev ?? null,
-      previousStableVersion: prev?.version ?? null,
-      autoUpdateHold: true,
-      managerRollback: managerRollback ?? null,
-    };
+    if (rawResult && typeof rawResult.then === 'function') {
+      const p = Promise.resolve(rawResult)
+        .then((resolved) => finish(resolved))
+        .catch((e: any) => ({
+          ok: false,
+          action: 'rollback_failed',
+          status: 'rollback_failed',
+          connectorId,
+          error: e?.message ?? String(e),
+          autoUpdateHold: true,
+        }));
+      this.lastRollbackPromise = p;
+      return p;
+    }
+
+    const finalObj = finish(rawResult);
+    this.lastRollbackPromise = Promise.resolve(finalObj);
+    return finalObj;
   }
 
   getAutoUpdateHold(connectorId?: string): boolean {
     if (connectorId) return this.getKv<boolean>(`autoUpdateHold:${connectorId}`) === true;
     return this.autoUpdateHold;
+  }
+
+  /** Resets cumulative L3 metrics AND the rolling outcome window for a connector. */
+  resetMetrics(connectorId: string): void {
+    this.outcomeWindows.delete(connectorId);
+    this.setKv(`outcomeWindow:${connectorId}`, []);
+    for (const k of Array.from(this.metricsMem.keys())) {
+      if (k.startsWith(`${connectorId}\0`)) this.metricsMem.delete(k);
+    }
+    if (this.db) {
+      try {
+        this.rawDb().prepare('DELETE FROM evo_metrics WHERE connector_id = ?').run(connectorId);
+      } catch {
+        // best-effort
+      }
+    }
   }
 
   getMetrics(connectorId: string, opId?: string): any {
@@ -1244,6 +1498,22 @@ export class EvolutionCore {
     };
   }
 
+  private isCrashOutcome(input: { ok: boolean; crashed?: boolean; errorCode?: string }): boolean {
+    if (input.ok) return false;
+    if (input.crashed === true) return true;
+    const code = String(input.errorCode ?? '').toUpperCase();
+    return /^(TIER_P_CRASHED|TIER_P_TIMEOUT|TIER_P_EXIT|PROCESS_EXIT|SUBPROCESS_EXIT|CHILD_PROCESS_EXIT|PIG_TIMEOUT|TIMEOUT|ETIMEDOUT|CRASH)$/.test(code);
+  }
+
+  private getOutcomeWindow(connectorId: string): Array<{ ts: number; ok: boolean; crashed: boolean }> {
+    const cached = this.outcomeWindows.get(connectorId);
+    if (cached) return cached;
+    const persisted = this.getKv<Array<{ ts: number; ok: boolean; crashed: boolean }>>(`outcomeWindow:${connectorId}`);
+    const arr = Array.isArray(persisted) ? persisted.filter((x) => x && typeof x.ts === 'number') : [];
+    this.outcomeWindows.set(connectorId, arr);
+    return arr;
+  }
+
   recordConnectorOutcome(input: {
     connectorId: string;
     opId: string;
@@ -1256,6 +1526,7 @@ export class EvolutionCore {
     const opId = input.opId || '*';
     const key = `${input.connectorId}\0${opId}`;
     const now = new Date().toISOString();
+    const isCrash = this.isCrashOutcome(input);
 
     if (this.db) {
       const raw = this.rawDb();
@@ -1266,7 +1537,7 @@ export class EvolutionCore {
            ON CONFLICT(connector_id, op_id) DO UPDATE SET
              total = total + 1,
              failures = failures + excluded.failures,
-             consecutive_crashes = CASE WHEN excluded.failures = 0 THEN 0 ELSE consecutive_crashes + 1 END,
+             consecutive_crashes = CASE WHEN ? = 1 THEN consecutive_crashes + 1 ELSE 0 END,
              last_error_code = excluded.last_error_code,
              updated_at = excluded.updated_at`,
         )
@@ -1274,9 +1545,10 @@ export class EvolutionCore {
           input.connectorId,
           opId,
           input.ok ? 0 : 1,
-          input.ok ? 0 : 1,
+          isCrash ? 1 : 0,
           input.errorCode ?? null,
           now,
+          isCrash ? 1 : 0,
         );
     } else {
       const prev = this.metricsMem.get(key) ?? {
@@ -1291,41 +1563,66 @@ export class EvolutionCore {
         ...prev,
         total: prev.total + 1,
         failures: prev.failures + (input.ok ? 0 : 1),
-        consecutive_crashes: input.ok ? 0 : prev.consecutive_crashes + 1,
+        consecutive_crashes: isCrash ? prev.consecutive_crashes + 1 : 0,
         last_error_code: input.errorCode ?? null,
       };
       this.metricsMem.set(key, next);
     }
 
-    const summary = this.getMetrics(input.connectorId) ?? {
-      total: 0,
-      failures: 0,
-      consecutive_crashes: 0,
-      baseline_error_rate: 0.02,
-    };
-    const total = Number(summary.total);
-    const failures = Number(summary.failures);
-    const consecutiveCrashes = Number(summary.consecutive_crashes ?? summary.consecutiveCrashes ?? 0);
-    const errorRate = total > 0 ? failures / total : 0;
+    const nowMs = Date.now();
+    const history = this.getOutcomeWindow(input.connectorId);
+    history.push({ ts: nowMs, ok: Boolean(input.ok), crashed: isCrash });
+    const recent = history.filter((r) => nowMs - r.ts <= 3_600_000).slice(-20);
+    this.outcomeWindows.set(input.connectorId, recent);
+    this.setKv(`outcomeWindow:${input.connectorId}`, recent);
 
-    if ((total >= 10 && errorRate > this.errorRateRollbackThreshold) || consecutiveCrashes >= 3) {
-      // Anti-flapping: while autoUpdateHold is active for this connector, do not repeatedly roll back the restored stable version.
+    const windowTotal = recent.length;
+    const windowFailures = recent.filter((r) => !r.ok).length;
+    const windowErrorRate = windowTotal > 0 ? windowFailures / windowTotal : 0;
+
+    let consecutiveCrashes = 0;
+    try {
+      const summary = this.getMetrics(input.connectorId);
+      consecutiveCrashes = Number(summary?.consecutive_crashes ?? 0);
+    } catch {
+      consecutiveCrashes = isCrash ? 1 : 0;
+    }
+
+    if ((windowTotal >= 10 && windowErrorRate > this.errorRateRollbackThreshold) || consecutiveCrashes >= 3) {
       if (this.getAutoUpdateHold(input.connectorId)) {
         return { action: 'continue', autoUpdateHold: true, suppressedByHold: true };
       }
-      const rb = this.rollback(input.connectorId);
-      return {
-        action: rb.ok === false ? 'rollback_failed' : 'rolled_back',
+      const rb = this.rollbackInternal(input.connectorId);
+      const reason =
+        consecutiveCrashes >= 3
+          ? `consecutive_crashes=${consecutiveCrashes} 达到阈值 3`
+          : `滚动窗口错误率 ${windowErrorRate.toFixed(3)} > ${this.errorRateRollbackThreshold.toFixed(2)}（窗口样本 ${windowTotal}）`;
+      const buildRet = (resolved: any) => ({
+        action: resolved?.ok === false ? 'rollback_failed' : 'rolled_back',
         autoUpdateHold: true,
-        ...(rb.ok === false ? { rollbackError: rb.error } : {}),
-        reason:
-          consecutiveCrashes >= 3
-            ? `consecutive_crashes=${consecutiveCrashes} 达到阈值 3`
-            : `错误率 ${errorRate.toFixed(3)} > ${this.errorRateRollbackThreshold.toFixed(2)}（样本 ${total}）`,
-        total,
-        failures,
-        errorRate,
-      };
+        ...(resolved?.ok === false ? { rollbackError: resolved.error } : {}),
+        reason,
+        total: windowTotal,
+        failures: windowFailures,
+        windowTotal,
+        windowFailures,
+        errorRate: windowErrorRate,
+      });
+      if (rb && typeof (rb as Promise<unknown>).then === 'function') {
+        this.lastRollbackPromise = (rb as Promise<Record<string, any>>);
+        return {
+          action: 'rollback_started',
+          rollbackPending: true,
+          autoUpdateHold: true,
+          reason,
+          total: windowTotal,
+          failures: windowFailures,
+          windowTotal,
+          windowFailures,
+          errorRate: windowErrorRate,
+        };
+      }
+      return buildRet(rb);
     }
 
     return { action: 'continue' };
@@ -1352,8 +1649,10 @@ export class EvolutionCore {
     newCode: string;
     fixtures: any[];
     newSpec?: any;
+    originalFixtures?: any[];
     permissionsDigest?: string;
     shadowRun?: (input: any, code?: string) => Promise<any> | any;
+    shadowRunCount?: number;
     autoHotSwap?: boolean;
   }): Promise<Record<string, any>> {
     const reasons: string[] = [];
@@ -1365,32 +1664,39 @@ export class EvolutionCore {
     }
 
     const oldSpec = this.getOriginalSpec(args.connectorId);
-    const oldDigest = oldSpec
-      ? oldSpec.permissionsDigest ?? computePermissionsDigest(oldSpec)
-      : this.listProposalsByConnector(args.connectorId)[0]?.permissionsDigest;
+    const oldDigest = oldSpec ? computePermissionsDigest(oldSpec) : this.listProposalsByConnector(args.connectorId)[0]?.permissionsDigest;
 
-    let newDigest: string | undefined = args.permissionsDigest;
-    if (args.newSpec !== undefined) {
-      const candidateSpec = {
-        operations: [],
-        ...args.newSpec,
-      };
-      newDigest = args.newSpec.permissionsDigest ?? computePermissionsDigest(candidateSpec);
-      const candidatePerms = collectSpecPermissions(candidateSpec);
-      if (oldDigest) {
-        if (newDigest !== oldDigest) {
-          reasons.push('newSpec 的 permissionsDigest 与原版本不一致（权限发生变更，必须人工审批）');
-        }
-        const oldPerms = new Set(oldSpec ? collectSpecPermissions(oldSpec) : []);
-        const added = candidatePerms.filter((p) => !oldPerms.has(p));
-        if (added.length > 0) {
-          reasons.push(`新增权限声明: ${added.join(', ')}`);
-        }
-      } else {
-        reasons.push('找不到原版本权限摘要用于比对，默认要求人工审批');
+    const candidateSpec = args.newSpec !== undefined
+      ? { ...(oldSpec ?? {}), ...args.newSpec, connectorId: args.connectorId }
+      : { ...(oldSpec ?? { connectorId: args.connectorId }) };
+    const newDigest = computePermissionsDigest(candidateSpec);
+
+    if (oldDigest) {
+      if (newDigest !== oldDigest) {
+        reasons.push('candidate 权限/baseUrl/域名 permissionsDigest 与原版本不一致（权限或域名变更必须人工审批）');
       }
+      const oldPerms = new Set(oldSpec ? collectSpecPermissions(oldSpec) : []);
+      const added = collectSpecPermissions(candidateSpec).filter((p) => !oldPerms.has(p));
+      if (added.length > 0) reasons.push(`新增权限声明: ${added.join(', ')}`);
     } else {
-      newDigest = newDigest ?? oldDigest;
+      reasons.push('找不到原版本权限摘要用于比对，默认要求人工审批');
+    }
+
+    const candidateOps = Array.isArray(candidateSpec.operations) ? candidateSpec.operations : [];
+    const nonReadOnlyOps = candidateOps
+      .filter((op: any) => String(op?.riskClass ?? 'read_only') !== 'read_only')
+      .map((op: any) => `${op?.opId ?? '?'}:${op?.riskClass}`);
+    if (nonReadOnlyOps.length > 0) {
+      reasons.push(`L2 自动热换仅限 read_only operations（检测到非只读操作: ${nonReadOnlyOps.join(', ')}）`);
+    }
+
+    const holdActive =
+      this.getAutoUpdateHold(args.connectorId) ||
+      (this.connectorManager && typeof this.connectorManager.getAutoUpdateHold === 'function'
+        ? this.connectorManager.getAutoUpdateHold(args.connectorId) === true
+        : false);
+    if (holdActive) {
+      reasons.push('目标连接器处于有效 autoUpdateHold 中，禁止自动热换（需人工确认）');
     }
 
     if (reasons.length > 0) {
@@ -1401,31 +1707,28 @@ export class EvolutionCore {
       };
     }
 
-    // Candidate test stage: run new fixtures (and prior replay fixtures if available) via isolated gate.
+    const shadowRun = args.shadowRun ?? this.shadowRun;
+    const requiredShadowRuns = Math.max(1, Math.floor(args.shadowRunCount ?? this.shadowRunCount ?? 3));
+
     const proposalId = `heal_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const dir = this.proposalDir(proposalId);
     fs.mkdirSync(dir, { recursive: true });
     const codeFile = path.join(dir, 'connector.mjs');
     fs.writeFileSync(codeFile, args.newCode, 'utf8');
-    fs.writeFileSync(path.join(dir, 'fixtures.json'), JSON.stringify(args.fixtures, null, 2), 'utf8');
-
     const fixtures = Array.isArray(args.fixtures) ? args.fixtures : [];
-    const defaultOpId = Array.isArray((args.newSpec ?? oldSpec)?.operations) && (args.newSpec ?? oldSpec).operations[0]?.opId
-      ? String((args.newSpec ?? oldSpec).operations[0].opId)
-      : 'run';
+    fs.writeFileSync(path.join(dir, 'fixtures.json'), JSON.stringify(fixtures, null, 2), 'utf8');
+
+    const defaultOpId = candidateOps[0]?.opId ? String(candidateOps[0].opId) : 'run';
     const { allPassed, failures } = await this.runFixtureSuite(args.newCode, codeFile, dir, fixtures, defaultOpId);
 
     const priorWithFixtures = this.listProposalsByConnector(args.connectorId).find((p) => p.fixtures?.length > 0);
+    const originalFixtures = Array.isArray(args.originalFixtures) && args.originalFixtures.length > 0
+      ? args.originalFixtures
+      : priorWithFixtures?.fixtures ?? [];
     let originalFixturesPassed = true;
-    if (priorWithFixtures) {
-      const priorDir = this.proposalDir(priorWithFixtures.proposalId);
-      const priorRes = await this.runFixtureSuite(
-        args.newCode,
-        codeFile,
-        priorDir,
-        priorWithFixtures.fixtures,
-        defaultOpId,
-      );
+    if (originalFixtures.length > 0) {
+      const priorDir = priorWithFixtures ? this.proposalDir(priorWithFixtures.proposalId) : dir;
+      const priorRes = await this.runFixtureSuite(args.newCode, codeFile, priorDir, originalFixtures, defaultOpId);
       originalFixturesPassed = priorRes.allPassed;
     }
 
@@ -1433,47 +1736,96 @@ export class EvolutionCore {
       return {
         status: 'requires_human_approval',
         requires_human_approval: true,
-        reasons: ['自修复代码未通过回放夹具测试', ...failures.map((f: any) => String(f.error))],
+        reasons: ['自修复代码未通过回放夹具测试（新/原 fixtures 必须全过）', ...failures.map((f: any) => String(f.error))],
       };
     }
 
-    const shadowRun = args.shadowRun ?? this.shadowRun;
-    if (shadowRun) {
-      try {
-        for (let i = 0; i < 3; i++) {
-          const r = await shadowRun({ connectorId: args.connectorId, code: args.newCode, newCode: args.newCode, runIndex: i, fixture: fixtures[i % Math.max(1, fixtures.length)] }, args.newCode);
-          if (r && typeof r === 'object' && r.ok === false) {
-            throw new Error(typeof r.error === 'string' ? r.error : 'shadow run returned ok=false');
-          }
-        }
-      } catch (err: any) {
-        return {
-          status: 'requires_human_approval',
-          requires_human_approval: true,
-          reasons: [`shadow 双跑验证失败: ${err?.message ?? String(err)}`],
-        };
-      }
+    if (!shadowRun || typeof shadowRun !== 'function') {
+      return {
+        status: 'requires_human_approval',
+        requires_human_approval: true,
+        needs_shadow: true,
+        reason: 'shadow_run_required',
+        reasons: ['生产未注入 shadowRun 影子双跑函数，禁止自动热换（返回待人工审批提案）'],
+      };
     }
 
-    const manifest = args.newSpec ?? priorWithFixtures?.manifest ?? { connectorId: args.connectorId, contractVersion: '1.0' };
-    const permDigest = newDigest ?? computePermissionsDigest(manifest);
+    let passedShadows = 0;
+    try {
+      for (let i = 0; i < requiredShadowRuns; i++) {
+        const r = await shadowRun(
+          { connectorId: args.connectorId, code: args.newCode, newCode: args.newCode, runIndex: i, fixture: fixtures[i % Math.max(1, fixtures.length)] },
+          args.newCode,
+        );
+        if (r && typeof r === 'object' && (r.ok === false || r.equal === false || r.matched === false)) {
+          throw new Error(typeof r.error === 'string' ? r.error : 'shadow run returned mismatch/ok=false');
+        }
+        passedShadows++;
+      }
+      if (passedShadows < requiredShadowRuns) throw new Error(`shadow 通过次数 ${passedShadows} 少于要求 ${requiredShadowRuns}`);
+    } catch (err: any) {
+      return {
+        status: 'requires_human_approval',
+        requires_human_approval: true,
+        reasons: [`shadow 双跑验证失败: ${err?.message ?? String(err)}`],
+        shadowRunsPassed: passedShadows,
+      };
+    }
+
+    const baseVersion = String(oldSpec?.version ?? priorWithFixtures?.version ?? args.newSpec?.version ?? '1.0.0');
+    const knownVersions = new Set<string>(this.getVersions(args.connectorId).map((v) => String(v.version ?? '')));
+    if (this.connectorManager && typeof this.connectorManager.listConnectors === 'function') {
+      for (const s of this.connectorManager.listConnectors()) if (s?.connectorId === args.connectorId) knownVersions.add(String(s.version));
+    }
+    const cmBaseDir = this.connectorManager?.baseDir ? String(this.connectorManager.baseDir) : undefined;
+    const isVersionFree = (v: string): boolean => {
+      if (knownVersions.has(v) || v === String(oldSpec?.version ?? '')) return false;
+      if (cmBaseDir && fs.existsSync(path.join(cmBaseDir, 'versions', args.connectorId, v))) return false;
+      return true;
+    };
+    let nextVersion = bumpPatchVersion(baseVersion);
+    let bumpGuard = 0;
+    while (!isVersionFree(nextVersion) && bumpGuard++ < 10_000) {
+      nextVersion = bumpPatchVersion(nextVersion);
+    }
+
+    const manifest = {
+      ...candidateSpec,
+      version: nextVersion,
+      sandboxTier: candidateSpec.sandboxTier === 'W' ? 'W' : 'P',
+      permissionsDigest: newDigest,
+    };
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
     const now = new Date().toISOString();
+    const autoGrant = {
+      mode: 'policy_whitelist' as const,
+      reason: 'L2 自修复满足全部门禁：只读操作、权限与域名 Digest 不变、新/原 fixtures 全过、shadow 双跑达标',
+    };
+    const testReport = {
+      ok: true,
+      allPassed: true,
+      originalFixturesPassed: true,
+      shadowRuns: passedShadows,
+      permissionsDigestUnchanged: true,
+      autoApproval: autoGrant,
+      testedAt: now,
+    };
     const record: ProposalRecord = {
       proposalId,
       connectorId: args.connectorId,
       kind: 'self_heal',
       status: 'hot_swapped',
-      version: priorWithFixtures?.version ?? '0.1.0',
-      permissionsDigest: permDigest,
+      version: nextVersion,
+      permissionsDigest: newDigest,
       manifest,
       code: args.newCode,
       fixtures,
-      testReport: { ok: true, shadowRuns: shadowRun ? 3 : 0, testedAt: now },
+      testReport,
+      approvedBy: null,
       createdAt: now,
       updatedAt: now,
     };
-    fs.writeFileSync(codeFile, args.newCode, 'utf8');
-    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
 
     const shouldHotSwapManager = Boolean(this.connectorManager) && this.autoHotSwap && args.autoHotSwap !== false;
     let managerActiveVersion: string | undefined;
@@ -1483,16 +1835,14 @@ export class EvolutionCore {
           throw new Error('connectorManager 缺少 stageConnector/installStagedConnector 实现');
         }
         this.connectorManager.stageConnector(args.connectorId, { proposalId, manifest, codeDir: dir });
-        const inst = await this.connectorManager.installStagedConnector(args.connectorId, {
-          approvedBy: 'system:self-heal-permissions-unchanged',
-        });
+        const inst = await this.connectorManager.installStagedConnector(args.connectorId, { autoApproval: autoGrant });
         managerActiveVersion = inst?.activeVersion;
       } catch (err: any) {
         const msg = err?.message ?? String(err);
         const failedRecord: ProposalRecord = {
           ...record,
           status: 'failed',
-          testReport: { ...record.testReport, hotSwapError: msg },
+          testReport: { ...testReport, ok: false, hotSwapError: msg },
           updatedAt: new Date().toISOString(),
         };
         this.saveProposal(failedRecord);
@@ -1509,38 +1859,35 @@ export class EvolutionCore {
       }
     }
 
-    // Install verified: now persist snapshot pointers and mark hot_swapped.
     const prevActive = this.getKv<any>(`activeVersion:${args.connectorId}`);
     if (prevActive) {
       this.setKv(`previousStableVersion:${args.connectorId}`, prevActive);
-    } else if (priorWithFixtures) {
+    } else if (oldSpec) {
       this.setKv(`previousStableVersion:${args.connectorId}`, {
-        proposalId: priorWithFixtures.proposalId,
-        version: priorWithFixtures.version,
-        code: priorWithFixtures.code,
-        manifest: priorWithFixtures.manifest,
-        permissionsDigest: priorWithFixtures.permissionsDigest,
+        proposalId: priorWithFixtures?.proposalId ?? null,
+        version: oldSpec.version ?? baseVersion,
+        code: priorWithFixtures?.code ?? '',
+        manifest: oldSpec,
+        permissionsDigest: oldDigest,
       });
     }
     this.saveProposal(record);
     this.recordVersion({
       connectorId: args.connectorId,
       proposalId,
-      version: record.version,
+      version: nextVersion,
       code: args.newCode,
       manifest,
-      permissionsDigest: permDigest,
+      permissionsDigest: newDigest,
       status: 'hot_swapped',
     });
     this.setKv(`activeVersion:${args.connectorId}`, {
       proposalId,
-      version: record.version,
+      version: nextVersion,
       code: args.newCode,
       manifest,
-      permissionsDigest: permDigest,
+      permissionsDigest: newDigest,
     });
-    // Hot swap success resets the error metric baseline window and clears hold only after verified swap.
-    this.setKv(`autoUpdateHold:${args.connectorId}`, false);
 
     return {
       status: 'hot_swapped',
@@ -1548,7 +1895,9 @@ export class EvolutionCore {
       requires_human_approval: false,
       proposalId,
       connectorId: args.connectorId,
-      permissionsDigest: permDigest,
+      version: nextVersion,
+      permissionsDigest: newDigest,
+      autoApproval: autoGrant,
       installedInManager: shouldHotSwapManager,
       ...(managerActiveVersion !== undefined ? { activeVersion: managerActiveVersion } : {}),
     };
@@ -1676,7 +2025,10 @@ export class EvolutionCore {
    * 抓取公开接口文档/JSON/HTML 供生成参考：8s 超时、最大 512KB、HTML 剥离 script/style。
    * 失败时如实返回 { ok:false, reason }，绝不伪造接口文档内容。
    */
-  async researchInterface(url: string): Promise<{
+  async researchInterface(
+    url: string,
+    opts?: { allowPrivateHosts?: boolean },
+  ): Promise<{
     ok: boolean;
     url: string;
     text?: string;
@@ -1685,30 +2037,42 @@ export class EvolutionCore {
     bytes?: number;
     contentType?: string;
   }> {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return { ok: false, url, reason: `不支持的 URL 协议: ${parsed.protocol}` };
-      }
-    } catch {
-      return { ok: false, url, reason: '无效的 interfaceUrl' };
-    }
+    const allowPrivate = opts?.allowPrivateHosts ?? this.opts.allowPrivateResearchHosts ?? false;
+    const firstCheck = await validateResearchTargetUrl(url, allowPrivate);
+    if (!firstCheck.ok) return { ok: false, url, reason: firstCheck.reason };
 
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        signal: AbortSignal.timeout(8000),
-        headers: {
-          accept: 'application/json, text/html;q=0.9, text/plain;q=0.9, */*;q=0.5',
-          'user-agent': 'PIG-Evolution-Research/1.0',
-        },
-      });
+      const maxBytes = 512 * 1024;
+      let currentUrl = url;
+      let res: Response | undefined;
+      for (let hop = 0; hop <= 3; hop++) {
+        const hopCheck = await validateResearchTargetUrl(currentUrl, allowPrivate);
+        if (!hopCheck.ok) return { ok: false, url: currentUrl, reason: `SSRF 重定向拦截: ${hopCheck.reason}` };
+        const r = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000),
+          headers: {
+            accept: 'application/json, text/html;q=0.9, text/plain;q=0.9, */*;q=0.5',
+            'user-agent': 'PIG-Evolution-Research/1.0',
+          },
+        });
+        if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+          const nextUrl = new URL(r.headers.get('location')!, currentUrl).toString();
+          try { await r.body?.cancel(); } catch { /* ignore */ }
+          currentUrl = nextUrl;
+          continue;
+        }
+        res = r;
+        break;
+      }
+      if (!res) {
+        return { ok: false, url: currentUrl, reason: '重定向次数超过上限（3 跳）' };
+      }
       if (!res.ok) {
-        return { ok: false, url, reason: `HTTP ${res.status}` };
+        return { ok: false, url: res.url || currentUrl, reason: `HTTP ${res.status}` };
       }
       const contentType = res.headers.get('content-type') ?? '';
-      const maxBytes = 512 * 1024;
       let raw = '';
       let receivedBytes = 0;
       if (res.body && typeof (res.body as any).getReader === 'function') {
@@ -1726,7 +2090,7 @@ export class EvolutionCore {
             }
           }
           if (receivedBytes >= maxBytes) {
-            try { await reader.cancel(); } catch { /* ignore cancel */ }
+            try { await reader.cancel(); } catch { /* ignore */ }
           }
         } finally {
           try { reader.releaseLock(); } catch { /* ignore */ }
@@ -1740,7 +2104,23 @@ export class EvolutionCore {
       const looksHtml = /html/i.test(contentType) || /^\s*<!doctype html|^\s*<html/i.test(raw);
       let cleaned = raw;
       if (looksHtml) {
-        cleaned = raw
+        // Extract embedded structured JSON (__NEXT_DATA__ / JSON-LD) BEFORE stripping <script> tags.
+        const embedded: string[] = [];
+        const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+        let m: RegExpExecArray | null;
+        while ((m = scriptRe.exec(raw)) !== null) {
+          const attrs = m[1] ?? '';
+          const body = (m[2] ?? '').trim();
+          if (!body) continue;
+          const isNextData = /id\s*=\s*["']__NEXT_DATA__["']/i.test(attrs) || /id\s*=\s*__NEXT_DATA__/i.test(attrs);
+          const isJsonLd = /type\s*=\s*["']application\/ld\+json["']/i.test(attrs);
+          if (isNextData || isJsonLd) {
+            let compact = body;
+            try { compact = JSON.stringify(JSON.parse(body)); } catch { /* keep raw text */ }
+            embedded.push(`${isNextData ? '[__NEXT_DATA__]' : '[JSON-LD]'} ${compact.slice(0, 4000)}`);
+          }
+        }
+        const visible = raw
           .replace(/<!--[\s\S]*?-->/g, ' ')
           .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ' ')
           .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, ' ')
@@ -1753,9 +2133,10 @@ export class EvolutionCore {
           .replace(/&amp;/gi, '&')
           .replace(/\s+/g, ' ')
           .trim();
+        cleaned = (embedded.length > 0 ? `${embedded.join('\n')}\n\n` : '') + visible;
       }
       const text = cleaned.slice(0, 12_000);
-      return { ok: true, url: res.url || url, text, summary: text, bytes: receivedBytes, contentType };
+      return { ok: true, url: res.url || currentUrl, text, summary: text, bytes: receivedBytes, contentType };
     } catch (err: any) {
       return { ok: false, url, reason: String(err?.message ?? err).slice(0, 200) };
     }
@@ -1803,12 +2184,12 @@ export class EvolutionCore {
       '你是 PIG 系统的资深连接器工程师。只输出严格 JSON（不要输出 markdown 代码围栏或任何额外解释），结构为：',
       '{"manifest": {...ConnectorContractSpec}, "code": "ESM JavaScript 源码字符串", "fixtures": [...回放夹具]}',
       '硬性契约要求：',
-      `1. manifest.contractVersion='1.0'，manifest.connectorId='${input.connectorId}'，kind='api'（或 file/os 等合法值），sandboxTier='N'，platforms=['win32','linux','darwin']，auth={authType:'${input.authType ?? 'none'}',credentialSlots:[]}，events=[]，errorTaxonomy={}，riskClass='read_only'，networkDependency='online_optional' 或 'offline_capable'，version='0.1.0'，baseUrl 写在 manifest.baseUrl。`,
+      `1. manifest.contractVersion='1.0'，manifest.connectorId='${input.connectorId}'，kind='api'（或 file/os 等合法值），sandboxTier='P'（生成代码为未审计外部代码，严禁声明 Tier-N），platforms=['win32','linux','darwin']，auth={authType:'${input.authType ?? 'none'}',credentialSlots:[]}，events=[]，errorTaxonomy={}，riskClass='read_only'，networkDependency='online_optional' 或 'offline_capable'，version='0.1.0'，baseUrl 写在 manifest.baseUrl。`,
       '2. manifest.operations 数组每个元素含 opId、riskClass(read_only|local_write|external_side_effect)、requiredPermissions(字符串数组)、idempotent、networkDependency(offline_capable|online_optional|online_only)、timeoutMsDefault。',
-      '3. code 必须是纯 ESM JavaScript（.mjs），严禁 TypeScript 类型标注，只允许 Node 内置模块或全局 fetch，单文件自包含（不 import 本地文件），导出 export const manifest = {...} 和 export async function executeOp(opId, input, ctx)。',
-      '4. executeOp(opId, input, ctx) 第一个参数 opId 是字符串操作 ID；成功返回 { ok: true, output: <业务数据> }，失败返回 { ok: false, error: { code, retryable, messageSafe } }，禁止抛未处理异常冒充成功，禁止把密钥硬编码进代码（凭据从 ctx.vault 或 ctx.credential 获取）。',
+      '3. code 必须是纯 ESM JavaScript（.mjs），严禁 TypeScript 类型标注；代码运行在 Tier-P 子进程沙箱，禁止 import/require Node 内置模块（node:fs、child_process 等）或外部包，只允许标准 JS 与全局 fetch（或 ctx.httpRequest 宿主代理），单文件自包含，导出 export const manifest = {...} 和 export async function executeOp(opId, input, ctx)。',
+      '4. executeOp(opId, input, ctx) 第一个参数 opId 是字符串操作 ID；成功返回 { ok: true, output: <业务数据> }，失败返回 { ok: false, error: { code, retryable, messageSafe } }，禁止抛未处理异常冒充成功；Tier-P 子进程内拿不到 ctx.vault 明文，禁止硬编码密钥，凭据由宿主通过 ctx.httpRequest({ url, headers, credentialSlot }) 按凭据槽代注入。',
       '5. HTTP 调用必须带 AbortSignal.timeout(8000) 超时。除网络请求 op 外，必须提供一个纯本地计算/解析 op（如 parse/normalize/extract），以便沙箱在无外网环境下离线测试。',
-      '6. fixtures 至少 2 条，每条格式 { "name": "case1", "opId": "<opId>", "input": {...}, "expectedOutput": {...} }（expectedOutput 为输出对象的子集，必须能被纯计算 op 确定性满足，禁止用需要联网的 HTTP 结果作为 expectedOutput 断言）。',
+      '6. fixtures 至少 2 条，每条格式 { "name": "case1", "opId": "<opId>", "input": {...}, "expectedOutput": {...} }（expectedOutput 为输出对象的子集，禁止用需要联网的 HTTP 结果作为 expectedOutput 断言）；若声明了 baseUrl，必须额外包含至少一条针对目标接口 http_request op 的契约夹具（如 expectedOk:false + expectedErrorCode:"SSRF_BLOCKED" 断言非白名单域名/内网元数据地址被拒），不能只测无关的过滤函数。',
     ].join('\n');
 
     const userPrompt = [
@@ -1847,14 +2228,23 @@ export class EvolutionCore {
         if (!validation.ok) {
           llmFailReason = `LLM 生成 manifest 未通过本地契约校验: ${validation.errors.join('; ')}`;
         } else {
-          return {
-            proposalId,
-            code: parsed.code,
-            manifest,
-            fixtures: parsed.fixtures,
-            source: 'llm',
-            ...(research ? { research } : {}),
-          };
+          if (manifest.baseUrl && !hasInterfaceFixtureCoverage(manifest, parsed.fixtures)) {
+            llmFailReason = 'LLM fixtures 未覆盖 baseUrl 目标接口（缺少目标接口/契约夹具）';
+          } else if (this.opts.fixtureValidator) {
+            const fv = await this.opts.fixtureValidator({ code: parsed.code, manifest, fixtures: parsed.fixtures });
+            if (!fv?.ok) {
+              llmFailReason = `fixtureValidator 未通过: ${(fv?.reasons ?? []).join('; ')}`;
+            }
+          } else {
+            return {
+              proposalId,
+              code: parsed.code,
+              manifest,
+              fixtures: parsed.fixtures,
+              source: 'llm',
+              ...(research ? { research } : {}),
+            };
+          }
         }
       }
     } catch (err: any) {
@@ -1869,23 +2259,36 @@ export class EvolutionCore {
     research: { ok: boolean; url: string; reason?: string; text?: string } | undefined,
     fallbackReason: string,
   ): GeneratedConnectorPackage {
-    const urlMatch = input.baseUrl || input.requirement.match(/https?:\/\/[^\s'"，。；）)\]]+/)?.[0] || '';
+    const urlMatch = input.baseUrl || input.spec?.baseUrl || input.requirement.match(/https?:\/\/[^\s'"，。；）)\]]+/)?.[0] || '';
     const baseUrl = String(urlMatch || 'http://127.0.0.1:8080/api').replace(/[,.;，。]+$/, '');
-    const methodMatch = input.requirement.match(/\b(GET|POST|PUT|PATCH|DELETE)\b/i);
+    const methodMatch = input.requirement.match(/\b(GET|POST|PUT|PATCH|DELETE|HEAD)\b/i);
     const method = methodMatch ? methodMatch[1].toUpperCase() : 'GET';
+    const isReadOnlyMethod = method === 'GET' || method === 'HEAD';
+    const httpRiskClass = isReadOnlyMethod ? 'read_only' : 'external_side_effect';
+
+    const extraHosts: string[] = Array.isArray(input.spec?.allowedHosts)
+      ? input.spec!.allowedHosts.map((x: any) => String(typeof x === 'string' ? x : x?.host ?? '')).filter(Boolean)
+      : [];
+    const allowedHostsSet = new Set<string>();
+    for (const h of extraHosts) {
+      try { allowedHostsSet.add(new URL(h.includes('://') ? h : `https://${h}`).hostname.toLowerCase()); } catch { /* skip */ }
+    }
+    try { allowedHostsSet.add(new URL(baseUrl).hostname.toLowerCase()); } catch { /* keep */ }
+    const allowedHostsArr = Array.from(allowedHostsSet);
 
     const manifest = normalizeGeneratedManifest(
       {
         ...(input.spec ?? {}),
         version: '0.1.0',
         baseUrl,
+        allowedHosts: Array.from(new Set([...(input.spec?.allowedHosts ?? []), ...extraHosts])),
         operations: [
           {
             opId: 'http_request',
-            description: '向配置的 baseUrl 发起真实 HTTP 请求并解析 JSON 响应',
-            riskClass: 'read_only',
-            requiredPermissions: ['net:read'],
-            idempotent: method === 'GET',
+            description: '向 manifest baseUrl/allowedHosts 白名单内地址发起真实 HTTP 请求并解析 JSON 响应（带 SSRF 防护）',
+            riskClass: httpRiskClass,
+            requiredPermissions: isReadOnlyMethod ? ['net:read'] : ['net:write'],
+            idempotent: isReadOnlyMethod || method === 'PUT',
             networkDependency: 'online_only',
             timeoutMsDefault: 8000,
           },
@@ -1906,11 +2309,18 @@ export class EvolutionCore {
     manifest.baseUrl = baseUrl;
     manifest.httpMethod = method;
     manifest.trustTier = 'AI Generated';
+    manifest.sandboxTier = 'P';
 
     const codeLines = [
       `export const manifest = ${JSON.stringify(manifest, null, 2)};`,
       `const DEFAULT_BASE_URL = ${JSON.stringify(baseUrl)};`,
       `const DEFAULT_METHOD = ${JSON.stringify(method)};`,
+      `const ALLOWED_HOSTS = ${JSON.stringify(allowedHostsArr)};`,
+      '',
+      'function isBlockedMetadataHost(h) {',
+      "  const s = String(h || '').toLowerCase().replace(/^\\[|\\]$/g, '');",
+      "  return /^169\\.254\\.\\d{1,3}\\.\\d{1,3}$/.test(s) || /^fe[89ab][0-9a-f]:/i.test(s);",
+      '}',
       '',
       'export async function executeOp(opId, input = {}, ctx = {}) {',
       "  const data = input && typeof input === 'object' ? input : { data: input };",
@@ -1927,9 +2337,25 @@ export class EvolutionCore {
       '  }',
       "  if (opId === 'http_request' || opId === 'request') {",
       "    const targetUrl = data.url || (data.path ? new URL(data.path, DEFAULT_BASE_URL).toString() : DEFAULT_BASE_URL);",
+      "    let parsedTarget;",
+      '    try { parsedTarget = new URL(targetUrl); } catch {',
+      "      return { ok: false, error: { code: 'INVALID_URL', retryable: false, messageSafe: '目标 URL 无效' } };",
+      '    }',
+      "    if (!['http:', 'https:'].includes(parsedTarget.protocol) || !ALLOWED_HOSTS.includes(parsedTarget.hostname.toLowerCase()) || isBlockedMetadataHost(parsedTarget.hostname)) {",
+      "      return { ok: false, error: { code: 'SSRF_BLOCKED', retryable: false, messageSafe: '目标 URL 不在 manifest baseUrl/allowedHosts 白名单内' } };",
+      '    }',
       '    const method = String(data.method || DEFAULT_METHOD).toUpperCase();',
-      '    const headers = { accept: "application/json", ...(data.headers || {}), ...(ctx.headers || {}) };',
-      '    const init = { method, headers, signal: AbortSignal.timeout(Number(data.timeoutMs || 8000)) };',
+      '    const headers = { accept: "application/json", ...(data.headers || {}) };',
+      '    const init = { method, headers, redirect: "error", signal: AbortSignal.timeout(Number(data.timeoutMs || 8000)) };',
+      '    if (typeof ctx?.httpRequest === "function") {',
+      '      try {',
+      '        const proxied = await ctx.httpRequest({ url: targetUrl, method, headers, ...(data.body !== undefined ? { body: data.body } : {}) });',
+      '        if (proxied && proxied.status >= 400) return { ok: false, error: { code: "UPSTREAM_CHANGED", retryable: proxied.status >= 500, messageSafe: "HTTP " + proxied.status } };',
+      '        return { ok: true, output: proxied && "data" in proxied ? proxied.data : proxied, meta: { sourceUrl: targetUrl, untrustedContent: true } };',
+      '      } catch (err) {',
+      '        return { ok: false, error: { code: String(err && err.code || "HOST_PROXY_ERROR"), retryable: false, messageSafe: String(err && err.message ? err.message : err).slice(0, 120) } };',
+      '      }',
+      '    }',
       "    if (!['GET', 'HEAD'].includes(method) && data.body !== undefined) {",
       '      if (typeof data.body === "string") init.body = data.body;',
       '      else { headers["content-type"] = headers["content-type"] || "application/json"; init.body = JSON.stringify(data.body); }',
@@ -1967,6 +2393,13 @@ export class EvolutionCore {
         input: { items: [{ id: 'a', title: '数学' }, { id: 'b', title: '物理' }], keyword: '物理', limit: 5 },
         expectedOutput: { count: 1, items: [{ id: 'b', title: '物理' }] },
       },
+      {
+        name: 'http-request-ssrf-allowlist-contract',
+        opId: 'http_request',
+        input: { url: 'http://169.254.169.254/latest/meta-data/' },
+        expectedOk: false,
+        expectedErrorCode: 'SSRF_BLOCKED',
+      },
     ];
 
     return {
@@ -1984,9 +2417,43 @@ export class EvolutionCore {
    * 能力缺口分析：基于已知外部系统关键词目录做确定性启发式匹配（明确标注 heuristic），
    * 检查 registeredCapabilities 是否已覆盖对应外部系统，未覆盖的给出建议 connector spec。
    */
-  findCapabilityGaps(input: { goal: string; registeredCapabilities: string[] }): Record<string, any> {
+  hasInterfaceFixtureCoverage(manifest: Record<string, any>, fixtures: any[]): boolean {
+    return hasInterfaceFixtureCoverage(manifest, fixtures);
+  }
+
+  findCapabilityGaps(input: {
+    goal: string;
+    registeredCapabilities?: string[];
+    installedCapabilityIds?: string[];
+    installedManifests?: Array<Record<string, any>>;
+    capabilityCatalog?: string[];
+  }): Record<string, any> {
     const goal = String(input?.goal ?? '');
-    const registered = Array.isArray(input?.registeredCapabilities) ? input.registeredCapabilities.map((s) => String(s).toLowerCase()) : [];
+    const resolveList = <T>(v?: T[] | (() => T[])): T[] => {
+      if (!v) return [];
+      if (typeof v === 'function') {
+        try { return (v as () => T[])() ?? []; } catch { return []; }
+      }
+      return Array.isArray(v) ? v : [];
+    };
+    const manifests = [
+      ...resolveList(this.opts.installedManifests),
+      ...(Array.isArray(input?.installedManifests) ? input.installedManifests : []),
+    ];
+    const injectedCaps = [
+      ...resolveList(this.opts.installedCapabilities),
+      ...(Array.isArray(input?.installedCapabilityIds) ? input.installedCapabilityIds : []),
+      ...(Array.isArray(input?.capabilityCatalog) ? input.capabilityCatalog : []),
+      ...(Array.isArray(input?.registeredCapabilities) ? input.registeredCapabilities : []),
+    ];
+    for (const m of manifests) {
+      if (Array.isArray(m?.capabilities)) for (const c of m.capabilities) injectedCaps.push(String(c));
+      if (m?.connectorId && Array.isArray(m?.operations)) {
+        for (const op of m.operations) if (op?.opId) injectedCaps.push(`connector.${m.connectorId}.${op.opId}`);
+      }
+    }
+    const registered = Array.from(new Set(injectedCaps.map((s) => String(s).toLowerCase())));
+
     const catalog: Array<{
       systemId: string;
       name: string;
@@ -2012,19 +2479,48 @@ export class EvolutionCore {
       { systemId: 'database', name: '关系型数据库直连', keywords: ['postgres', 'mysql', 'sql查询', '数据库查询'], coverageTokens: ['mysql', 'postgres', 'sql'], opId: 'query', authType: 'password_form' },
     ];
 
+    // Add dynamic catalog entries from injected installed plugin/connector manifests (not only 14 hardcoded words).
+    const dynamicSystems: typeof catalog = [];
+    for (const m of manifests) {
+      const rawId = String(m?.id ?? m?.pluginId ?? m?.connectorId ?? m?.name ?? '').trim();
+      if (!rawId) continue;
+      const cleanId = rawId.replace(/^(?:plugin|connector)\./i, '');
+      const kwSet = new Set<string>([rawId.toLowerCase(), cleanId.toLowerCase()]);
+      for (const k of ['name', 'displayName']) if (typeof m?.[k] === 'string' && m[k].trim()) kwSet.add(m[k].toLowerCase());
+      if (Array.isArray(m?.keywords)) for (const k of m.keywords) if (typeof k === 'string') kwSet.add(k.toLowerCase());
+      if (Array.isArray(m?.tags)) for (const k of m.tags) if (typeof k === 'string') kwSet.add(k.toLowerCase());
+      dynamicSystems.push({
+        systemId: cleanId,
+        name: String(m?.name ?? m?.displayName ?? rawId),
+        keywords: Array.from(kwSet).filter((k) => k.length >= 2),
+        coverageTokens: [cleanId.toLowerCase(), rawId.toLowerCase()],
+        opId: String(m?.operations?.[0]?.opId ?? 'search'),
+        authType: String(m?.auth?.authType ?? m?.authType ?? 'none'),
+        ...(m?.baseUrl ? { baseUrlHint: String(m.baseUrl) } : {}),
+      });
+    }
+    const builtinIds = new Set(catalog.map((c) => c.systemId));
+    const fullCatalog = [...catalog, ...dynamicSystems.filter((d) => !builtinIds.has(d.systemId))];
+
     const gaps: any[] = [];
     const suggestedConnectors: any[] = [];
-    for (const item of catalog) {
-      const hit = item.keywords.find((kw) => goal.toLowerCase().includes(kw.toLowerCase()));
+    for (const item of fullCatalog) {
+      const hit = item.keywords.find((kw) => kw && goal.toLowerCase().includes(kw.toLowerCase()));
       if (!hit) continue;
-      const covered = item.coverageTokens.some((tok) => registered.some((cap) => cap.includes(tok)));
+      const covered =
+        item.coverageTokens.some((tok) => registered.some((cap) => cap.includes(tok.toLowerCase()))) ||
+        manifests.some((m) => {
+          const mid = String(m?.id ?? m?.pluginId ?? m?.connectorId ?? '').toLowerCase();
+          return mid && item.coverageTokens.some((tok) => mid.includes(tok.toLowerCase())) &&
+            (Array.isArray(m?.capabilities) && m.capabilities.length > 0);
+        });
       if (covered) continue;
-      const connectorId = `ext-${item.systemId}`;
+      const connectorId = `ext-${item.systemId}`.replace(/[^0-9A-Za-z._-]/g, '-');
       gaps.push({
         systemId: item.systemId,
         systemName: item.name,
         matchedKeyword: hit,
-        reason: `目标提到「${hit}」但已注册能力列表中没有 ${item.systemId} 相关连接器`,
+        reason: `目标提到「${hit}」但已安装插件/能力目录中没有 ${item.systemId} 可用能力`,
         suggestedConnectorId: connectorId,
       });
       suggestedConnectors.push({
@@ -2033,7 +2529,7 @@ export class EvolutionCore {
           contractVersion: '1.0',
           connectorId,
           kind: 'api',
-          sandboxTier: 'N',
+          sandboxTier: 'P',
           version: '0.1.0',
           platforms: ['win32', 'linux', 'darwin'],
           auth: { authType: item.authType, credentialSlots: item.authType === 'none' ? [] : [{ slot: 'default', purpose: `${item.name} 凭据`, injectMode: 'header' }] },
@@ -2060,12 +2556,136 @@ export class EvolutionCore {
       goal,
       source: 'heuristic_keywords',
       heuristic: true,
+      searchedCapabilities: registered.length,
+      searchedManifests: manifests.length,
+      catalogSize: fullCatalog.length,
       gaps,
       suggestedConnectors,
       deliveryClass: 'official_core',
     };
   }
+
+  /** Unit 草稿生成入口：只产出草稿记录，不自动安装/执行。 */
+  proposeUnitDraft(args: {
+    unitId: string;
+    manifest?: Record<string, any>;
+    code?: string;
+    fixtures?: any[];
+    description?: string;
+  }): Record<string, any> {
+    const unitId = String(args?.unitId ?? '').trim();
+    if (!unitId || !/^[0-9A-Za-z._-]+$/.test(unitId)) {
+      return { ok: false, status: 'rejected', reason: 'invalid_unit_id' };
+    }
+    const manifest = {
+      version: '0.1.0',
+      permissions: [],
+      ...(args.manifest ?? {}),
+      unitId,
+    };
+    const draftId = `udraft_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const draft = {
+      ok: true,
+      kind: 'unit',
+      status: 'draft',
+      draft: true,
+      executable: false,
+      proposalId: draftId,
+      unitId,
+      manifest,
+      code: args.code ?? '// Unit 草稿入口（待实现与沙箱验证）\nexport function run(input) { return input; }\n',
+      fixtures: Array.isArray(args.fixtures) ? args.fixtures : [],
+      description: args.description ?? '',
+      createdAt: new Date().toISOString(),
+    };
+    this.setKv(`unitDraft:${draftId}`, draft);
+    return draft;
+  }
+
+  /** Workflow 草稿生成入口：Zod 校验 + DAG 无环校验，只生成提案对象，绝不直接生产执行。 */
+  proposeWorkflowDraft(args: {
+    workflowId: string;
+    name?: string;
+    description?: string;
+    steps: Array<{ stepId: string; capabilityId: string; input?: any; dependsOn?: string[] }>;
+    edges?: Array<{ from: string; to: string }>;
+  }): Record<string, any> {
+    const parsed = WorkflowDraftSchema.safeParse(args);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        kind: 'workflow',
+        status: 'rejected',
+        draft: true,
+        reason: 'workflow_schema_invalid',
+        errors: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+      };
+    }
+    const data = parsed.data;
+    const stepIds = new Set<string>();
+    for (const s of data.steps) {
+      if (stepIds.has(s.stepId)) {
+        return { ok: false, kind: 'workflow', status: 'rejected', draft: true, reason: 'duplicate_step_id', errors: [`重复 stepId: ${s.stepId}`] };
+      }
+      stepIds.add(s.stepId);
+    }
+    const edgeSet = new Set<string>();
+    const edges: Array<{ from: string; to: string }> = [];
+    const pushEdge = (from: string, to: string) => {
+      const k = `${from}\0${to}`;
+      if (edgeSet.has(k)) return;
+      edgeSet.add(k);
+      edges.push({ from, to });
+    };
+    for (const e of data.edges ?? []) pushEdge(e.from, e.to);
+    for (const s of data.steps) for (const dep of s.dependsOn ?? []) pushEdge(dep, s.stepId);
+    for (const e of edges) {
+      if (!stepIds.has(e.from) || !stepIds.has(e.to)) {
+        return { ok: false, kind: 'workflow', status: 'rejected', draft: true, reason: 'unknown_step_reference', errors: [`未知步骤引用: ${e.from} -> ${e.to}`] };
+      }
+      if (e.from === e.to) {
+        return { ok: false, kind: 'workflow', status: 'rejected', draft: true, reason: 'workflow_cycle', errors: [`自环步骤: ${e.from}`] };
+      }
+    }
+    // Kahn topological sort to prove DAG is acyclic.
+    const indegree = new Map<string, number>(data.steps.map((s) => [s.stepId, 0]));
+    const adj = new Map<string, string[]>(data.steps.map((s) => [s.stepId, []]));
+    for (const e of edges) {
+      indegree.set(e.to, (indegree.get(e.to) ?? 0) + 1);
+      adj.get(e.from)!.push(e.to);
+    }
+    const queue = Array.from(indegree.entries()).filter(([, d]) => d === 0).map(([id]) => id);
+    let visited = 0;
+    while (queue.length > 0) {
+      const n = queue.shift()!;
+      visited++;
+      for (const next of adj.get(n) ?? []) {
+        indegree.set(next, (indegree.get(next) ?? 1) - 1);
+        if (indegree.get(next) === 0) queue.push(next);
+      }
+    }
+    if (visited !== data.steps.length) {
+      return { ok: false, kind: 'workflow', status: 'rejected', draft: true, reason: 'workflow_cycle', errors: ['Workflow DAG 存在环，拒绝作为合法提案'] };
+    }
+
+    const proposalId = `wfprop_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const proposal = {
+      kind: 'workflow' as const,
+      draft: true as const,
+      executable: false as const,
+      workflowId: data.workflowId,
+      name: data.name ?? data.workflowId,
+      description: data.description ?? '',
+      version: data.version ?? '0.1.0',
+      steps: data.steps,
+      edges,
+      requiresHumanApproval: true,
+    };
+    this.setKv(`workflowDraft:${proposalId}`, { proposalId, proposal, createdAt: new Date().toISOString() });
+    return { ok: true, kind: 'workflow', status: 'draft', draft: true, executable: false, proposalId, proposal };
+  }
 }
+
 
 function extractJsonObjectFromText(text: string): Record<string, any> | null {
   const cleaned = text.replace(/```(?:json)?\s*/gi, '').replace(/```/g, '').trim();
@@ -2101,7 +2721,6 @@ function normalizeGeneratedManifest(
   return {
     contractVersion: '1.0',
     kind: 'api',
-    sandboxTier: 'N',
     platforms: ['win32', 'linux', 'darwin'],
     capabilities: [],
     events: [],
@@ -2122,5 +2741,111 @@ function normalizeGeneratedManifest(
       opId: String(op?.opId ?? 'http_request'),
     })),
     trustTier: merged.trustTier ?? 'AI Generated',
+    sandboxTier: merged.sandboxTier === 'W' ? 'W' : 'P',
   };
+}
+
+function hasInterfaceFixtureCoverage(manifest: Record<string, any>, fixtures: any[]): boolean {
+  if (!manifest?.baseUrl) return true;
+  const list = Array.isArray(fixtures) ? fixtures : [];
+  const ops = Array.isArray(manifest.operations) ? manifest.operations : [];
+  const httpOps = new Set<string>(
+    ops
+      .filter((o: any) => o && (o.opId === 'http_request' || o.opId === 'request' || o.networkDependency === 'online_only' || o.networkDependency === 'online_optional'))
+      .map((o: any) => String(o.opId)),
+  );
+  httpOps.add('http_request');
+  httpOps.add('request');
+  return list.some((f: any) => f && typeof f.opId === 'string' && httpOps.has(f.opId));
+}
+
+function isPrivateOrLocalIp(ip: string): boolean {
+  const addr = ip.trim().toLowerCase().replace(/^::ffff:/i, '');
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(addr)) {
+    const parts = addr.split('.').map((x) => Number(x));
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    return false;
+  }
+  if (addr === '::' || addr === '::1') return true;
+  if (addr.startsWith('fc') || addr.startsWith('fd') || /^fe[89ab]/.test(addr)) return true;
+  return false;
+}
+
+function isIpLiteral(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, '');
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':');
+}
+
+async function validateResearchTargetUrl(rawUrl: string, allowPrivate: boolean): Promise<{ ok: boolean; reason?: string }> {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return { ok: false, reason: '无效的 interfaceUrl' };
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    return { ok: false, reason: `不支持的 URL 协议: ${u.protocol}` };
+  }
+  if (u.username || u.password) {
+    return { ok: false, reason: 'URL 禁止携带用户名/密码' };
+  }
+  if (allowPrivate) return { ok: true };
+  const hostname = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+    return { ok: false, reason: 'SSRF 防护：拒绝回环/localhost 研究地址' };
+  }
+  if (isIpLiteral(hostname)) {
+    if (isPrivateOrLocalIp(hostname)) {
+      return { ok: false, reason: 'SSRF 防护：拒绝内网/回环/link-local 研究地址' };
+    }
+    return { ok: true };
+  }
+  try {
+    const addrs = await dnsLookup(hostname, { all: true, verbatim: true });
+    if (!addrs || addrs.length === 0) return { ok: false, reason: '域名 DNS 解析无结果' };
+    for (const a of addrs) {
+      if (isPrivateOrLocalIp(a.address)) {
+        return { ok: false, reason: `SSRF 防护：域名解析到内网/回环/link-local 地址 (${a.address})` };
+      }
+    }
+  } catch (err: any) {
+    return { ok: false, reason: `域名解析失败: ${String(err?.message ?? err).slice(0, 80)}` };
+  }
+  return { ok: true };
+}
+
+const WorkflowDraftSchema = z.object({
+  workflowId: z.string().min(1),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  version: z.string().optional(),
+  steps: z
+    .array(
+      z.object({
+        stepId: z.string().min(1),
+        capabilityId: z.string().min(1),
+        input: z.any().optional(),
+        dependsOn: z.array(z.string()).optional(),
+      }),
+    )
+    .min(1),
+  edges: z.array(z.object({ from: z.string().min(1), to: z.string().min(1) })).optional(),
+});
+
+
+function isSensitivePermission(perm: string): boolean {
+  return /(?:write|admin|delete|credential|secret|vault|exec|shell|process|irreversible|child_process)/i.test(perm);
+}
+
+function bumpPatchVersion(v: string): string {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? ''));
+  if (m) return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+  return `${v || '1.0.0'}.1`;
 }

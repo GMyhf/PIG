@@ -1,12 +1,18 @@
 import { extractWeb } from '../lib/clip.mjs';
 
 export async function run(input = {}, ctx = {}) {
-  const extracted = await extractWeb(input, ctx);
-  const { url, title, text, sourceMode, charCount, objectRef, mock } = extracted;
+  const cfg = (await ctx.getConfig?.()) || {};
+  // summarize_source 默认只做读取与摘要（不写 DataCore），保持 read_only 风险语义。
+  const extracted = await extractWeb({ ...input, archive: false }, ctx, { archive: false });
+  const { url, title, text, sourceMode, charCount, mock } = extracted;
   const provider = ctx.services?.provider;
   let llmSummary = false;
   let summaryText = '';
   let llmError;
+
+  // 默认不将抓取的网页正文外发外部云模型：除非显式授权（input.allowCloudDataFlow / input.dataFlow），一律 owned_nodes_only。
+  const explicitDataFlow = input.dataFlow && input.dataFlow !== 'cloud_default' ? input.dataFlow : undefined;
+  const dataFlow = explicitDataFlow || (input.allowCloud === true && cfg.allowCloud === true ? undefined : 'owned_nodes_only');
 
   if (provider && typeof provider.complete === 'function') {
     try {
@@ -21,6 +27,7 @@ export async function run(input = {}, ctx = {}) {
             content: `标题：${title}\n来源 URL：${url}\n\n正文：\n${text.slice(0, 16000)}\n\n请输出 3-5 条要点摘要，并附上来源链接：${url}`,
           },
         ],
+        ...(dataFlow ? { dataFlow } : {}),
         temperature: 0.2,
       });
       const candidate = typeof res === 'string'
@@ -50,7 +57,6 @@ export async function run(input = {}, ctx = {}) {
     llmSummary,
     charCount,
   };
-  if (objectRef !== undefined) out.objectRef = objectRef;
   if (mock) out.mock = true;
   if (llmError) out.llmError = llmError;
   return out;

@@ -389,7 +389,7 @@ describe('EvolutionCore: subprocess sandbox, LLM generation contract, template f
   it('researchInterface fetches real HTTP, strips script/style, caps failure honestly; generateConnectorPackage LLM & template_fallback', async () => {
     const server = http.createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      res.end('<html><head><style>.secret-style{display:none}</style><script>window.evilToken="SHOULD_BE_STRIPPED"</script></head><body><h1>Calc REST API</h1><p>Endpoint /api/calc accepts JSON a,b</p></body></html>');
+      res.end('<html><head><style>.secret-style{display:none}</style><script>window.evilToken="SHOULD_BE_STRIPPED"</script><script id="__NEXT_DATA__" type="application/json">{"api":"/api/calc","method":"POST"}</script></head><body><h1>Calc REST API</h1><p>Endpoint /api/calc accepts JSON a,b</p></body></html>');
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const port = (server.address() as AddressInfo).port;
@@ -397,13 +397,22 @@ describe('EvolutionCore: subprocess sandbox, LLM generation contract, template f
     closables.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
     const evo = new EvolutionCore({ dataDir: path.join(makeTmp('pig-gen-'), 'evo') });
-    const doc = await evo.researchInterface(url);
+    // Default SSRF guard rejects loopback/private/metadata targets.
+    expect((await evo.researchInterface(url)).ok).toBe(false);
+    const metaDoc = await evo.researchInterface('http://169.254.169.254/latest/meta-data/');
+    expect(metaDoc.ok).toBe(false);
+
+    // Explicit allowPrivateResearchHosts opt-in (test fixture server on loopback) exercises real HTML/embedded-JSON extraction.
+    const evoLocal = new EvolutionCore({ dataDir: path.join(makeTmp('pig-gen-local-'), 'evo'), allowPrivateResearchHosts: true });
+    const doc = await evoLocal.researchInterface(url);
     expect(doc.ok).toBe(true);
     expect(doc.text).toContain('Calc REST API');
+    expect(doc.text).toContain('__NEXT_DATA__');
+    expect(doc.text).toContain('/api/calc');
     expect(doc.text).not.toContain('SHOULD_BE_STRIPPED');
     expect(doc.text).not.toContain('display:none');
 
-    const failDoc = await evo.researchInterface('http://127.0.0.1:1/unreachable-doc');
+    const failDoc = await evoLocal.researchInterface('http://127.0.0.1:1/unreachable-doc');
     expect(failDoc.ok).toBe(false);
     expect(typeof failDoc.reason).toBe('string');
 
@@ -430,7 +439,7 @@ describe('EvolutionCore: subprocess sandbox, LLM generation contract, template f
         return { content: JSON.stringify({ manifest: baseManifest('llm-conn'), code: 'export async function executeOp(opId, input) { return { ok: true, output: { echoed: input } }; }', fixtures: [{ input: { x: 1 }, expectedOutput: { echoed: { x: 1 } } }] }), modelId: 'fake', providerId: 'fake', deployment: 'local' };
       },
     };
-    const evoLlm = new EvolutionCore({ dataDir: path.join(makeTmp('pig-gen-llm-'), 'evo'), provider: fakeProvider });
+    const evoLlm = new EvolutionCore({ dataDir: path.join(makeTmp('pig-gen-llm-'), 'evo'), provider: fakeProvider, allowPrivateResearchHosts: true });
     const gen = await evoLlm.generateConnectorPackage({ connectorId: 'llm-conn', requirement: 'echo', interfaceUrl: url, model: 'fake-model-1' });
     expect(gen.source).toBe('llm');
     expect(Array.isArray(capturedReq.messages)).toBe(true);
@@ -573,6 +582,7 @@ describe('EvolutionCore 端到端闭环：一句话需求 → LLM 生成 → 子
 
     // --- Production regression: feed mixed real traffic so error rate > 20% over >= 10 samples WITHOUT 3 consecutive crashes ---
     // First clear baseline metrics so pre-install CONNECTOR_NOT_FOUND and probe counts don't skew the threshold timing:
+    (evo as any).resetMetrics?.(cid);
     db.raw.prepare('DELETE FROM evo_metrics WHERE connector_id = ?').run(cid);
 
     // Sequence: 8 ok, 2 fail (rate 0.20 not >0.20 -> continue), 1 fail (rate 3/11 = 0.27 > 0.20, max consecutive crashes = 2 < 3) -> error-rate rollback.

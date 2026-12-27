@@ -21,7 +21,7 @@ import { MemoryCore } from '@pig/memory-core';
 import { ContextManager } from '@pig/context';
 import { ProviderCore } from '@pig/provider-core';
 import { EnergyCore } from '@pig/energy-core';
-import { CalcCore } from '@pig/calc-core';
+import { CalcCore, createProviderLlmRanker } from '@pig/calc-core';
 import { WorkflowEngine } from '@pig/workflow-core';
 import { RoutineCore } from '@pig/routine-core';
 import { AgentCore } from '@pig/agent-core';
@@ -45,7 +45,7 @@ import { MemoryExtractor } from './memory-extractor.js';
 import { createPowerPcSampler } from './power-sampler.js';
 import { loadOrCreateVaultIdentity } from './setup-core.js';
 import { LanDiscovery } from './lan-discovery.js';
-import { signRequestHeaders } from './node-transport-auth.js';
+import { signRequestHeaders, verifySignedHeaders } from './node-transport-auth.js';
 import { spawn } from 'node:child_process';
 import { PluginEcosystemManager } from './plugin-ecosystem.js';
 import { ScenarioBridgeEngine } from './scenario-bridge.js';
@@ -53,6 +53,20 @@ import { CoreConfigService } from './core-config.js';
 import { CoreInspector } from './core-inspector.js';
 import { MobileAuthService } from './mobile-auth.js';
 import { RuntimeHttpServer } from './http-server.js';
+import {
+  createContextPolicyGate,
+  createDataGetAuthHeaders,
+  createEvolutionShadowRunner,
+  createMemoryRecordResolver,
+  createProviderTrustedPeerChecker,
+  createSyncMemoryAuthorizeOp,
+  extractCallerPrincipal,
+  installMemoryDataCoreBridge,
+  isVerifiedLocalUserCaller,
+  syncRemoteNodesToCalc,
+  syncTrustedPeersToPolicy,
+  wirePolicyEventsAndRemoteRevocation,
+} from './runtime-wiring.js';
 
 export interface NodeRuntimeOptions {
   dataDir?: string;
@@ -73,7 +87,7 @@ function makeLocalId(prefix: string): string {
 }
 
 const CODE_EXEC_RUNNER_MJS = `// Self-contained code execution Unit wrapper (pure ESM, spawned per request).
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 function buildSpawn(input, ctx) {
   const opts = typeof input === 'string' ? { code: input } : (input || {});
@@ -119,7 +133,7 @@ async function run(input, ctx = {}) {
           HOME: process.env.HOME || process.env.USERPROFILE || '',
           USERPROFILE: process.env.USERPROFILE || '',
           PIG_UNIT_CHILD: '1',
-          ...(spec.opts.cleanEnv === false ? process.env : {}),
+          ...(spec.opts.cleanEnv === false && spec.opts.allowUnsafeFullEnv === true ? process.env : {}),
           ...(spec.opts.env && typeof spec.opts.env === 'object' ? spec.opts.env : {}),
         },
       });
@@ -144,7 +158,8 @@ async function run(input, ctx = {}) {
         exitCode,
         code: exitCode,
         signal: signal || null,
-        timedOut,
+        timedOut: timedOut && !cancelled,
+        cancelled,
         stdout,
         stderr,
         durationMs: Date.now() - startedAt,
@@ -153,14 +168,23 @@ async function run(input, ctx = {}) {
       });
     };
 
+    const killTree = () => {
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+        }
+      } catch { /* ignore */ }
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    };
+    let cancelled = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      killTree();
     }, spec.timeoutMs);
 
     const onAbort = () => {
-      timedOut = true;
-      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      cancelled = true;
+      killTree();
     };
     ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -285,7 +309,11 @@ function toMemoryCandidate(m: any): Record<string, unknown> {
     kind: m.kind,
     maturity: m.maturity,
     sourceKind: m.sourceKind,
-    dataFlow: m.dataFlow ?? m.attrs?.dataFlow,
+    dataFlow: m.dataFlow ?? m.attrs?.dataFlow ?? 'owned_nodes_only',
+    sensitivity: m.sensitivity ?? m.attrs?.sensitivity ?? 'normal',
+    allowedPurposes: m.allowedPurposes ?? m.attrs?.allowedPurposes,
+    provenance: m.provenance,
+    resolvedVersion: m.resolvedVersion ?? (m.rev !== undefined ? `v${m.rev}` : undefined),
     confidence: m.confidence,
     ref: m.memoryId ? `memory:${m.memoryId}` : m.ref,
     memoryId: m.memoryId,
@@ -367,6 +395,18 @@ export class NodeRuntime {
   mobileAuth!: MobileAuthService;
   lanDiscovery?: LanDiscovery;
   private calcProbeTimer?: NodeJS.Timeout;
+  private lanPeersCleanupTimer?: NodeJS.Timeout;
+  private powerWatchTimer?: NodeJS.Timeout;
+  private tailscaleSyncTimer?: NodeJS.Timeout;
+  private connectivityUnsub?: () => void;
+  private policyEventsUnsub?: () => void;
+  private contextSituationUnsub?: () => void;
+  private ingestingRemoteSituation = false;
+  private lastSituationPublishAt = 0;
+  private lastUserInputAt = Date.now();
+  private lastPowerAc: boolean | null = null;
+  private lastConnectivityMode = 'online';
+  private bootRunningTaskIds: string[] = [];
 
   readonly unitWrappersDir: string;
   codeExecHost: SubprocessUnitHost;
@@ -400,6 +440,9 @@ export class NodeRuntime {
       providers: [],
       ...(opts.config ?? {}),
     };
+    if (!opts.config?.quietHours && opts.config?.life?.quietHours) {
+      this.config.quietHours = opts.config.life.quietHours;
+    }
     this.logger = opts.logger ?? { info() {}, warn() {}, error() {}, debug() {} };
     this.providerConfigsOpt = opts.providerConfigs;
     this.startHttpOpt = opts.startHttp ?? Boolean(this.config.startHttp);
@@ -410,38 +453,44 @@ export class NodeRuntime {
     this.memoryDb = new SqliteDb(path.join(this.dataDir, 'memory.db'));
     this.hlc = new HlcClock(this.nodeId);
 
-    // Persistent node identity keypair (Ed25519) for RemoteCore and PolicyEngine permit signing.
-    const identityFile = path.join(this.dataDir, 'node-identity.json');
-    let publicKeyPem: string;
-    let privateKeyPem: string;
-    try {
-      if (fs.existsSync(identityFile)) {
-        const saved = JSON.parse(fs.readFileSync(identityFile, 'utf8'));
-        publicKeyPem = saved.publicKeyPem;
-        privateKeyPem = saved.privateKeyPem;
-      } else {
-        throw new Error('missing');
-      }
-      crypto.createPrivateKey(privateKeyPem);
-    } catch {
-      const pair = crypto.generateKeyPairSync('ed25519');
-      publicKeyPem = pair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
-      privateKeyPem = pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-      fs.writeFileSync(identityFile, JSON.stringify({ publicKeyPem, privateKeyPem }, null, 2), { mode: 0o600 });
-    }
+    // CredentialVault：不传硬编码 protection，Windows 默认真实 DPAPI、失败如实回退并可通过 vault.vaultProtection() 查询。
+    this.vault = new CredentialVault({ dir: path.join(this.dataDir, 'vault') });
+    // 节点身份唯一权威：Vault 优先（Vault 缺失时回落 node-identity.json 并同步写入 Vault），Policy/Remote/Setup 共用同一对密钥。
+    const identity = loadOrCreateVaultIdentity(this.vault, this.dataDir);
+    const publicKeyPem = identity.publicKeyPem;
+    const privateKeyPem = identity.privateKeyPem;
 
-    this.vault = new CredentialVault({ dir: path.join(this.dataDir, 'vault'), protection: 'file_key' });
-    try {
-      // 真实 Windows DPAPI 保护迁移（自检失败或非 Windows 自动安全保留 file_key；已在副本实测原秘密保留）
-      if ((this.vault as any).getProtectionMeta?.().effectiveProtection !== 'dpapi') (this.vault as any).upgradeProtection?.('dpapi');
-    } catch { /* non-fatal: keep file_key */ }
-    try {
-      // SetupCore 与 NodeRuntime 共用同一身份密钥（存入 Vault，保持既有公钥不变）
-      loadOrCreateVaultIdentity(this.vault, this.dataDir);
-    } catch { /* non-fatal */ }
+    // RemoteCore 提前构造：Policy trustStore 初始加载已 SAS 互信对端公钥，并随后续配对/移除实时同步。
+    this.remote = new RemoteCore({
+      nodeId: this.nodeId,
+      publicKeyPem,
+      privateKeyPem,
+      dataDir: path.join(this.dataDir, 'remote'),
+      db: this.db,
+      onPeersChanged: (peers: any[]) => {
+        try {
+          const p = (this as { policy?: PolicyEngine }).policy;
+          if (!p) return;
+          const store = (p as any).trustStore as Record<string, string> | undefined;
+          if (store) {
+            for (const k of Object.keys(store)) delete store[k];
+            for (const peer of peers) {
+              if (peer.sasVerified && peer.publicKeyPem) store[peer.nodeId] = peer.publicKeyPem;
+            }
+          }
+          syncTrustedPeersToPolicy(this as any, peers as any);
+        } catch { /* policy trust sync best-effort */ }
+      },
+    });
+    const initialTrustStore: Record<string, string> = {};
+    for (const peer of this.remote.getPeers()) {
+      if (peer.sasVerified && peer.publicKeyPem) initialTrustStore[peer.nodeId] = peer.publicKeyPem;
+    }
     this.policy = new PolicyEngine({
       db: this.db,
+      nodeId: this.nodeId,
       keyPair: { publicKeyPem, privateKeyPem },
+      trustStore: initialTrustStore,
       ...(this.policiesOpt !== undefined ? { policies: this.policiesOpt } : {}),
     });
     this.events = new EventBus({ db: this.db, nodeId: this.nodeId });
@@ -524,6 +573,16 @@ export class NodeRuntime {
       nodeId: this.nodeId,
       hlc: this.hlc,
       embeddingModelId: this.embeddingModelId,
+      requireVerifiedUserSource: true,
+      enforcePermission: true,
+      authorizeMemoryOp: createSyncMemoryAuthorizeOp(this),
+      aclCheck: (caller: any, item: any): boolean => {
+        try {
+          const principal = extractCallerPrincipal(caller, 'local-user');
+          const ns = String(item?.scopeNamespace || item?.namespace || 'personal');
+          return Boolean(this.policy.checkAccess(principal, ns, item?.memoryId ?? null, 'read'));
+        } catch { return false; }
+      },
       embedder: async (texts: string[]): Promise<Float32Array[]> => {
         if (this.transformersEmbeddingHost) {
           try {
@@ -556,6 +615,9 @@ export class NodeRuntime {
     this.data = new DataCore({
       dir: path.join(this.dataDir, 'data-core'), nodeId: this.nodeId, hlc: this.hlc,
       policy: this.policy,
+      getAuthHeaders: createDataGetAuthHeaders(this.remote),
+      recordResolver: createMemoryRecordResolver(this),
+      embeddingModelId: this.embeddingModelId,
       embed: async (texts: string[]) => {
         try {
           const r: any = await this.gateway.invoke('ai.pig.embedding.embed', { texts }, { timeoutMs: 30000, silent: true });
@@ -564,11 +626,14 @@ export class NodeRuntime {
         } catch { return []; }
       },
     } as any);
+    installMemoryDataCoreBridge(this);
 
     this.context = new ContextManager({
       nodeId: this.nodeId,
       sourceTimeoutMs: Number(this.config.sourceTimeoutMs ?? 2500),
       snapshotsDir: path.join(this.dataDir, 'context-snapshots'),
+      policyGate: createContextPolicyGate(this),
+      onSituationChange: (items: any[]) => this.handleLocalSituationChange(items),
       memoryCoreSource: async () => {
         const items = this.memory.queryCoreSlot({ limit: 50 });
         return items.map(toMemoryCandidate);
@@ -579,57 +644,84 @@ export class NodeRuntime {
         return results.map(toMemoryCandidate);
       },
       knowledgeSource: async (input: any) => {
-        try {
-          const hits: any = this.data.search({ query: String(input?.query ?? ''), limit: input?.limit ?? 12 });
-          const arr: any[] = Array.isArray(hits) ? hits : (hits?.results ?? hits?.items ?? []);
-          return arr
-            .map((h) => {
-              const fullText = String(h.text || h.snippet || h.body || '');
-              return {
-                fullText,
-                body: fullText,
-                text: fullText,
-                summary: h.title || h.logicalPath || h.snippet || '',
-                ref: h.namespace && h.objectId ? `pig://${h.namespace}/${h.objectId}` : String(h.objectId || ''),
-                kind: 'document',
-                score: h.score,
-                priorityScore: Math.round((Number(h.score) || 0) * 20),
-              };
-            })
-            .filter((c) => c.fullText);
-        } catch {
-          return [];
-        }
+        // 异常直接抛出交由 SourceAdapters 记录 unavailableSources，不吞错伪装空知识库
+        const hits: any = this.data.search({ query: String(input?.query ?? ''), limit: input?.limit ?? 12 });
+        const arr: any[] = Array.isArray(hits) ? hits : (hits?.results ?? hits?.items ?? []);
+        return arr
+          .map((h) => {
+            const fullText = String(h.text || h.snippet || h.body || '');
+            const metaAttrs = h.meta?.attrs ?? h.attrs ?? {};
+            const dataFlow = h.dataFlow ?? metaAttrs.dataFlow ?? 'owned_nodes_only';
+            const sensitivity = h.sensitivity ?? metaAttrs.sensitivity ?? 'normal';
+            const conflictStatus = h.conflictStatus ?? h.meta?.conflictStatus ?? 'clean';
+            return {
+              fullText,
+              body: fullText,
+              text: fullText,
+              summary: h.title || h.logicalPath || h.snippet || '',
+              ref: h.namespace && h.objectId ? `pig://${h.namespace}/${h.objectId}` : String(h.objectId || ''),
+              kind: 'document',
+              score: h.score,
+              priorityScore: Math.round((Number(h.score) || 0) * 20),
+              dataFlow,
+              sensitivity,
+              conflictStatus,
+              ...(h.conflictWarning ? { conflictWarning: h.conflictWarning } : {}),
+              resolvedVersion: h.resolvedVersion || h.versionId,
+              attrs: { dataFlow, sensitivity, conflictStatus },
+            };
+          })
+          .filter((c) => c.fullText);
       },
       skillSource: async (input: any) => {
-        try {
-          const cards: any = this.memory.skillListCandidates({
-            contextSummary: String(input?.query ?? ''),
-            limit: 8,
-          });
-          const arr: any[] = Array.isArray(cards) ? cards : (cards?.items ?? cards?.results ?? []);
-          return arr.map((c) => ({
-            ...c,
-            fullText: String(c.fullText || c.description || c.name || ''),
-            summary: c.description || c.summary || '',
-          }));
-        } catch {
-          return [];
-        }
+        const cards: any = this.memory.skillListCandidates({
+          contextSummary: String(input?.query ?? ''),
+          limit: 8,
+        });
+        const arr: any[] = Array.isArray(cards) ? cards : (cards?.items ?? cards?.results ?? []);
+        return arr.map((c) => ({
+          ...c,
+          fullText: String(c.fullText || c.description || c.name || ''),
+          summary: c.description || c.summary || '',
+          dataFlow: (c as any).dataFlow ?? 'owned_nodes_only',
+          sensitivity: (c as any).sensitivity ?? 'normal',
+        }));
       },
-      taskSource: async () => {
-        try {
-          const tasks = this.workflow.listTasks().slice(-5);
-          return tasks.map((t: any) => ({
-            fullText: `任务 ${t.taskId}（${t.status}）：${t.goal}`,
-            summary: `任务状态 ${t.status}：${t.goal}`,
-            ref: `task:${t.taskId}`,
-            kind: 'task',
-            maturity: 'provisional',
-          }));
-        } catch {
-          return [];
-        }
+      taskSource: async (input: any) => {
+        const all = this.workflow.listTasks();
+        const requestedTaskId = input?.taskId ? String(input.taskId) : '';
+        const list = requestedTaskId
+          ? all.filter((t: any) => String(t.taskId) === requestedTaskId)
+          : all.slice(-5).reverse();
+        return list.map((t: any) => ({
+          fullText: `任务 ${t.taskId}（${t.status}）：${t.goal}`,
+          summary: `任务状态 ${t.status}：${t.goal}`,
+          ref: `task:${t.taskId}`,
+          kind: 'task',
+          maturity: 'confirmed',
+          dataFlow: 'owned_nodes_only',
+          sensitivity: 'normal',
+          attrs: { taskId: String(t.taskId), taskStatus: String(t.status), dataFlow: 'owned_nodes_only' },
+        }));
+      },
+    });
+
+    this.connectivity = new ConnectivityMonitor({
+      nodeId: this.nodeId,
+      probePeers: async () => {
+        // 仅在配置了期望对端时探测其健康端点；否则保留当前已知可达对端，避免把未探测对端误报为分区。
+        const expected: string[] = ((this.connectivity as any)?.expectedPeers as string[] | undefined) ?? [];
+        if (expected.length === 0) return this.connectivity.getState().reachableNodeIds;
+        const out: string[] = [];
+        await Promise.all(expected.map(async (pid) => {
+          try {
+            const ep = this.remote.resolveEndpoint(pid) || (this.discoveredLanPeers.get(pid) as any)?.endpointUrl;
+            if (!ep) return;
+            const r = await fetch(`${String(ep).replace(/\/+$/, '')}/health`, { signal: AbortSignal.timeout(2000) });
+            if (r.ok) out.push(pid);
+          } catch { /* unreachable */ }
+        }));
+        return out;
       },
     });
 
@@ -638,12 +730,50 @@ export class NodeRuntime {
       vault: this.vault,
       policy: this.policy,
       events: this.events,
+      db: this.db,
+      connectivity: this.connectivity,
+      isTrustedPeer: createProviderTrustedPeerChecker(this),
     });
-    this.energy = new EnergyCore({ nodeId: this.nodeId, db: this.db });
+    const configuredReserve = Number(this.config.deployment?.reservePercent ?? this.config.reservePercent ?? 0.2);
+    this.energy = new EnergyCore({
+      nodeId: this.nodeId,
+      db: this.db,
+      ...(Number.isFinite(configuredReserve) && configuredReserve > 0 && configuredReserve < 0.95 ? { reservePercent: configuredReserve } : {}),
+    });
+    const configuredEnergyMode = String(this.config.energyMode ?? this.config.deployment?.energyMode ?? '');
+    if (configuredEnergyMode && configuredEnergyMode !== 'Balanced') {
+      try { this.energy.setMode(configuredEnergyMode as any); } catch { /* invalid config mode ignored */ }
+    }
     try {
       (this.energy as any).setPowerSampler(createPowerPcSampler({ nodeId: this.nodeId }) as any);
     } catch { /* keep snapshot/report fallback */ }
-    this.calc = new CalcCore({ nodeId: this.nodeId, energy: this.energy, gateway: this.gateway, db: this.db });
+    this.calc = new CalcCore({
+      nodeId: this.nodeId,
+      energy: this.energy,
+      gateway: this.gateway,
+      db: this.db,
+      policy: this.policy,
+      llmRanker: this.provider ? createProviderLlmRanker(this.provider as any) : undefined,
+      onContactUser: (reason: string, payload: Record<string, unknown>) => {
+        try {
+          const r = (this.display as any)?.sendNotification?.({
+            title: 'PIG 算力调度需要用户关注',
+            body: String(reason || '算力调度请求需要用户确认'),
+            category: 'system',
+            priority: 'normal',
+            metadata: payload,
+          });
+          if (r && typeof r.catch === 'function') r.catch(() => {});
+        } catch { /* display not ready */ }
+      },
+      allowUserDeviceDuringActive: () => Boolean(
+        (this.config as any).allowSpecialUseActiveDevice
+        ?? (this.config as any).calc?.allowUserDeviceDuringActive
+        ?? false,
+      ),
+      userActivityProvider: () => this.lastUserInputAt,
+    });
+    try { (this.calc as any).setNodeMeta?.(this.nodeId, { lastUserInputAt: this.lastUserInputAt }); } catch { /* ignore */ }
     (this.gateway as any).calc = this.calc;
     (this.gateway as any).energy = this.energy;
     try { void (this.calc as any).probeLocalResources?.()?.catch?.(() => {}); } catch { /* non-fatal */ }
@@ -657,10 +787,16 @@ export class NodeRuntime {
       gateway: this.gateway,
       policy: undefined,
       events: this.events,
+      eventBus: this.events,
       provider: this.provider,
       nodeId: this.nodeId,
       dataCore: this.data,
-    });
+      defaultStepTimeoutMs: Number(this.config.workflow?.defaultStepTimeoutMs ?? 60_000),
+      preflightRunner: (spec: any, runOpts?: any) => this.runWorkflowPreflight(spec, runOpts),
+    } as any);
+    try {
+      this.bootRunningTaskIds = (this.db.raw.prepare("SELECT task_id FROM wf_tasks WHERE status = 'running'").all() as Array<{ task_id: string }>).map((r) => String(r.task_id));
+    } catch { this.bootRunningTaskIds = []; }
     this.agent = new AgentCore({
       nodeId: this.nodeId,
       gateway: this.gateway,
@@ -675,10 +811,22 @@ export class NodeRuntime {
     });
     this.routine = new RoutineCore({
       db: this.db,
+      dataCore: this.data,
       events: this.events,
       workflow: this.workflow,
       gateway: this.gateway,
       quietHours: this.config.quietHours,
+      proactiveEnabled: Boolean(this.config.proactiveEnabled ?? this.config.life?.proactiveEnabled ?? true),
+      environmentProvider: () => ({
+        userActiveNow: Date.now() - this.lastUserInputAt < 120_000,
+        energyMode: (() => { try { return this.energy.getMode(); } catch { return undefined; } })(),
+        connectivityMode: this.connectivity.getState().mode,
+      }),
+      onProactiveTrigger: (trigger: any) => {
+        try {
+          this.events.publish({ type: 'ai.pig.routine.proactive', source: 'pig/routine-core', data: trigger ?? {} });
+        } catch { /* EventBus closed or payload invalid */ }
+      },
       onReminder: async (info: any) => {
         // 纯提醒规则到点经 DisplayCore（内部再走 Life 免打扰/冷却抑制链）真实投递
         await this.display.sendNotification({
@@ -735,6 +883,8 @@ export class NodeRuntime {
       provider: this.provider,
       connectorManager: this.connector,
       policy: this.policy,
+      memory: this.memory,
+      shadowRun: createEvolutionShadowRunner(this),
       dataDir: path.join(this.dataDir, 'evolution'),
     });
     try {
@@ -746,25 +896,36 @@ export class NodeRuntime {
 
     this.modelStore = new ModelStore({ modelsDir: path.join(this.dataDir, 'models') });
     this.packageManager = new PackageManager({ unitsDir: path.join(this.dataDir, 'units') });
-    this.connectivity = new ConnectivityMonitor({ nodeId: this.nodeId });
-    this.connectivity.setMode('online');
     this.preflight = new OfflinePreflight({
       energy: this.energy,
       modelStore: this.modelStore,
       dataCore: this.data,
       calc: this.calc,
-      platformCheck: () => ({ ok: this.setup.checkEnvironment().ok }),
+      providerResolver: this.provider,
+      capabilityRegistry: this.capabilities,
+      packageManager: this.packageManager,
+      gateway: this.gateway,
+      pluginChecker: (name: string, version?: string) => {
+        const pe = this.pluginEcosystem as any;
+        const list = typeof pe?.listPlugins === 'function' ? pe.listPlugins() : (typeof pe?.listInstalled === 'function' ? pe.listInstalled() : []);
+        const arr = Array.isArray(list) ? list : [];
+        const hit = arr.find((p: any) => String(p?.id ?? p?.pluginId ?? p?.name) === name);
+        return { found: Boolean(hit), installed: Boolean(hit), ...(version && hit?.version ? { version: String(hit.version), matches: String(hit.version) === version } : {}) };
+      },
+      // 预检平台自检仅检查 Node/平台运行时基线（不跑 adb/termux spawnSync 探测，避免离线预检被外部命令拖慢数十秒）；
+      // 完整环境自检由 SetupCore.checkEnvironment（含 cedar/libc/vaultProtection）在 setup 路由独立提供。
+      platformCheck: () => {
+        const major = Number(String(process.versions.node || '0').split('.')[0]);
+        return {
+          ok: Number.isFinite(major) && major >= 24 && Boolean(process.platform && process.arch),
+          detail: `node=${process.version} platform=${process.platform} arch=${process.arch}`,
+        };
+      },
+      onPreflightPassed: (report: any, spec: any) => this.issuePreflightTaskPermit(report, spec),
       nodeId: this.nodeId,
     });
 
     this.setup = new SetupCore({ nodeId: this.nodeId, vault: this.vault });
-    this.remote = new RemoteCore({
-      nodeId: this.nodeId,
-      publicKeyPem,
-      privateKeyPem,
-      dataDir: path.join(this.dataDir, 'remote'),
-      db: this.db,
-    });
     this.search = new SearchCore({ dataCore: this.data, memory: this.memory, connectorManager: this.connector });
     this.chat = new ChatCore({
       db: this.db,
@@ -773,17 +934,34 @@ export class NodeRuntime {
       events: this.events,
       provider: this.provider,
       memory: this.memory,
+      // Wave 2 R2 ChatCore：接入 Context 与普通对话默认 dataFlow（普通外部云 LLM 对话不被 U-06 owned_nodes_only 误拒）
+      context: this.context,
+      dataFlow: this.config.dataFlow || undefined,
     } as any);
+    try {
+      (this.chat as any).setContext?.(this.context);
+      if (!(this.chat as any).context) (this.chat as any).context = this.context;
+      if (typeof (this.chat as any).setDataFlowDefault === 'function') {
+        (this.chat as any).setDataFlowDefault(this.config.dataFlow || undefined);
+      }
+    } catch { /* 当前分支未实现 setter 时忽略 */ }
     this.analysis = new AnalysisCore({ provider: this.provider });
     this.memoryExtractor = new MemoryExtractor({ provider: this.provider, memory: this.memory, dataCore: this.data } as any);
     this.pet = new PetOrchestrator({ policy: this.policy });
     try {
       (this.pet as any).setVoiceHandlers?.({
         asr: async (audioBase64: string) => ({ text: await this.transcribeWav({ audioBase64 }) }),
-        chat: async (text: string) => (await this.chat.chat({ text })).reply,
+        chat: async (text: string, opts?: any) => (await this.chat.chat({ text, ...(opts?.sessionId ? { threadId: opts.sessionId } : {}) } as any)).reply,
       });
     } catch { /* non-fatal */ }
-    this.camera = new CameraManager({ idleTimeoutMs: 120_000, dataCore: this.data, policy: this.policy } as any);
+    this.camera = new CameraManager({
+      idleTimeoutMs: 120_000,
+      dataCore: this.data,
+      policy: this.policy,
+      // Wave 2 R2 CameraManager 支持 events/display 事件汇（当前分支构造器忽略多余字段亦安全）
+      events: this.events,
+      display: this.display,
+    } as any);
     try {
       (this.gateway as any).signRemoteRequest = (method: string, url: string, bodyObj: unknown) => {
         const u = new URL(url);
@@ -858,6 +1036,21 @@ export class NodeRuntime {
       });
       this.unitHosts.push(this.asrUnitHost);
     }
+    // Policy 撤销/急停 -> EventBus 与 Workflow 取消；远端吊销经 EventBus 回流本地吊销表（防重播死循环）。
+    this.policyEventsUnsub = wirePolicyEventsAndRemoteRevocation(this);
+    this.connectivityUnsub = this.connectivity.onChange((s) => this.handleConnectivityChange(s));
+    try { (this.provider as any).setConnectivityProvider?.(this.connectivity); } catch { /* ignore */ }
+    this.contextSituationUnsub = this.events.subscribe('ai.pig.context.live_situation', (ev: any) => {
+      try {
+        const origin = String(ev?.data?.originNodeId || ev?.source || '');
+        if (!origin || origin === this.nodeId || String(ev?.source || '') === this.nodeId) return;
+        const items = Array.isArray(ev?.data?.items) ? ev.data.items : (Array.isArray(ev?.data) ? ev.data : []);
+        if (items.length === 0) return;
+        this.ingestingRemoteSituation = true;
+        try { this.context.reportEnvironment(items as any, { nodeId: origin }); } finally { this.ingestingRemoteSituation = false; }
+      } catch { /* ignore malformed remote situation */ }
+    }) || undefined;
+
     this.initializeEcosystemServices();
   }
 
@@ -975,10 +1168,13 @@ export class NodeRuntime {
     try { desc = (this.connector?.listCapabilityDescriptors?.() || []).find((x: any) => x.capabilityId === capId); } catch { /* ignore */ }
     const rcRaw = String(desc?.riskClass || 'local_write');
     const riskClass = rcRaw === 'read_only' ? 'read_only' : (rcRaw === 'irreversible' ? 'irreversible' : 'local_write');
+    const networkDependency = String(desc?.networkDependency || (capId.startsWith('connector.file.') ? 'offline_capable' : 'online_optional'));
     this.registerCapability({
       capabilityId: capId,
       riskClass,
       deliveryClass: 'official_plugin',
+      networkDependency,
+      ...(desc?.inputSchema ? { inputSchema: desc.inputSchema } : {}),
       timeoutMs: 30_000,
       handler: async (input: any, ctx: any) => {
         const r: any = await handler(input, { ...ctx, policyEnforcedByGateway: true });
@@ -987,7 +1183,7 @@ export class NodeRuntime {
         }
         return r && typeof r === 'object' && 'output' in r ? r.output : r;
       },
-    }, { networkDependency: 'online_optional' });
+    }, { networkDependency });
   }
 
   /** 语音转写公共入口：支持 wavPath 或 audioBase64（自动落盘 wav 交给真实 sherpa 子进程）。 */
@@ -1010,36 +1206,88 @@ export class NodeRuntime {
     this.builtinsRegistered = true;
 
     // Memory / Data / Context local core capabilities (smooth default local calls).
-    this.registerCapability({ capabilityId: 'memory.propose', riskClass: 'read_only', handler: (input: any) => this.memory.propose({ subject: { type: 'user', id: 'user_local' }, ...(input || {}), sourceKind: (input as any)?.sourceKind || 'tool_derived' }) });
-    this.registerCapability({ capabilityId: 'memory.query', riskClass: 'read_only', handler: (input: any) => this.memory.query(input || {}) });
+    const objSchema = { type: 'object' as const };
+    this.registerCapability({
+      capabilityId: 'memory.propose',
+      riskClass: 'read_only',
+      inputSchema: objSchema,
+      handler: (input: any, ctx: any) => {
+        // 只取 Gateway 认证后的 ctx.caller；绝不透传 body 伪造的 verifiedUserStated
+        const { verifiedUserStated: _untrustedVerified, permissionToken: _pt, ...cleanInput } = input || {};
+        const verifiedUserStated = isVerifiedLocalUserCaller(ctx?.caller);
+        const caller = ctx?.caller;
+        const proposeCtx = {
+          ...(caller !== undefined ? { caller } : {}),
+          verifiedUserStated,
+          ...(input?.sessionId ? { sessionId: String(input.sessionId) } : {}),
+          ...(input?.batchId ? { batchId: String(input.batchId) } : {}),
+          ...(input?.episodeId ? { episodeId: String(input.episodeId) } : {}),
+        };
+        const token = ctx?.permissionToken ?? ctx?.permitTicket;
+        return this.memory.propose({
+          subject: { type: 'user', id: 'user_local' },
+          ...cleanInput,
+          sourceKind: cleanInput?.sourceKind || 'tool_derived',
+        } as any, proposeCtx as any, token as any);
+      },
+    });
+    this.registerCapability({ capabilityId: 'memory.query', riskClass: 'read_only', inputSchema: objSchema, handler: (input: any, ctx: any) => this.memory.query({ ...(input || {}), ...(ctx?.caller ? { caller: ctx.caller } : {}) } as any) });
     this.registerCapability({ capabilityId: 'memory.graph', riskClass: 'read_only', handler: (input: any) => Promise.resolve(this.memory.graphQuery(input || {})) });
-    this.registerCapability({ capabilityId: 'memory.feedback', riskClass: 'read_only', handler: (input: any) => this.memory.feedback(input || {}) });
+    this.registerCapability({
+      capabilityId: 'memory.feedback',
+      riskClass: 'read_only',
+      inputSchema: objSchema,
+      handler: (input: any, ctx: any) => {
+        const { permissionToken: _pt, ...cleanInput } = input || {};
+        return this.memory.feedback(cleanInput as any, { caller: ctx?.caller, verifiedUserStated: isVerifiedLocalUserCaller(ctx?.caller) }, ctx?.permissionToken ?? ctx?.permitTicket ?? _pt);
+      },
+    });
     this.registerCapability({
       capabilityId: 'data.put_object',
       riskClass: 'read_only',
-      handler: (input: any) => {
+      inputSchema: objSchema,
+      handler: (input: any, ctx: any) => {
         const { actor, dataBase64, ...rest } = input || {};
         const data = dataBase64 !== undefined ? Buffer.from(String(dataBase64), 'base64') : rest.data;
-        return this.data.createObject({ kind: 'document', ...rest, ...(data !== undefined ? { data } : {}) } as any, actor);
+        const authActor = ctx?.caller !== undefined ? extractCallerPrincipal(ctx.caller, 'local-user') : actor;
+        return this.data.createObject({ kind: 'document', ...rest, ...(data !== undefined ? { data } : {}) } as any, authActor);
       },
     });
     this.registerCapability({
       capabilityId: 'data.read_object',
       riskClass: 'read_only',
-      handler: (input: any) => {
+      inputSchema: { anyOf: [{ type: 'object' }, { type: 'string' }] },
+      handler: (input: any, ctx: any) => {
         const ref = typeof input === 'string' ? input : (input?.ref ?? input?.objectRef);
-        const res = this.data.readObject(ref, typeof input === 'object' && input?.opts ? input.opts : undefined);
+        const rawOpts: Record<string, any> = (typeof input === 'object' && input?.opts && typeof input.opts === 'object') ? { ...input.opts } : {};
+        // 禁止 input.opts 伪造 caller / recordResolver；只信 ctx.caller（已认证调用主体）
+        delete rawOpts.caller;
+        delete rawOpts.recordResolver;
+        const caller = ctx?.caller !== undefined ? extractCallerPrincipal(ctx.caller, 'local-user') : undefined;
+        const res = this.data.readObject(ref, {
+          ...rawOpts,
+          ...(caller !== undefined ? { caller, verifyAcl: true } : {}),
+        });
         const { data, ...rest } = res;
         return { ...rest, ...(data ? { dataBase64: data.toString('base64'), text: data.toString('utf8') } : {}) };
       },
     });
-    this.registerCapability({ capabilityId: 'data.search', riskClass: 'read_only', handler: (input: any) => this.data.search(input || {}) });
-    this.registerCapability({ capabilityId: 'context.assemble', riskClass: 'read_only', timeoutMs: 15_000, handler: (input: any) => this.context.assembleSnapshot(input as any) });
+    this.registerCapability({ capabilityId: 'data.search', riskClass: 'read_only', inputSchema: objSchema, handler: (input: any, ctx: any) => this.data.search({ ...(input || {}), ...(ctx?.caller && input?.caller === undefined ? { caller: extractCallerPrincipal(ctx.caller) } : {}) } as any) });
+    this.registerCapability({ capabilityId: 'context.assemble', riskClass: 'read_only', timeoutMs: 15_000, inputSchema: objSchema, handler: (input: any, ctx: any) => this.context.assembleSnapshot(input as any, ctx?.caller ? { principalType: ctx.caller.principalType ?? ctx.caller.type, principalId: ctx.caller.principalId ?? ctx.caller.id } : undefined) });
 
     // LLM capabilities routed through ProviderCore — unavailable provider surfaces PIG_CAPABILITY_UNAVAILABLE.
+    // 显式 deliveryClass:'official_core'，避免 ai.pig. 前缀被 defaultDeliveryClass 误标为 unit。
     for (const capId of ['ai.pig.llm.complete', 'model.complete']) {
       this.registerCapability(
-        { capabilityId: capId, riskClass: 'read_only', timeoutMs: 120_000, handler: (input: any) => this.provider.complete(input || {}) },
+        {
+          capabilityId: capId,
+          riskClass: 'read_only',
+          deliveryClass: 'official_core',
+          networkDependency: 'online_optional',
+          inputSchema: objSchema,
+          timeoutMs: 120_000,
+          handler: (input: any) => this.provider.complete(input || {}),
+        },
         { networkDependency: 'online_optional', modelReady: true },
       );
     }
@@ -1108,26 +1356,14 @@ export class NodeRuntime {
           details: { reason: 'asr_model_unavailable', backend: input?.backend ?? 'sherpa' },
         });
       },
-    });
+    }, { networkDependency: 'offline_capable', modelReady: Boolean(this.asrUnitHost) });
   }
 
   private registerLifecycleModules(): void {
     if (this.lifecycleRegistered) return;
     this.lifecycleRegistered = true;
-    this.lifecycle.register({
-      id: 'routine-and-events-core',
-      dependsOn: [],
-      start: async () => {
-        // 启动日程定时触发器（旧版从不启动导致日程永远不到点）与 EventBus 后台投递定时器
-        try { (this.routine as any).startTimer(5_000); } catch { /* ignore */ }
-        try { (this.events as any).startAutoFlush?.({ intervalMs: 3000 }); } catch { /* ignore */ }
-        try { void Promise.resolve((this.energy as any).getPowerSnapshot?.()).catch(() => {}); } catch { /* ignore */ }
-      },
-      stop: async () => {
-        try { (this.routine as any).stopTimer(); } catch { /* ignore */ }
-        try { (this.events as any).stopAutoFlush?.(); } catch { /* ignore */ }
-      },
-    });
+
+    // 依赖拓扑保证停机逆序：routine/events 触发源 -> workflow/connector -> subprocess-units。
     this.lifecycle.register({
       id: 'subprocess-units',
       dependsOn: [],
@@ -1137,12 +1373,224 @@ export class NodeRuntime {
           this.embeddingHost.start(),
           ...(this.transformersEmbeddingHost ? [this.transformersEmbeddingHost.start()] : []),
           ...(this.asrUnitHost ? [this.asrUnitHost.start()] : []),
+          // echoHost 为测试桩：不预启动，首次调用 unit.echo 时由 SubprocessUnitHost.execute 惰性启动
         ]);
       },
       stop: async () => {
         await Promise.allSettled(this.unitHosts.map((h) => h.stop()));
       },
     });
+    this.lifecycle.register({
+      id: 'connector-core-services',
+      dependsOn: ['subprocess-units'],
+      init: async () => {
+        try { await (this.connector as any).loadPersisted?.(); } catch (err) { this.logger?.warn?.({ err }, 'connector.loadPersisted failed'); }
+      },
+      stop: async () => {
+        try { await (this.connector as any).stopEvents?.(); } catch { /* ignore */ }
+        try { await (this.connector as any).close?.(); } catch { /* ignore */ }
+      },
+    });
+    this.lifecycle.register({
+      id: 'workflow-engine-runtime',
+      dependsOn: ['subprocess-units'],
+      // 不自动启动 workflow cron triggerTimer（避免测试/场景中计划任务被后台并发触发）；停机仍兜底 stopTriggerTimer。
+      stop: async () => {
+        try { (this.workflow as any).stopTriggerTimer?.(); } catch { /* ignore */ }
+      },
+    });
+    this.lifecycle.register({
+      id: 'routine-and-events-core',
+      dependsOn: ['workflow-engine-runtime', 'connector-core-services', 'subprocess-units'],
+      start: async () => {
+        // 启动日程定时触发器与 EventBus 后台投递定时器与连通性轮询
+        try { (this.routine as any).startTimer(5_000); } catch { /* ignore */ }
+        try { (this.events as any).startAutoFlush?.({ intervalMs: 3000 }); } catch { /* ignore */ }
+        try { (this.connectivity as any).start?.(15_000); } catch { /* ignore */ }
+        try { void Promise.resolve((this.energy as any).getPowerSnapshot?.()).catch(() => {}); } catch { /* ignore */ }
+      },
+      stop: async () => {
+        // 停机先停触发源（Routine 定时器、EventBus 自动 flush、Connectivity 轮询），再停子进程
+        try { (this.routine as any).stopTimer(); } catch { /* ignore */ }
+        try { (this.events as any).stopAutoFlush?.(); } catch { /* ignore */ }
+        try { (this.connectivity as any).stop?.(); } catch { /* ignore */ }
+      },
+    });
+  }
+
+  private handleLocalSituationChange(items: any[]): void {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const nonVault = items.filter((it) => it && it.surface?.appId !== 'pig-vault-window');
+    if (nonVault.length > 0) {
+      this.lastUserInputAt = Date.now();
+      try { this.calc?.setNodeMeta?.(this.nodeId, { lastUserInputAt: this.lastUserInputAt } as any); } catch { /* ignore */ }
+    }
+    if (this.ingestingRemoteSituation) return;
+    const now = Date.now();
+    // 节流广播 LiveSituationItem 到 EventBus（远端订阅后汇入其 ContextBroker；本机订阅端按 source 过滤防回声）
+    if (now - this.lastSituationPublishAt < 2000) return;
+    this.lastSituationPublishAt = now;
+    try {
+      this.events?.publish?.({
+        type: 'ai.pig.context.live_situation',
+        source: this.nodeId,
+        data: { originNodeId: this.nodeId, items: items.slice(0, 20) },
+      });
+    } catch { /* EventBus closed */ }
+  }
+
+  private handleConnectivityChange(s: { mode: string; wanReachable: boolean }): void {
+    try { (this.provider as any)?.noteInternetOffline?.(this.connectivity.isInternetOffline()); } catch { /* ignore */ }
+    try {
+      const snap = this.connectivity.getState();
+      (this.calc as any)?.setNodeMeta?.(this.nodeId, { wanReachable: snap.wanReachable, connectivityMode: s.mode } as any);
+    } catch { /* ignore */ }
+
+    // 网络恢复：触发 deferred 任务恢复与远端同步补提交；首次启动 prev='online' 不重复触发
+    const prevMode = this.lastConnectivityMode;
+    this.lastConnectivityMode = s.mode;
+    if ((s.mode === 'online' && prevMode !== 'online') || (s.wanReachable && prevMode === 'internet_offline')) {
+      try {
+        void Promise.resolve((this.workflow as any)?.resumeDeferredTasks?.()).catch(() => {});
+      } catch { /* ignore */ }
+      try { void Promise.resolve((this.data as any)?.replayPendingChanges?.()).catch(() => {}); } catch { /* ignore */ }
+      try {
+        this.events?.publish?.({ type: 'ai.pig.connectivity.reconciled', source: this.nodeId, data: { mode: s.mode, wanReachable: s.wanReachable } });
+      } catch { /* ignore */ }
+    }
+  }
+
+  private async runWorkflowPreflight(spec: any, runOpts?: any): Promise<Record<string, unknown>> {
+    const cs = this.connectivity.getState();
+    const offlineMode = cs.mode === 'reconciling' ? 'online' : cs.mode;
+    const runOptions = {
+      offlineMode: offlineMode as 'online' | 'internet_offline' | 'grid_partition' | 'standalone',
+      wanReachable: cs.wanReachable,
+      reserve: true,
+      providerResolver: this.provider,
+      taskId: runOpts?.taskId ?? spec?.taskId,
+      offlineRequirement: runOpts?.offlineRequirement ?? spec?.offlineRequirement,
+    };
+    const specWithCompute = {
+      computeClass: 'light',
+      ...(spec || {}),
+      taskId: spec?.taskId ?? runOpts?.taskId,
+    };
+    const report = await this.preflight.run(specWithCompute, runOptions);
+    const ticket = report.ticket as any;
+    return {
+      report,
+      ...(ticket !== undefined ? { ticket, permitTicket: ticket?.permitId ?? ticket?.permitTicket ?? undefined } : {}),
+    };
+  }
+
+  private issuePreflightTaskPermit(report: any, spec: any): unknown {
+    const taskId = report?.ticketInput?.taskId ?? spec?.taskId;
+    if (!taskId || report?.overall === 'fail') return undefined;
+    const tConsSec = Number(report?.ticketInput?.tConservativeSec ?? report?.estimate?.runtimeSec?.conservative ?? 60);
+    const expectedDurationMs = Math.max(5_000, Math.round((Number.isFinite(tConsSec) && tConsSec > 0 ? tConsSec : 60) * 1000));
+    const validUntilMs = report?.validUntil ? Date.parse(String(report.validUntil)) : NaN;
+    const ttlMs = Number.isFinite(validUntilMs)
+      ? Math.max(expectedDurationMs, validUntilMs - Date.now())
+      : expectedDurationMs * 2 + 3_600_000;
+    const capabilityIds: string[] = Array.isArray(report?.ticketInput?.capabilityIds)
+      ? report.ticketInput.capabilityIds.map(String).filter(Boolean)
+      : (Array.isArray(spec?.steps) ? spec.steps.map((s: any) => String(s?.capabilityId || '')).filter(Boolean) : []);
+    const resourceRefs: string[] = Array.isArray(report?.ticketInput?.inputRefs)
+      ? report.ticketInput.inputRefs.map(String).filter(Boolean)
+      : [];
+    const permit = this.policy.issueTaskPermit({
+      principal: { type: 'user', id: 'local-user' },
+      taskId: String(taskId),
+      expectedDurationMs,
+      ttlMs,
+      ...(capabilityIds.length > 0 ? { actions: capabilityIds } : { action: '*' }),
+      ...(resourceRefs.length > 0 ? { resourceScope: resourceRefs } : {}),
+      maxUses: Math.max(20, capabilityIds.length * 4),
+    } as any);
+    try { report.permitTicket = permit.permitId; } catch { /* report frozen? */ }
+    return permit;
+  }
+
+  private checkPowerAndResumeDeferred(): void {
+    void Promise.resolve(this.energy.getPowerSnapshot())
+      .then((snap: any) => {
+        if (!snap) return;
+        const isAc = Boolean(snap.acPower ?? snap.isAc ?? (snap.powerSource === 'ac' || snap.powerSource === 'adapter'));
+        const charging = Boolean(snap.isCharging ?? (Number(snap.chargeRateWatts ?? 0) > 0));
+        const prev = this.lastPowerAc;
+        this.lastPowerAc = isAc;
+        if (prev !== null && ((isAc && !prev) || (charging && !prev))) {
+          void this.workflow.resumeDeferredTasks().catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }
+
+  private computeLanAdvertiseUrl(): string {
+    const explicit = (this.config as any).advertiseUrl;
+    if (typeof explicit === 'string' && explicit.trim()) return explicit.trim().replace(/\/+$/, '');
+    if (!this.httpUrl) return '';
+    try {
+      const u = new URL(this.httpUrl);
+      const port = u.port || String(this.httpPort || (u.protocol === 'https:' ? 443 : 80));
+      const candidates: string[] = [];
+      for (const list of Object.values(os.networkInterfaces())) {
+        for (const ni of list ?? []) {
+          if (ni.family !== 'IPv4' || ni.internal) continue;
+          if (!ni.address || ni.address.startsWith('169.254.')) continue;
+          candidates.push(ni.address);
+        }
+      }
+      candidates.sort((a, b) => {
+        const rank = (ip: string) => (ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : ip.startsWith('172.') ? 2 : 3);
+        return rank(a) - rank(b);
+      });
+      if (candidates[0]) return `http://${candidates[0]}:${port}`;
+    } catch { /* fallback to httpUrl */ }
+    return this.httpUrl;
+  }
+
+  private async ensureLanDiscovery(): Promise<void> {
+    const endpointUrl = this.computeLanAdvertiseUrl();
+    if (!endpointUrl) return;
+    try {
+      if (this.lanDiscovery) {
+        if ((this.lanDiscovery as any).endpointUrl !== endpointUrl) {
+          try { (this.lanDiscovery as any).endpointUrl = endpointUrl; } catch { /* readonly */ }
+        }
+        if (!this.lanDiscovery.isStarted()) await this.lanDiscovery.start();
+        else this.lanDiscovery.sendBeacon();
+        return;
+      }
+      this.lanDiscovery = new LanDiscovery({
+        nodeId: this.nodeId,
+        endpointUrl,
+        pubKeyPem: this.remote.publicKeyPem,
+        intervalMs: 5000,
+        peerTtlMs: 30_000,
+        emitIntervalMs: 4000,
+        onPeer: (peer: any) => {
+          this.discoveredLanPeers.set(String(peer.nodeId), { ...peer, discoveredAt: new Date().toISOString() });
+        },
+      } as any);
+      await this.lanDiscovery.start();
+    } catch {
+      // UDP 端口占用或无组播权限时不影响主 Runtime 启动
+      if (this.lanDiscovery && !this.lanDiscovery.isStarted()) this.lanDiscovery = undefined;
+    }
+  }
+
+  private pruneDiscoveredLanPeers(): void {
+    const now = Date.now();
+    const ttlMs = 30_000;
+    const liveIds = new Set((this.lanDiscovery?.getPeers?.() || []).map((p) => String(p.nodeId)));
+    for (const [id, info] of this.discoveredLanPeers.entries()) {
+      const ts = Number(info?.lastSeen ?? (Date.parse(String(info?.discoveredAt ?? 0)) || 0));
+      if (now - ts > ttlMs || (this.lanDiscovery?.isStarted() && !liveIds.has(id))) {
+        this.discoveredLanPeers.delete(id);
+      }
+    }
   }
 
   getUnitHost(unitId: string): SubprocessUnitHost | undefined {
@@ -1187,11 +1635,21 @@ export class NodeRuntime {
       throw new PigException('PIG_PRECONDITION_FAILED', 'NodeRuntime has been stopped and cannot be restarted');
     }
     this.writeUnitWrappers();
-    await this.lifecycle.init({ config: this.config });
     this.registerBuiltinCapabilities();
     this.registerLifecycleModules();
+    // 先注册生命周期模块再 lifecycle.init，保证模块 init（如 connector.loadPersisted）真实执行
+    await this.lifecycle.init({ config: this.config, logger: this.logger });
     await this.lifecycle.start();
     this.started = true;
+
+    // 只恢复本进程启动前 DB 中已存在的遗留 running 任务（避免测试 start 前新建任务被意外并发重跑）
+    try { await (this.events as any).recoverPendingDeliveries?.(); } catch { /* non-fatal */ }
+    if (this.bootRunningTaskIds.length > 0) {
+      try { await (this.workflow as any).recoverIncompleteTasks?.({ resume: true }); } catch (err) {
+        try { this.logger.warn?.({ err: String((err as Error)?.message ?? err) }, 'workflow recoverIncompleteTasks failed'); } catch { /* ignore */ }
+      }
+    }
+
     try {
       await (this.pluginEcosystem as any).startEnabledOnBoot();
     } catch (err) {
@@ -1202,23 +1660,30 @@ export class NodeRuntime {
     if (httpPort !== undefined) {
       await this.startHttpServer(httpPort, '127.0.0.1');
     }
-    try {
-      // UDP 局域网节点自动发现（广播 endpoint/公钥指纹；只记录候选，不自动互信，配对仍需 SAS）
-      this.lanDiscovery = new LanDiscovery({
-        nodeId: this.nodeId,
-        endpointUrl: this.httpUrl || '',
-        pubKeyPem: this.remote.publicKeyPem,
-        intervalMs: 5000,
-        onPeer: (peer: any) => {
-          this.discoveredLanPeers.set(String(peer.nodeId), { ...peer, discoveredAt: new Date().toISOString() });
-        },
-      } as any);
-      await Promise.resolve(this.lanDiscovery.start());
-    } catch { this.lanDiscovery = undefined; }
+    await this.ensureLanDiscovery();
+
+    // Tailscale 地址簿非阻塞合并一次（仅在已安装 Tailscale 时 spawn）
+    this.tailscaleSyncTimer = setTimeout(() => {
+      this.tailscaleSyncTimer = undefined;
+      try {
+        const ts = this.remote.detectTailscale();
+        if (ts.installed && ts.running) this.remote.mergeTailscalePeers(ts);
+      } catch { /* tailscale optional */ }
+      try { void syncRemoteNodesToCalc(this).catch(() => {}); } catch { /* ignore */ }
+    }, 1500);
+    this.tailscaleSyncTimer.unref?.();
+
     this.calcProbeTimer = setInterval(() => {
       try { void (this.calc as any).probeLocalResources?.()?.catch?.(() => {}); } catch { /* ignore */ }
+      try { (this.calc as any)?.setNodeMeta?.(this.nodeId, { lastUserInputAt: this.lastUserInputAt }); } catch { /* ignore */ }
+      try { void syncRemoteNodesToCalc(this).catch(() => {}); } catch { /* ignore */ }
     }, 60_000);
     this.calcProbeTimer.unref?.();
+
+    this.lanPeersCleanupTimer = setInterval(() => this.pruneDiscoveredLanPeers(), 10_000);
+    this.lanPeersCleanupTimer.unref?.();
+    this.powerWatchTimer = setInterval(() => this.checkPowerAndResumeDeferred(), 20_000);
+    this.powerWatchTimer.unref?.();
     return this;
   }
 
@@ -1229,6 +1694,8 @@ export class NodeRuntime {
     const info = await this.httpServer.start(port, host);
     this.httpUrl = info.url;
     this.httpPort = info.port;
+    // HTTP 监听拿到真实端口后再启动 LAN 发现，并优先广播非回环可达地址
+    await this.ensureLanDiscovery();
     return info;
   }
 
@@ -1238,22 +1705,46 @@ export class NodeRuntime {
         nodeId: this.nodeId,
         host,
         port,
+        allowPlaintextH2C: true,
+        verifyRequest: (req: any) => verifySignedHeaders(this.remote, req.headers, req.method, req.pathname, req.rawBody ?? '', { required: !req.isLoopback }),
         handshakeInfo: { pigVersion: '0.1.0', l2Transport: 'http2-h2c' },
-        handler: async (method: string, payload: any) => {
+        handler: async (method: string, payload: any, ctx?: any) => {
+          const caller = ctx?.authenticatedNodeId
+            ? { type: 'node', id: ctx.authenticatedNodeId, principalType: 'node', principalId: ctx.authenticatedNodeId }
+            : payload?.caller;
           if (method === 'health') return { ok: true, nodeId: this.nodeId, l2: 'http2-h2c' };
           if (method === 'capability.invoke') {
             const capId = String(payload?.capabilityId || '');
             return this.gateway.invoke(capId, payload?.input ?? {}, {
               targetNodeId: payload?.targetNodeId,
               permitTicket: payload?.permitTicket,
-              caller: payload?.caller,
-            });
+              caller,
+              signal: ctx?.signal,
+              idempotencyKey: payload?.idempotencyKey,
+              fencingToken: payload?.fencingToken,
+              riskClass: payload?.riskClass,
+              taskId: payload?.taskId,
+              attemptId: payload?.attemptId,
+            } as any);
           }
           // Direct capability method shorthand: rpc('<capabilityId>', input)
-          return this.gateway.invoke(method, payload ?? {}, {});
+          return this.gateway.invoke(method, payload ?? {}, { caller, signal: ctx?.signal } as any);
         },
-        onIngestEvents: (events: unknown[]) => this.events.ingestRemote(events as any[], `l2:${this.nodeId}`),
-      });
+        streamSource: {
+          subscribe: (streamId: string, lastSeq: number, emit: (chunk: unknown) => void) => {
+            const taskId = String(streamId).split(':')[0]!;
+            return (this.workflow as any).subscribeStream(taskId, Number(lastSeq) || 0, emit);
+          },
+        },
+        onCancel: (taskId: string, info?: any) => {
+          try { Promise.resolve((this.workflow as any).cancel(taskId, { reason: info?.reason || 'l2_remote_cancel' })).catch(() => {}); } catch {}
+        },
+        onIngestEvents: (events: unknown[], opts?: any) => {
+          const cid = opts?.authenticatedNodeId ? `node:${opts.authenticatedNodeId}` : `l2:${this.nodeId}`;
+          const fn = (this.events as any).ingestRemoteAsync ?? (this.events as any).ingestRemote;
+          return Promise.resolve(fn.call(this.events, events, cid));
+        },
+      } as any);
     }
     const info = await this.l2RpcServer.start();
     this.l2RpcUrl = info.url;
@@ -1272,8 +1763,24 @@ export class NodeRuntime {
     this.stoppedFlag = true;
     this.started = false;
     try { this.routine.stopTimer(); } catch { /* ignore */ }
-    try { this.lanDiscovery?.stop(); } catch { /* ignore */ }
+    try { this.workflow.stopTriggerTimer?.(); } catch { /* ignore */ }
+    try { (this.connectivity as any)?.stop?.(); } catch { /* ignore */ }
+    try { await Promise.resolve(this.lanDiscovery?.stop()); } catch { /* ignore */ }
     if (this.calcProbeTimer) { clearInterval(this.calcProbeTimer); this.calcProbeTimer = undefined; }
+    if (this.lanPeersCleanupTimer) { clearInterval(this.lanPeersCleanupTimer); this.lanPeersCleanupTimer = undefined; }
+    if (this.powerWatchTimer) { clearInterval(this.powerWatchTimer); this.powerWatchTimer = undefined; }
+    if (this.tailscaleSyncTimer) { clearTimeout(this.tailscaleSyncTimer); this.tailscaleSyncTimer = undefined; }
+
+    // 摄像头会话关闭（清理所有 session idleTimer 与采集后端）
+    try { (this.camera as any)?.close?.(); } catch { /* ignore */ }
+    // 卸载 ContextBroker 内部 sweep interval
+    try { (this.context as any)?.dispose?.(); } catch { /* ignore */ }
+    try { this.policyEventsUnsub?.(); } catch { /* ignore */ }
+    try { this.connectivityUnsub?.(); } catch { /* ignore */ }
+    try { this.contextSituationUnsub?.(); } catch { /* ignore */ }
+    this.policyEventsUnsub = undefined;
+    this.connectivityUnsub = undefined;
+    this.contextSituationUnsub = undefined;
 
     if (this.l2RpcServer) {
       try { await this.l2RpcServer.stop(); } catch { /* ignore */ }
@@ -1286,6 +1793,9 @@ export class NodeRuntime {
       this.httpUrl = undefined;
       this.httpPort = undefined;
     }
+
+    // 插件模型真实释放（disposeModels 可能返回 Promise，显式 await 一次）
+    try { await Promise.resolve((this.pluginEcosystem as any)?.disposeModels?.()); } catch { /* ignore */ }
 
     // Stop all subprocess Unit Hosts (children reaped).
     await Promise.allSettled(this.unitHosts.map((h) => h.stop()));
@@ -1300,7 +1810,6 @@ export class NodeRuntime {
     callOn(this.workflow, 'close');
     callOn(this.remote, 'close');
     callOn(this.chat, 'close');
-    try { (this.pluginEcosystem as any).disposeModels?.(); } catch { /* ignore */ }
     callOn(this.evolution, 'close');
     callOn(this.events, 'stopAutoFlush');
     callOn(this.events, 'close');

@@ -12,6 +12,54 @@ import { handleMeshApi, appendPetHistory } from './mesh-api.js';
 
 type RuntimeLike = Record<string, any>;
 
+function isLoopbackReq(req: http.IncomingMessage): boolean {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1' || addr.startsWith('127.');
+}
+
+function requestCaller(rt: RuntimeLike, req: http.IncomingMessage, requestedCaller?: unknown): Record<string, any> {
+  const nodeId = (req as any)._pigNodeAuth?.nodeId || (req as any)._pigNodeVerify?.nodeId;
+  if (nodeId) return { type: 'node', id: nodeId, principalType: 'node', principalId: nodeId, authenticatedNode: nodeId };
+  const dev = (req as any)._pigDeviceAuth;
+  if (dev) return { type: 'device', id: dev.deviceId, principalType: 'device', principalId: dev.deviceId, scopes: dev.scopes, deviceName: dev.name };
+  if (isLoopbackReq(req)) {
+    if (requestedCaller && typeof requestedCaller === 'object') return requestedCaller as Record<string, any>;
+    return { type: 'user', id: typeof requestedCaller === 'string' ? requestedCaller : 'local-user', principalType: 'user', principalId: typeof requestedCaller === 'string' ? requestedCaller : 'local-user', isLocal: true };
+  }
+  return { type: 'remote', id: 'unauthenticated-remote', principalType: 'device', principalId: 'unauthenticated-remote' };
+}
+
+function requestDataPrincipal(req: http.IncomingMessage): string | undefined {
+  const nodeId = (req as any)._pigNodeAuth?.nodeId;
+  if (nodeId) return 'core';
+  const dev = (req as any)._pigDeviceAuth;
+  if (dev?.deviceId) return `device:${dev.deviceId}`;
+  if (isLoopbackReq(req)) return undefined;
+  return 'unauthenticated-remote';
+}
+
+function ensureCoreBridgeWiring(rt: RuntimeLike): void {
+  try {
+    if (rt.chat) {
+      if (rt.context && typeof rt.chat.setContext === 'function' && !rt.chat.getContext?.()) rt.chat.setContext(rt.context);
+      if (rt.display && typeof rt.chat.setDisplay === 'function') rt.chat.setDisplay(rt.display);
+      if (rt.pet && typeof rt.chat.setPet === 'function') rt.chat.setPet(rt.pet);
+      if (rt.config?.dataFlow && typeof rt.chat.setDataFlowDefault === 'function') rt.chat.setDataFlowDefault(String(rt.config.dataFlow));
+    }
+    if (rt.search) {
+      if (typeof rt.search.setGateway === 'function' && rt.gateway && (rt.search as any).gateway !== rt.gateway) rt.search.setGateway(rt.gateway, rt.capabilities);
+      if (typeof rt.search.setConnectorManager === 'function' && rt.connector) rt.search.setConnectorManager(rt.connector);
+    }
+    if (rt.camera && !(rt.camera as any).__uiSinkWired) {
+      if (typeof rt.camera.setEventSink === 'function') {
+        rt.camera.setEventSink({ events: rt.events, display: rt.display });
+        (rt.camera as any).__uiSinkWired = true;
+      }
+    }
+    if (rt.pet && rt.display && typeof rt.pet.setDisplay === 'function') rt.pet.setDisplay(rt.display);
+  } catch { /* wiring best effort */ }
+}
+
 function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
   if (res.writableEnded || res.destroyed) return;
   res.statusCode = status;
@@ -191,12 +239,15 @@ async function resolveApproval(rt: RuntimeLike, body: Record<string, any>): Prom
 }
 
 /** 本地免模型意图识别：返回 null 表示需要交给通用 LLM。 */
-async function tryLocalIntent(rt: RuntimeLike, text: string): Promise<Record<string, any> | null> {
+async function tryLocalIntent(rt: RuntimeLike, text: string, opts?: { localUser?: boolean }): Promise<Record<string, any> | null> {
   const msg = text.trim();
   if (/^(记住|帮我记一下|记一下)\s*[:：]\s*/.test(msg)) {
     const body = msg.replace(/^(记住|帮我记一下|记一下)\s*[:：]\s*/, '').trim();
     if (!body) return null;
-    const r = await rt.memory.propose({ body, kind: 'fact', sourceKind: 'user_stated' });
+    const ctx = opts?.localUser
+      ? { caller: { type: 'user', id: 'local-user', principalType: 'user', principalId: 'local-user', isLocal: true }, verifiedUserStated: true }
+      : { caller: { type: 'user', id: 'local-user', principalType: 'user', principalId: 'local-user' } };
+    const r = await rt.memory.propose({ body, kind: 'fact', sourceKind: 'user_stated' }, ctx);
     return {
       handled: 'memory_add',
       text: r.status === 'committed'
@@ -243,7 +294,13 @@ async function tryLocalIntent(rt: RuntimeLike, text: string): Promise<Record<str
             return {
               handled: 'federated_search',
               text: `跨源检索「${q}」找到 ${items.length} 条结果（源：${(fr.sourcesQueried || []).join('/')}）：\n` +
-                items.slice(0, 5).map((it: any, i: number) => `${i + 1}. ${String(it.title || it.snippet || it.body || '').slice(0, 70)}${it.metadata?.provisional ? ' [未确认假设]' : ''}`).join('\n'),
+                items.slice(0, 5).map((it: any, i: number) => {
+                  const md = it.metadata || {};
+                  const prov = Boolean(md.provisional || md.maturity === 'provisional' || md.label === '[未确认假设]' || it.provisional);
+                  const rawTitle = String(it.title || it.snippet || it.body || '').slice(0, 70);
+                  const label = prov && !rawTitle.includes('[未确认假设]') ? `${rawTitle} [未确认假设]` : rawTitle;
+                  return `${i + 1}. ${label}`;
+                }).join('\n'),
               detail: fr,
             };
           }
@@ -396,9 +453,11 @@ export async function handleUiHttpRequest(
       pathname.startsWith('/v1/setup') || pathname.startsWith('/v1/camera') || pathname.startsWith('/v1/cores') ||
       pathname === '/v1/settings' || pathname === '/v1/ui/demo-approval-task') {
     ensureUiCapabilities(runtime);
+    ensureCoreBridgeWiring(runtime);
     try {
-      // SSE stream of DisplayCore UI events
+      // SSE stream of DisplayCore UI events（按 screenId 过滤定向事件；未指定 screenId 只收广播）
       if (method === 'GET' && pathname === '/v1/display/events') {
+        const screenId = url.searchParams.get('screenId') || (req.headers['x-pig-screen-id'] ? String(req.headers['x-pig-screen-id']) : '') || undefined;
         res.statusCode = 200;
         res.setHeader('content-type', 'text/event-stream; charset=utf-8');
         res.setHeader('cache-control', 'no-cache');
@@ -412,7 +471,7 @@ export async function handleUiHttpRequest(
           }
         };
         const unsub = runtime.display?.subscribeUi
-          ? runtime.display.subscribeUi((ev: any) => sendEv(ev))
+          ? runtime.display.subscribeUi((ev: any) => sendEv(ev), screenId ? { screenId } : undefined)
           : () => {};
         const timer = setInterval(() => {
           if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n');
@@ -612,8 +671,11 @@ export async function handleUiHttpRequest(
       }
       if (method === 'POST' && pathname === '/v1/pet/floating-input') {
         const body = await readBody(req);
-        const out = await (runtime.pet as any).floatingInput(String(body.text || ''));
-        sendJson(res, 200, { ok: true, result: out });
+        const arg = body.userInput !== undefined || body.prompt !== undefined
+          ? { prompt: String(body.prompt ?? body.text ?? ''), ...(body.userInput !== undefined ? { userInput: String(body.userInput) } : {}) }
+          : String(body.text || '');
+        const out = await (runtime.pet as any).floatingInput(arg);
+        sendJson(res, 200, { ok: out?.ok !== false, result: out });
         return true;
       }
       // 语音通话统一入口：优先走官方语音插件 speech.voice_turn（同一语音模型实例驱动多脚本能力）并返回 TTS WAV
@@ -628,7 +690,7 @@ export async function handleUiHttpRequest(
           if (capRec) {
             const pluginOut: any = await (runtime as any).gateway.invoke('speech.voice_turn', {
               audioBase64: body.audioBase64, wavPath: body.wavPath, text: body.text,
-              threadId: body.threadId, personaId: body.personaId || 'companion',
+              threadId: body.threadId, personaId: body.personaId,
             }, { timeoutMs: 180_000 });
             if (pluginOut && pluginOut.ok !== false) {
               const transcript = String(pluginOut.transcript || '').trim();
@@ -671,15 +733,17 @@ export async function handleUiHttpRequest(
         try {
           await syncBohrKey(runtime);
           const callChat = () => (runtime as any).chat.chat({
-            threadId: body.threadId || undefined, text: transcript, personaId: body.personaId || 'companion', maxTokens: 512,
-            provider: { supportsVision: false, complete: (req: any) => runtime.provider.complete(req) },
+            threadId: body.threadId || undefined, text: transcript, personaId: body.personaId || undefined, maxTokens: 512,
+            ...(body.dataFlow !== undefined ? { dataFlow: body.dataFlow } : {}),
           });
           let out: any;
           try { out = await callChat(); }
           catch (e1) { if (!isAuthOrQuotaError(e1)) throw e1; await syncBohrKey(runtime, true); out = await callChat(); }
           runtime.display?.emitUiEvent?.('pet.bubble', { text: String(out.reply || '').slice(0, 120), durationMs: 7000 });
           void (runtime as any).memoryExtractor?.maybeAutoExtract?.({
-            threadId: out.threadId, messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
+            threadId: out.threadId,
+            messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
+            sourceRef: out.userObjectRef || (runtime as any).chat.getLastMessageRef?.(out.threadId, 'user') || undefined,
           })?.catch?.(() => {});
           sendJson(res, 200, { ok: true, transcript, reply: out.reply, threadId: out.threadId, emotionTone: out.emotionTone, via: 'fallback.chat-core' });
         } catch (e) {
@@ -689,7 +753,7 @@ export async function handleUiHttpRequest(
         return true;
       }
 
-      if (method === 'POST' && (pathname === '/v1/pet/chat' || pathname === '/v1/ui/chat')) {
+      if (method === 'POST' && (pathname === '/v1/pet/chat' || pathname === '/v1/ui/chat' || pathname === '/v1/chat')) {
         const body = await readBody(req);
         const images: string[] = Array.isArray(body.images) ? body.images.map(String).filter((s: string) => s.length > 0) : [];
         const files: Array<{ name?: string; text?: string }> = Array.isArray(body.files) ? body.files : [];
@@ -718,10 +782,16 @@ export async function handleUiHttpRequest(
           if (body.run === true && Array.isArray(dec.steps) && dec.steps.length) {
             const dag = dec.steps.map((st: any) => ({
               stepId: st.id, title: st.title, dependsOn: st.dependsOn || [],
-              kind: st.kind === 'approval' ? 'approval' : (st.kind === 'llm' ? 'llm' : 'capability'),
-              ...(st.capabilityId ? { capabilityId: st.capabilityId, input: { text: st.title, goal: message } } : { prompt: st.title }),
+              kind: st.kind === 'approval' ? 'approval' : (st.kind === 'llm' ? 'llm' : (st.kind === 'transform' ? 'transform' : 'capability')),
+              sideEffectClass: st.sideEffectClass && st.sideEffectClass !== 'none' ? st.sideEffectClass : 'readonly',
+              computeProfile: st.computeProfile ?? dec.computeProfile,
+              ...(st.capabilityId && st.kind === 'capability'
+                ? { capabilityId: st.capabilityId, input: { text: st.title, goal: message, computeProfile: st.computeProfile ?? dec.computeProfile } }
+                : (st.kind === 'transform'
+                  ? { input: { text: st.title, template: st.title, computeProfile: st.computeProfile ?? dec.computeProfile }, params: { template: st.title } }
+                  : { prompt: st.title, ...(st.kind !== 'llm' ? { input: { text: st.title, goal: message, computeProfile: st.computeProfile ?? dec.computeProfile } } : {}) })),
             }));
-            const taskId = runtime.workflow.createTask({ goal: message, dag } as any);
+            const taskId = runtime.workflow.createTask({ goal: message, dag, input: { text: message, computeProfile: dec.computeProfile } } as any);
             const runR = await runtime.workflow.executeTask(taskId, {});
             sendJson(res, 200, { ok: true, mode: 'plan_run', decomposition: dec, taskId, status: (runR as any)?.status || 'submitted', answer: `已拆解为 ${dec.steps.length} 步并提交执行，任务状态：${(runR as any)?.status || 'running'}` });
             return true;
@@ -732,19 +802,31 @@ export async function handleUiHttpRequest(
 
         // 本地快速意图（记住：/ 电量 / 跨源查一下 / 审批）——图片存在时跳过纯文本意图直走多模态
         if (!images.length) {
-          const local = await tryLocalIntent(runtime, message);
+          const local = await tryLocalIntent(runtime, message, { localUser: isLoopbackReq(req) && !(req as any)._pigDeviceAuth && !(req as any)._pigNodeAuth });
           if (local) {
-            // 本地意图回复也记入 ChatCore 会话（保持多轮上下文连续）
+            // 本地意图回复也记入 ChatCore 会话（保持多轮上下文连续与线程 persona）
             let threadId: string | undefined = body.threadId;
+            let userObjectRef: string | null = null;
             try {
-              const tidStr = (runtime as any).chat.createThread({ threadId: threadId || undefined, title: message.slice(0, 24) });
+              const chatSvc = (runtime as any).chat;
+              const tidStr = chatSvc.createThread({ threadId: threadId || undefined, ...(body.personaId ? { personaId: body.personaId } : {}), title: message.slice(0, 24) });
               threadId = String(tidStr || threadId || '');
               if (threadId) {
-                (runtime as any).chat.appendMessage({ threadId, role: 'user', content: message });
-                (runtime as any).chat.appendMessage({ threadId, role: 'assistant', content: local.text });
+                const u = typeof chatSvc.appendMessageWithRef === 'function'
+                  ? chatSvc.appendMessageWithRef({ threadId, role: 'user', content: message })
+                  : { objectRef: null };
+                userObjectRef = u.objectRef ?? chatSvc.getLastMessageRef?.(threadId, 'user') ?? null;
+                chatSvc.appendMessage({ threadId, role: 'assistant', content: local.text });
               }
             } catch { threadId = threadId || undefined; }
             runtime.display?.emitUiEvent?.('pet.bubble', { text: local.text.slice(0, 140), durationMs: 6000 });
+            if (threadId) {
+              void (runtime as any).memoryExtractor?.maybeAutoExtract?.({
+                threadId,
+                messages: (runtime as any).chat.getThreadMessages(threadId, 60),
+                ...(userObjectRef ? { sourceRef: userObjectRef } : {}),
+              })?.catch?.(() => {});
+            }
             sendJson(res, 200, { ok: true, mode: 'local_intent', threadId, offline: false, answer: local.text, handled: local.handled, detail: local.detail });
             return true;
           }
@@ -766,29 +848,42 @@ export async function handleUiHttpRequest(
               return runtime.provider.complete(req);
             }
           };
-          // 包装 provider 支持视觉探测直通（OpenAI 兼容模型 image_url 透传），同时保留 Bohr Key 401/额度刷新重试
-          const providerBridge = {
-            supportsVision: true,
+          // 真实 vision 能力判断（不伪造 supportsVision:true），同时保留 Bohr Key 401/额度刷新重试
+          const providerBridge: Record<string, any> = {
             complete: completeWithRetry,
           };
+          if (typeof runtime.provider.resolveTarget === 'function') providerBridge.resolveTarget = runtime.provider.resolveTarget.bind(runtime.provider);
+          if (runtime.provider.supportsVision !== undefined) {
+            providerBridge.supportsVision = typeof runtime.provider.supportsVision === 'function'
+              ? runtime.provider.supportsVision.bind(runtime.provider)
+              : runtime.provider.supportsVision;
+          }
+          if (runtime.provider.capabilities) providerBridge.capabilities = runtime.provider.capabilities;
           const out = await (runtime as any).chat.chat({
             threadId: body.threadId || undefined,
             text: llmText,
             images: images.length ? images : undefined,
-            personaId: body.personaId || 'companion',
+            personaId: body.personaId || undefined,
             model: body.model,
+            dataFlow: body.dataFlow,
+            caller: requestCaller(runtime, req, body.caller),
             maxTokens: Number(body.maxTokens || 1024),
             provider: providerBridge,
           });
           runtime.display?.emitUiEvent?.('pet.bubble', { text: String(out.reply).slice(0, 120), durationMs: 7000 });
-          // 后台节流自动抽取长期记忆（五护栏 propose，推断记忆为 provisional）
+          // 后台节流自动抽取长期记忆：sourceRef 传刚写入用户消息的 Pinned pig:// ObjectRef
+          const extractRef = out.userObjectRef || (runtime as any).chat.getLastMessageRef?.(out.threadId, 'user') || undefined;
           void (runtime as any).memoryExtractor?.maybeAutoExtract?.({
-            threadId: out.threadId, messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
+            threadId: out.threadId,
+            messages: (runtime as any).chat.getThreadMessages(out.threadId, 60),
+            ...(extractRef ? { sourceRef: extractRef } : {}),
           })?.catch?.(() => {});
           sendJson(res, 200, {
             ok: true, mode: images.length ? 'chat_vision' : 'chat', offline: false,
             answer: out.reply, reply: out.reply, threadId: out.threadId, emotionTone: out.emotionTone,
             historyUsed: out.historyUsed, imagesFallback: out.imagesFallback,
+            ...(out.objectRef ? { objectRef: out.objectRef } : {}),
+            ...(out.userObjectRef ? { userObjectRef: out.userObjectRef } : {}),
           });
         } catch (e) {
           const pe = toPigException(e);
@@ -818,6 +913,18 @@ export async function handleUiHttpRequest(
       }
       if (method === 'POST' && pathname === '/v1/approvals/resolve') {
         const body = await readBody(req);
+        if (body.sessionId && !body.taskId) {
+          const decision = String(body.decision || body.userDecision || 'approve_once');
+          const userDecision = decision === 'deny' ? 'deny' : (decision === 'approve_once' ? 'approve_once' : decision);
+          const r = await runtime.agent.resumeAgentTask(String(body.sessionId), {
+            userDecision,
+            ...(body.interruptId ? { interruptId: String(body.interruptId) } : {}),
+            ...(body.permitTicket ? { permitTicket: body.permitTicket } : {}),
+            caller: requestCaller(runtime, req),
+          });
+          sendJson(res, 200, { ok: true, decision, status: r?.status, result: r });
+          return true;
+        }
         const result = await resolveApproval(runtime, body);
         try {
           const tInfo = runtime.workflow.getTask(String(body.taskId || ''));
@@ -950,10 +1057,39 @@ export async function handleUiHttpRequest(
         return true;
       }
       if ((method === 'POST' && pathname === '/v1/search') || (method === 'GET' && pathname === '/v1/search')) {
-        const q = method === 'GET' ? url.searchParams.get('q') || '' : String((await readBody(req)).query || '');
+        const body = method === 'GET' ? {} : await readBody(req);
+        const q = method === 'GET' ? String(url.searchParams.get('q') || url.searchParams.get('query') || '') : String(body.query || body.q || '');
         if (!q) throw new PigException('PIG_INVALID_ARGUMENT', 'query/q required');
-        const sources = method === 'GET' ? undefined : undefined;
-        const out = await (runtime.search as any).search({ query: q, ...(sources ? { sources } : {}), limit: 10 });
+        let sources: string[] | undefined;
+        if (method === 'GET') {
+          const rawSources = [...url.searchParams.getAll('sources'), ...url.searchParams.getAll('source')];
+          if (rawSources.length) sources = rawSources.flatMap(s => s.split(',')).map(s => s.trim()).filter(Boolean);
+        } else if (Array.isArray(body.sources)) {
+          sources = body.sources.map(String).filter(Boolean);
+        } else if (typeof body.sources === 'string' && body.sources.trim()) {
+          sources = body.sources.split(',').map(s => s.trim()).filter(Boolean);
+        }
+        const rawLimit = method === 'GET' ? url.searchParams.get('limit') : body.limit;
+        const limitNum = rawLimit !== undefined && rawLimit !== null && rawLimit !== '' ? Number(rawLimit) : undefined;
+        const limit = limitNum !== undefined && Number.isFinite(limitNum) && limitNum > 0 ? Math.min(100, Math.floor(limitNum)) : undefined;
+        let allowedPurposes: string[] | undefined;
+        const rawPurposes = method === 'GET' ? url.searchParams.get('allowedPurposes') : body.allowedPurposes;
+        if (Array.isArray(rawPurposes)) allowedPurposes = rawPurposes.map(String).filter(Boolean);
+        else if (typeof rawPurposes === 'string' && rawPurposes.trim()) allowedPurposes = rawPurposes.split(',').map(s => s.trim()).filter(Boolean);
+        const queryExpand = method === 'GET'
+          ? (url.searchParams.has('queryExpand') ? url.searchParams.get('queryExpand') !== 'false' && url.searchParams.get('queryExpand') !== '0' : undefined)
+          : (typeof body.queryExpand === 'boolean' ? body.queryExpand : undefined);
+        const requestedCaller = method === 'GET' ? (url.searchParams.get('caller') || undefined) : body.caller;
+        const caller = requestCaller(runtime, req, requestedCaller);
+        if (typeof runtime.search?.setGateway === 'function' && runtime.gateway && runtime.search.gateway !== runtime.gateway) runtime.search.setGateway(runtime.gateway, runtime.capabilities);
+        const out = await (runtime.search as any).search({
+          query: q,
+          ...(sources && sources.length ? { sources } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          caller,
+          ...(allowedPurposes?.length ? { allowedPurposes } : {}),
+          ...(queryExpand !== undefined ? { queryExpand } : {}),
+        });
         sendJson(res, 200, { ok: true, ...out });
         return true;
       }
@@ -964,6 +1100,24 @@ export async function handleUiHttpRequest(
       if (method === 'POST' && pathname === '/v1/agent/delegate') {
         const body = await readBody(req);
         sendJson(res, 200, { ok: true, result: await (runtime.agent as any).delegate(body) });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/agent/resume') {
+        const body = await readBody(req);
+        const sessionId = String(body.sessionId || body.agentSessionId || '');
+        if (!sessionId) throw new PigException('PIG_INVALID_ARGUMENT', 'sessionId required');
+        const userDecision = String(body.userDecision ?? body.decision ?? '').trim();
+        if (!userDecision) throw new PigException('PIG_INVALID_ARGUMENT', '显式 userDecision（approve_once / approve_task / approve_persistent / deny）必填');
+        sendJson(res, 200, {
+          ok: true,
+          result: await (runtime.agent as any).resumeAgentTask(sessionId, {
+            userDecision,
+            ...(body.interruptId !== undefined ? { interruptId: String(body.interruptId) } : {}),
+            ...(body.permitTicket !== undefined ? { permitTicket: body.permitTicket } : {}),
+            ...(body.extraInput !== undefined ? { extraInput: String(body.extraInput) } : {}),
+            caller: requestCaller(runtime, req),
+          }),
+        });
         return true;
       }
       if (method === 'POST' && pathname === '/v1/memory/extract') {
@@ -977,7 +1131,7 @@ export async function handleUiHttpRequest(
       }
       if (method === 'POST' && pathname === '/v1/memory/extract/rollback') {
         const body = await readBody(req);
-        sendJson(res, 200, { ok: true, result: (runtime as any).memoryExtractor.rollbackBatch(String(body.batchId || '')) });
+        sendJson(res, 200, { ok: true, result: await Promise.resolve((runtime as any).memoryExtractor.rollbackBatch(String(body.batchId || ''), body.permissionToken, requestCaller(runtime, req))) });
         return true;
       }
       if (method === 'GET' && pathname === '/v1/remote/tailscale') {
@@ -1024,15 +1178,33 @@ export async function handleUiHttpRequest(
       }
       if (method === 'POST' && pathname === '/v1/evolution/approve') {
         const body = await readBody(req);
+        const loopback = isLoopbackReq(req);
+        const devAuth = (req as any)._pigDeviceAuth;
+        let approvedBy: string;
+        if (loopback && !devAuth) {
+          // loopback 本机管理界面用户操作：允许显式指定审批人，但默认标 user_ui_local（绝不写 user_ui）
+          approvedBy = typeof body.approvedBy === 'string' && body.approvedBy.trim() && body.approvedBy !== 'user_ui'
+            ? body.approvedBy.trim()
+            : 'user_ui_local';
+        } else {
+          const isAdmin = Boolean(devAuth && ((runtime as any).mobileAuth?.hasScope?.(devAuth, 'admin') || devAuth.scopes?.includes('admin')));
+          const hasPermit = Boolean(body.permitTicket || body.approvalTicket);
+          if (!isAdmin && !hasPermit) {
+            throw new PigException('PIG_FORBIDDEN', '非本机请求审批 Evolution 提案需要 admin 权限作用域或有效审批票');
+          }
+          approvedBy = typeof body.approvedBy === 'string' && body.approvedBy.trim() && body.approvedBy !== 'user_ui'
+            ? body.approvedBy.trim()
+            : `admin_device:${devAuth?.deviceId || (req as any)._pigNodeAuth?.nodeId || 'authenticated'}`;
+        }
         const out = await Promise.resolve((runtime.evolution as any).approveAndStage(String(body.proposalId || ''), {
-          approvedBy: body.approvedBy || 'user_ui', autoInstall: Boolean(body.autoInstall), install: body.install,
+          approvedBy, autoInstall: Boolean(body.autoInstall), ...(body.install !== undefined ? { install: body.install } : {}),
         }));
         sendJson(res, 200, { ok: out?.ok !== false, result: out });
         return true;
       }
       if (method === 'POST' && pathname === '/v1/evolution/rollback') {
         const body = await readBody(req);
-        const out = await Promise.resolve((runtime.evolution as any).rollback(body.connectorId || body.proposalId, body.toVersion));
+        const out = await Promise.resolve((runtime.evolution as any).rollback(String(body.connectorId || body.proposalId || '')));
         sendJson(res, 200, { ok: out?.ok !== false, result: out });
         return true;
       }
@@ -1074,12 +1246,22 @@ export async function handleUiHttpRequest(
         return true;
       }
       if (method === 'GET' && pathname === '/v1/camera/support') {
-        sendJson(res, 200, { ok: true, support: (runtime.camera as any).getBackendSupport?.() ?? null, indicator: (runtime.camera as any).getIndicatorState?.() });
+        const camSvc = (runtime.camera as any);
+        sendJson(res, 200, { ok: true, support: camSvc.getBackendSupport?.({ probe: true }) ?? null, indicator: camSvc.getIndicatorState?.() });
+        return true;
+      }
+      if (method === 'POST' && pathname === '/v1/camera/start') {
+        const body = await readBody(req);
+        const camSvc = (runtime.camera as any);
+        const sid = typeof camSvc.startCaptureAuthorized === 'function'
+          ? await camSvc.startCaptureAuthorized({ ...body, source: String(body.source || 'default'), caller: requestCaller(runtime, req) })
+          : camSvc.startCapture({ ...body, source: String(body.source || 'default'), caller: requestCaller(runtime, req) });
+        sendJson(res, 200, { ok: true, sessionId: sid, indicator: camSvc.getIndicatorState?.() });
         return true;
       }
       if (method === 'POST' && pathname === '/v1/camera/capture-once') {
         const body = await readBody(req);
-        sendJson(res, 200, { ok: true, result: await (runtime.camera as any).captureOnce(body) });
+        sendJson(res, 200, { ok: true, result: await (runtime.camera as any).captureOnce({ ...body, caller: requestCaller(runtime, req) }) });
         return true;
       }
       if (method === 'POST' && pathname === '/v1/camera/stop') {
@@ -1090,7 +1272,13 @@ export async function handleUiHttpRequest(
       }
       if (method === 'POST' && pathname === '/v1/camera/snapshot') {
         const body = await readBody(req);
-        sendJson(res, 200, { ok: true, result: await (runtime.camera as any).saveSnapshot(String(body.sessionId || ''), body.namespace || body.dir || 'captures', { authorized: Boolean(body.authorized), fileName: body.fileName, namespace: body.namespace }) });
+        sendJson(res, 200, { ok: true, result: await (runtime.camera as any).saveSnapshot(String(body.sessionId || ''), body.namespace || body.dir || 'captures', {
+          authorized: Boolean(body.authorized),
+          ...(body.fileName !== undefined ? { fileName: body.fileName } : {}),
+          ...(body.namespace !== undefined ? { namespace: body.namespace } : {}),
+          ...(body.local !== undefined ? { local: body.local } : {}),
+          ...(requestDataPrincipal(req) ? { caller: requestDataPrincipal(req) } : {}),
+        }) });
         return true;
       }
       if (method === 'POST' && pathname === '/v1/routines/conflicts') {
@@ -1135,18 +1323,32 @@ export async function handleUiHttpRequest(
         const clean = stripPlaintextSecrets(cfg);
         fs.writeFileSync(cfgFile + '.tmp', JSON.stringify(clean, null, 2), { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(cfgFile + '.tmp', cfgFile);
-        // 让设置项真正作用于运行中的 Core（旧版只写 JSON 文件导致改能源模式/免打扰无效）
+        // 同步更新运行实例 runtime.config 与 Core setter，使设置立即生效
+        if (runtime.config && typeof runtime.config === 'object') {
+          for (const k of allowedTop) if (body[k] !== undefined) (runtime.config as any)[k] = body[k];
+        }
         if (body.energyMode !== undefined) {
           try { await Promise.resolve((runtime.energy as any).setMode(body.energyMode)); } catch { /* ignore */ }
         }
         if (body.quietHours && typeof body.quietHours === 'object' && body.quietHours.start && body.quietHours.end) {
-          try { (runtime.routine as any).quietHours = { start: String(body.quietHours.start), end: String(body.quietHours.end) }; } catch { /* ignore */ }
+          const qh = { start: String(body.quietHours.start), end: String(body.quietHours.end) };
+          try {
+            if (typeof (runtime.routine as any).setQuietHours === 'function') (runtime.routine as any).setQuietHours(qh);
+            else (runtime.routine as any).quietHours = qh;
+          } catch { /* ignore */ }
+          try { (runtime.display as any)?.setQuietHours?.(qh); } catch { /* ignore */ }
         }
         if (typeof body.proactiveEnabled === 'boolean') {
-          try {
-            if (body.proactiveEnabled) (runtime.routine as any).startTimer(5_000);
-            else (runtime.routine as any).stopTimer();
-          } catch { /* ignore */ }
+          try { if (runtime.routine) (runtime.routine as any).proactiveEnabled = body.proactiveEnabled; } catch { /* ignore */ }
+        }
+        if (body.dataFlow !== undefined) {
+          try { (runtime.chat as any)?.setDataFlowDefault?.(typeof body.dataFlow === 'string' ? body.dataFlow : undefined); } catch { /* ignore */ }
+        }
+        if (body.life && typeof body.life === 'object') {
+          try { (runtime.life as any)?.configure?.(body.life); (runtime.routine as any)?.configureLife?.(body.life); } catch { /* ignore */ }
+        }
+        if (body.deployment !== undefined || body.ownedNodesOnly !== undefined) {
+          try { (runtime.provider as any)?.configureRuntimeOptions?.({ deployment: body.deployment, ownedNodesOnly: body.ownedNodesOnly }); } catch { /* ignore */ }
         }
         if (body.ui && typeof body.ui === 'object') {
           const cur = readUiSettings(runtime);
@@ -1157,7 +1359,21 @@ export async function handleUiHttpRequest(
       }
     } catch (err) {
       const pe = toPigException(err);
-      const statusMap: Record<string, number> = { PIG_INVALID_ARGUMENT: 400, PIG_FORBIDDEN: 403, PIG_NOT_FOUND: 404, PIG_CONFLICT: 409 };
+      const statusMap: Record<string, number> = {
+        PIG_INVALID_ARGUMENT: 400,
+        PIG_UNAUTHENTICATED: 401,
+        PIG_FORBIDDEN: 403,
+        PIG_NOT_FOUND: 404,
+        PIG_CONFLICT: 409,
+        PIG_PRECONDITION_FAILED: 409,
+        PIG_LEASE_LOST: 409,
+        PIG_RATE_LIMITED: 429,
+        PIG_RESOURCE_EXHAUSTED: 429,
+        PIG_TIMEOUT: 504,
+        PIG_CAPABILITY_UNAVAILABLE: 503,
+        PIG_ENERGY_CONSTRAINT: 503,
+        PIG_UPSTREAM_ERROR: 502,
+      };
       sendJson(res, statusMap[pe.code] || 500, { ok: false, error: pe.toPigError() });
       return true;
     }

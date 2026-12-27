@@ -141,6 +141,16 @@ export interface ManifestRoot {
   createdByAuthority: string;
   hlc: string;
   signature: string;
+  /** PEM public key that produced `signature` (not part of rootHash formula). */
+  signerPublicKeyPem?: string;
+}
+
+export interface PlacementSyncInfo {
+  versionId: string;
+  nodeId: string;
+  role: string;
+  state: string;
+  updatedAt?: string;
 }
 
 export interface ManifestChange {
@@ -174,6 +184,11 @@ export interface AuthorityTransferCert {
   certSignature: string;
   signedByUserGrant?: string;
   timestamp: string;
+  /** Ed25519 public key (PEM) of the signer that produced certSignature. */
+  signerPublicKeyPem?: string;
+  warning?: string;
+  warnings?: string[];
+  force?: boolean;
 }
 
 export interface PinRecord {
@@ -239,12 +254,35 @@ export interface SearchHit {
   logicalPath?: string;
   title?: string;
   meta?: PigObjectMeta;
+  conflict?: boolean;
+  conflictStatus?: ConflictStatus;
+  conflictWarning?: string;
 }
 
 export interface PolicyLike {
   checkAccess?: (...args: any[]) => any;
   authorize?: (...args: any[]) => Promise<any> | any;
 }
+
+export type AuthorizeSyncFn = (
+  caller: string,
+  action: string,
+  namespace: string,
+  objectId?: string,
+) => boolean | Promise<boolean>;
+
+export type FetchReplicaBlobFn = (ctx: {
+  versionId: string;
+  sha256Hex: string;
+  namespace?: string;
+  holders?: Array<{ nodeId: string; role: string; namespace?: string }>;
+}) =>
+  | Promise<Buffer | Uint8Array | string | null | undefined>
+  | Buffer
+  | Uint8Array
+  | string
+  | null
+  | undefined;
 
 export interface DataCoreOptions {
   dir?: string;
@@ -258,11 +296,24 @@ export interface DataCoreOptions {
   eventBus?: { publish?: (...args: any[]) => any };
   emit?: (type: string, payload: unknown) => void;
   embed?: (texts: string[], modelId?: string) => Promise<number[][]> | number[][];
+  embedFn?: (texts: string[], modelId?: string) => Promise<number[][]> | number[][];
+  embeddingModelId?: string;
   defaultRetentionDays?: number;
   /** Require explicit caller on readObject unless opts.caller supplied (default false for backward compat). */
   requireCallerForReads?: boolean;
+  /** Require explicit actor/caller on write paths in addition to defaultPrincipal write ACL. */
+  requireCallerForWrites?: boolean;
+  /** Verify ACL on every readObject (default true unless opts.verifyAcl === false). */
+  verifyAclByDefault?: boolean;
+  /** Keep Pinned backlinks retaining target versions from GC (ADR-0034 default true). */
+  pinRetain?: boolean;
+  recordResolver?: (p: RecordPayloadRef) => unknown;
+  fetchReplicaBlob?: FetchReplicaBlobFn;
+  getAuthHeaders?: (method: string, urlPath: string, bodyObj?: unknown) => Record<string, string>;
+  authorizeSync?: AuthorizeSyncFn;
+  requireSyncAuth?: boolean;
   /** Reject or isolate createObject on nodes that are not the namespace authoritative node (default false). */
   enforceNamespaceAuthority?: boolean;
-  /** Behavior for non-authority createObject when enforceNamespaceAuthority is enabled (default 'reject'). */
-  nonAuthorityWriteMode?: 'reject' | 'unreplicated_branch';
+  /** Behavior for non-authority writes on namespaces with another authoritativeNodeId (default local-first pending queue). */
+  nonAuthorityWriteMode?: 'reject' | 'unreplicated_branch' | 'pending_branch';
 }

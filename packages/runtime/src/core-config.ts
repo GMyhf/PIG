@@ -103,6 +103,7 @@ function getWrapperState(runtime: any): WrapperState {
         const next = { ...(input || {}) };
         if (next.allowLlm === undefined && cfg.defaultAllowLlm !== undefined) next.allowLlm = cfg.defaultAllowLlm;
         const res = await orig.decomposeTask.call(this, next);
+        try { (analysis as any).lastComputeProfile = res?.computeProfile ?? null; (analysis as any).__lastDecomposeResult = res ?? null; } catch { /* ignore */ }
         const maxSteps = Number(cfg.maxDecomposeSteps);
         if (res && Array.isArray(res.steps) && Number.isFinite(maxSteps) && maxSteps >= 1 && res.steps.length > maxSteps) {
           const sliced = res.steps.slice(0, Math.floor(maxSteps));
@@ -117,13 +118,15 @@ function getWrapperState(runtime: any): WrapperState {
     }
     if (typeof analysis.analyzeRequirement === 'function') {
       orig.analyzeRequirement = analysis.analyzeRequirement;
-      analysis.analyzeRequirement = function (this: any, text: string, opts?: any) {
+      analysis.analyzeRequirement = async function (this: any, text: string, opts?: any) {
         const cfg = state.values.get('analysis') || {};
         const nextOpts = { ...(opts || {}) };
         if (nextOpts.preferLocalOnly === undefined && cfg.preferLocalOnlyDefault !== undefined) {
           nextOpts.preferLocalOnly = cfg.preferLocalOnlyDefault;
         }
-        return orig.analyzeRequirement.call(this, text, nextOpts);
+        const res = await orig.analyzeRequirement.call(this, text, nextOpts);
+        try { (analysis as any).lastComputeProfile = res ?? null; } catch { /* ignore */ }
+        return res;
       };
     }
   }
@@ -189,6 +192,24 @@ function getWrapperState(runtime: any): WrapperState {
         return orig.runSafeGC.call(this, next);
       };
     }
+  }
+
+  // 主链 SearchCore.search 未显式传 limit 时也应用 data.defaultSearchLimit（不被下游显式默认 limit 短路）
+  const search = runtime?.search;
+  if (search && typeof search.search === 'function') {
+    orig.searchSearch = search.search;
+    search.search = function (this: any, queryOrOpts: any, opts?: any) {
+      const cfg = state.values.get('data') || {};
+      const defLimit = cfg.defaultSearchLimit;
+      if (typeof queryOrOpts === 'object' && queryOrOpts !== null && !Array.isArray(queryOrOpts)) {
+        const next = { ...queryOrOpts };
+        if (next.limit === undefined && defLimit !== undefined) next.limit = defLimit;
+        return orig.searchSearch.call(this, next, opts);
+      }
+      const nextOpts = { ...(opts || {}) };
+      if (nextOpts.limit === undefined && defLimit !== undefined) nextOpts.limit = defLimit;
+      return orig.searchSearch.call(this, queryOrOpts, nextOpts);
+    };
   }
 
   // ---- Pet: 气泡默认时长与动作默认速度 ----
@@ -386,12 +407,12 @@ export class CoreConfigService {
     return [];
   }
 
-  private applyCore(coreId: string, values: Record<string, any>): void {
+  private applyCore(coreId: string, values: Record<string, any>, explicitOverride?: Set<string>): void {
     const spec = this.specs.get(coreId);
     if (!spec) throw new Error(`未知 coreId: ${coreId}`);
     const state = getWrapperState(this.runtime);
     state.values.set(coreId, { ...values });
-    spec.apply(values, this.runtime, this.explicitKeys.get(coreId) || new Set());
+    spec.apply(values, this.runtime, explicitOverride ?? (this.explicitKeys.get(coreId) || new Set()));
   }
 
   list(): CoreConfigGroup[] {
@@ -442,7 +463,12 @@ export class CoreConfigService {
     if (errors.length > 0) return { ok: false, values: current, applied: false, errors };
 
     const prevPersisted = this.persisted[coreId];
-    this.persisted[coreId] = { ...merged };
+    const prevExplicit = this.explicitKeys.get(coreId);
+    const prevValues = this.valuesByCore.get(coreId);
+    // 只持久化用户显式设置过的键，避免把硬编码默认 defaultMode/quietHours 写盘后下次启动覆盖实例真实状态
+    const toPersist: Record<string, any> = {};
+    for (const k of nextExplicit) toPersist[k] = merged[k];
+    this.persisted[coreId] = toPersist;
     try {
       this.atomicWrite();
     } catch (err: any) {
@@ -457,7 +483,12 @@ export class CoreConfigService {
       this.applyCore(coreId, merged);
       return { ok: true, values: { ...merged }, applied: true };
     } catch (err: any) {
-      return { ok: true, values: { ...merged }, applied: false, errors: [`配置已保存但应用异常: ${String(err?.message || err)}`] };
+      // apply 抛错：回滚内存与磁盘持久化状态，返回 ok:false / applied:false
+      if (prevValues !== undefined) this.valuesByCore.set(coreId, prevValues); else this.valuesByCore.delete(coreId);
+      if (prevExplicit !== undefined) this.explicitKeys.set(coreId, prevExplicit); else this.explicitKeys.delete(coreId);
+      if (prevPersisted === undefined) delete this.persisted[coreId]; else this.persisted[coreId] = prevPersisted;
+      try { this.atomicWrite(); } catch { /* best effort */ }
+      return { ok: false, values: { ...current }, applied: false, errors: [`配置应用异常: ${String(err?.message || err)}`] };
     }
   }
 
@@ -465,11 +496,11 @@ export class CoreConfigService {
     const spec = this.specs.get(coreId);
     if (!spec) return { ok: false, values: {} };
     const defaults = this.defaultsFor(coreId);
-    this.persisted[coreId] = { ...defaults };
+    delete this.persisted[coreId];
     try { this.atomicWrite(); } catch { /* keep applying in memory */ }
     this.valuesByCore.set(coreId, defaults);
-    this.explicitKeys.set(coreId, new Set(spec.fields.map((f) => f.key)));
-    try { this.applyCore(coreId, defaults); } catch { /* best effort */ }
+    this.explicitKeys.set(coreId, new Set());
+    try { this.applyCore(coreId, defaults, new Set(spec.fields.map((f) => f.key))); } catch { /* best effort */ }
     return { ok: true, values: { ...defaults } };
   }
 
@@ -552,13 +583,14 @@ export class CoreConfigService {
         fields: [
           numField('defaultHistoryLimit', '默认历史消息数', 12, 4, 40, '对话默认携带的最近历史消息条数（原默认 12）'),
           numField('memoryRecallLimit', '记忆召回条数', 3, 0, 20, '每轮对话召回长期记忆的最大条数（原默认 3）'),
-          numField('extractEveryMessages', '记忆提取间隔', 16, 1, 200, '每积累多少条消息触发一次记忆提取（原默认 16）'),
+          numField('extractEveryMessages', '记忆提取间隔', Number(rt?.chat?.extractEveryMessages ?? 16), 1, 200, '每积累多少条消息触发一次记忆提取（同步写入 ChatCore 与 MemoryExtractor.minNewMessages）'),
         ],
         apply: (v, r) => {
           if (!r?.chat) return;
           r.chat.defaultHistoryLimit = Number(v.defaultHistoryLimit);
           r.chat.memoryRecallLimit = Number(v.memoryRecallLimit);
           r.chat.extractEveryMessages = Number(v.extractEveryMessages);
+          if (r.memoryExtractor) r.memoryExtractor.minNewMessages = Number(v.extractEveryMessages);
         },
       },
       {
@@ -582,9 +614,9 @@ export class CoreConfigService {
         label: 'Energy Core · 能源账本',
         description: '电池保护储备比例、默认满充容量与能源模式，直接作用于 EnergyCore 预算账本。',
         fields: [
-          numField('reservePercent', '电池保护储备比例', 0.2, 0.05, 0.8, '预算账本中保留的电池容量比例 reservePercent（原默认 0.2）'),
-          numField('defaultFullCapacityWh', '默认满充容量(Wh)', 60, 5, 500, '无实测容量快照时使用的默认满充容量 defaultFullCapacityWh（原默认 60Wh）'),
-          selectField('defaultMode', '能源模式', 'Balanced', ENERGY_MODES.map((m) => ({ value: m, label: m })), '切换能源模式（调用 energy.setMode 持久化生效）'),
+          numField('reservePercent', '电池保护储备比例', Number(rt?.energy?.reservePercent ?? 0.2), 0.05, 0.8, '预算账本中保留的电池容量比例 reservePercent'),
+          numField('defaultFullCapacityWh', '默认满充容量(Wh)', Number(rt?.energy?.defaultFullCapacityWh ?? 60), 5, 500, '无实测容量快照时使用的默认满充容量 defaultFullCapacityWh'),
+          selectField('defaultMode', '能源模式', String(rt?.energy?.getMode?.() ?? 'Balanced'), ENERGY_MODES.map((m) => ({ value: m, label: m })), '切换能源模式（仅用户显式设置 defaultMode 时经 energy.setMode 持久化；默认跟随当前实例模式）'),
         ],
         apply: (v, r, explicit) => {
           if (!r?.energy) return;
@@ -605,7 +637,7 @@ export class CoreConfigService {
         description: '默认租约 TTL、步骤默认超时与默认重试次数，经 WorkflowEngine.configure 生效。',
         fields: [
           numField('defaultLeaseTtlMs', '默认租约 TTL(ms)', 90000, 10000, 3600000, 'claimLease / renewLease 未传 ttlMs 时的默认租约时长（原默认 90000ms）'),
-          numField('defaultStepTimeoutMs', '默认步骤超时(ms)', 0, 0, 600000, '步骤未声明 timeoutMs 时的默认超时；0 表示不额外限时（与原行为一致）'),
+          numField('defaultStepTimeoutMs', '默认步骤超时(ms)', 60000, 0, 600000, '步骤未声明 timeoutMs 时的默认超时（默认 60000ms=60s，与 WorkflowEngine 一致；0 表示不额外限时）'),
           numField('maxStepAttempts', '默认最大尝试次数', 2, 1, 10, '步骤未声明 retry.maxAttempts 时的最大尝试次数（原默认 2）'),
         ],
         apply: (v, r) => {
@@ -785,8 +817,8 @@ export class CoreConfigService {
         label: 'Display Core · 投送与收件箱',
         description: '通知免打扰时段与活跃屏幕列表，直接写入 DisplayCore 公开属性。',
         fields: [
-          strField('quietStart', '展示免打扰开始', '23:00', '写入 display.quietHours.start（HH:mm）', 'HH:mm'),
-          strField('quietEnd', '展示免打扰结束', '08:00', '写入 display.quietHours.end（HH:mm）', 'HH:mm'),
+          strField('quietStart', '展示免打扰开始', String(rt?.display?.quietHours?.start ?? '23:00'), '写入 display.quietHours.start（HH:mm）', 'HH:mm'),
+          strField('quietEnd', '展示免打扰结束', String(rt?.display?.quietHours?.end ?? '08:00'), '写入 display.quietHours.end（HH:mm）', 'HH:mm'),
           strField('activeScreensCsv', '活跃屏幕列表(逗号分隔)', '', '写入 display.activeScreens 的屏幕 ID 列表，逗号分隔，留空为 []'),
         ],
         apply: (v, r) => {
@@ -804,13 +836,14 @@ export class CoreConfigService {
         label: 'Pet Core · 桌宠交互',
         description: '硬件运动授权开关、气泡默认时长与动作默认速度，直接作用于 PetOrchestrator。',
         fields: [
-          boolField('hardwareAuthorized', '硬件运动已授权(无 Policy 时)', false, '在无 policy.authorize 环境下的硬件运动授权开关 hardwareAuthorized（原默认 false）'),
+          boolField('hardwareAuthorized', '硬件运动已授权', Boolean(rt?.pet?.hardwareAuthorized ?? false), '硬件运动授权开关 hardwareAuthorized（同步写入 PetOrchestrator 与 CameraManager 实例字段供联动读取）'),
           numField('defaultBubbleDurationMs', '气泡默认时长(ms)', 4000, 500, 60000, 'pet.bubble 未传 durationMs 时的默认显示毫秒数（原默认 4000）'),
           numField('defaultMotionSpeed', '动作默认速度', 0.4, 0.05, 0.6, 'playMotion 未传 speed 时的默认速度系数，硬上限 0.6（原默认 0.4）'),
         ],
         apply: (v, r) => {
           if (!r?.pet) return;
           r.pet.hardwareAuthorized = Boolean(v.hardwareAuthorized);
+          if (r.camera) r.camera.hardwareAuthorized = Boolean(v.hardwareAuthorized);
         },
       },
       {
@@ -835,11 +868,12 @@ export class CoreConfigService {
           numField('riskLowMax', '低风险分数上限', 300, 50, 500, 'assessRisk 风险分 lowMax 阈值（原默认 300）'),
           numField('riskHighMax', '高风险分数上限', 650, 500, 1000, 'assessRisk 风险分 highMax 阈值（原默认 650，须大于 lowMax）'),
           numField('permitDefaultTtlMinutes', '执行票默认有效期(分钟)', 5, 1, 1440, 'issuePermit 未传 ttlMs 时的默认有效期分钟数（原默认 5 分钟）'),
+          boolField('allowRemoteExternalAdapters', '允许非回环外部适配器', Boolean(rt?.config?.allowRemoteExternalAdapters ?? false), '写入 runtime.config.allowRemoteExternalAdapters；开启后非回环 /mcp、/a2a 等仍需 admin Bearer（默认关闭）'),
         ],
         apply: (v, r) => {
           const p = r?.policy;
-          if (!p) return;
-          p.thresholds = { ...(p.thresholds || {}), lowMax: Number(v.riskLowMax), highMax: Number(v.riskHighMax) };
+          if (p) p.thresholds = { ...(p.thresholds || {}), lowMax: Number(v.riskLowMax), highMax: Number(v.riskHighMax) };
+          if (r?.config) r.config.allowRemoteExternalAdapters = Boolean(v.allowRemoteExternalAdapters);
         },
       },
       {
