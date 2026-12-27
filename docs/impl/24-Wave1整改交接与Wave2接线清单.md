@@ -87,3 +87,18 @@
   - 能力注册冲突保护：非本插件已有同名能力拒绝（`PIG_CAPABILITY_CONFLICT`），disable/teardown 只注销 `pluginId` 匹配记录。`version` 严格校验、未批安装写 `.pending/<version>` 不改现役目录、批准后 `approvePendingInstall` 或 `enable({approvePending:true})`、版本 ≤3。
 - **打包注意**：`plugin-host-child.mjs` 需同时复制到 `packages/runtime/dist/` 与绿色包/`dist-bundle` 的 `cli.mjs` 同级目录；若 `plugin-ecosystem` 的 `resolvePluginHostChildScript` 未查 `dist-bundle` 同级路径，S2 打包时补上同级回退。
 - **HTTP `/v1/plugins/install` 安全收口**（非 P2 范围，主代理在 integration 直接处理）：客户端 body 自报 `approvedBy` 不应直接等价于人批权限差集；非回环 approvePending 需 admin/本机确认。
+
+## W2-EV `fix/w2-ev`（commit 3a9a75c，已合入 integration）—— 合并 R1 后由主代理/R1 做最终接线
+### EventBus（`packages/events`）
+- Inbox 改为 pending → 成功才 delivered，失败退避重试（默认 3 次）进 `event_dlq`；提供 `recoverPendingDeliveries()`（启动后调用）、`retryInbox`、`withInboxTx(consumerId,eventId,fn)`（业务写与 delivered 同事务）。`onIngest` 失败返回 `{ok:false, deliveredEventIds:[], failedEventIds}`（HTTP `/v1/events:ingest` 若全失败可返 503，主代理查 http-server 当前实现决定是否补）。
+- Outbox：`getRequestHeaders?: (url, bodyObj) => Record<string,string>|Promise<...>`（`url` 是完整 `<base>/v1/events:ingest`；接 `signRequestHeaders(this.remote, new URL(url).pathname, bodyObj, {method:'POST'})`），`defaultTargetUrls` / `topicTargets` / `targetResolver` / `enqueueRemote`。`listDlq(opts)` / `replayDlq(idOrFilter)`、`getMissingRanges` / `getPublishedRange(source,from,to)`（可用于服务端 `/v1/events:missing` 补洞路由）。`outboxTimeoutMs` 默认 10s 防卡单飞锁。
+### L2 H2RpcServer（`startL2RpcServer` 中接线，`packages/protocol`）
+- 非 loopback 明文 h2c 默认拒绝启动（除非显式 `allowPlaintextH2C:true`）；建议提供 `tls:{key,cert}` 或配置 `allowPlaintextH2C:true` + 强制签名验签。
+- 推荐传入（精确签名）：
+  - `verifyRequest: (req) => verifySignedHeaders(this.remote, req.headers, req.method, req.pathname, req.rawBody ?? '', { required: !req.isLoopback })`（`req` 含 `headers, method, pathname, rawBody, isLoopback`；注意 `pathname` 不含 query）。
+  - `requireAuth` 默认非回环 true / loopback false（不要硬传 true 以免破坏 loopback 旧测试）。
+  - `handler: (method, payload, ctx) => ...`：`ctx` 含 `{ signal, authenticatedNodeId, callerNodeId }`——用 `ctx.authenticatedNodeId` 覆盖 caller 防伪造，把 `ctx.signal` 传给 `gateway.invoke` opts.signal（支持取消），并透传 `idempotencyKey/fencingToken/taskId/attemptId`。旧 envelope 字段也在 ctx 上。
+  - `streamSource: { subscribe: (streamId, lastSeq, emit, opts) => workflow.subscribeStream(...), getSnapshot }`：把 `streamId`（格式 `${taskId}:${attemptId}`）解析成 taskId 并映射 lastSeq 调 `workflow.subscribeStream`（读 `workflow.subscribeStream` 实际参数签名对接），使 H2 SSE 直连真实 Workflow 流；`PIG_RESYNC_REQUIRED` 会自动转 SSE 错误帧。
+  - `onCancel: (taskId, info) => this.workflow.cancel(taskId, { reason: info?.reason || 'l2_remote_cancel' })`、`registerRpc('task.resumeStream', ...)` 或 `onResumeStream`。
+  - `onIngestEvents: (events, opts) => this.events.ingestRemoteAsync(events, opts?.authenticatedNodeId ? 'node:'+opts.authenticatedNodeId : undefined)`（`ingestRemoteAsync` 明确返回 Promise）。
+- 出站 `H2RpcClient`（`capability.ts` invokeRemote 的 h2 分支也可由主代理补）：`getAuthHeaders: (method, path, bodyObj) => signRequestHeaders(this.remote, path, bodyObj, { method })`（`path` 是不含 query 的 pathname），`tls:{ca}`，`rpc(method,payload,{ signal: opts.signal, idempotencyKey, fencingToken })`（`capability.ts` 归主代理后续小改透传 signal/签名给 H2RpcClient——EV 分支时 capability 是 W1-2 版，主代理合并后检查 capability.ts 的 H2RpcClient 构造处是否已带 `getAuthHeaders`/`tls`）。
