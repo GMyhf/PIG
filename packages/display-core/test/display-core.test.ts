@@ -69,7 +69,9 @@ describe('DisplayCore', () => {
       now: quietNow,
     });
     expect(emergencyCard.status).toBe('delivered_popup');
-    expect(emergencyCard.osNotification).toBe(true);
+    expect(emergencyCard.osNotification).toBe(false);
+    expect(emergencyCard.osNotificationRequested).toBe(true);
+    expect(emergencyCard.deliveredChannel).toBe('ui_popup');
     expect(d1.getUiEventLog(50).filter((e) => e.type === 'notification.popup').length).toBe(1);
     expect(busEvents.some((e) => e.type === 'ai.pig.display.notification')).toBe(true);
 
@@ -89,7 +91,8 @@ describe('DisplayCore', () => {
       now: dayNow,
     });
     expect(dayCard.status).toBe('delivered_popup');
-    expect(dayCard.osNotification).toBe(true);
+    expect(dayCard.osNotification).toBe(false);
+    expect(dayCard.osNotificationRequested).toBe(true);
     expect(d2.getUiEventLog(50).filter((e) => e.type === 'notification.popup').length).toBe(2);
   });
 

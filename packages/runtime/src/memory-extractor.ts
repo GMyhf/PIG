@@ -43,6 +43,7 @@ export interface MemoryExtractorOptions {
   minIntervalMs?: number;       // 默认 5 分钟
   now?: () => number;           // 可注入时钟，便于测试与回放
   maxFactsPerBatch?: number;    // 单批上限，默认 20，防模型失控刷库
+  dataFlow?: string;            // 可选数据流标签传给 LLM（如 owned_nodes_only）
 }
 
 export interface ExtractFromMessagesResult {
@@ -68,6 +69,7 @@ export class MemoryExtractor {
   private readonly minIntervalMs: number;
   private readonly nowFn: () => number;
   private readonly maxFactsPerBatch: number;
+  private readonly dataFlow?: string;
   private readonly threadState = new Map<string, ThreadThrottleState>();
 
   constructor(opts: MemoryExtractorOptions) {
@@ -81,6 +83,7 @@ export class MemoryExtractor {
     this.minIntervalMs = opts.minIntervalMs ?? 5 * 60 * 1000;
     this.nowFn = opts.now ?? (() => Date.now());
     this.maxFactsPerBatch = opts.maxFactsPerBatch ?? 20;
+    this.dataFlow = opts.dataFlow;
   }
 
   private isBlacklisted(body: string, kind?: string, predicate?: string): boolean {
@@ -120,7 +123,7 @@ export class MemoryExtractor {
 
   async extractFromMessages(
     messages: Array<{ role: string; content: string }>,
-    opts?: { sourceRef?: string; episodeId?: string },
+    opts?: { sourceRef?: string; episodeId?: string; messageRange?: Record<string, unknown> },
   ): Promise<ExtractFromMessagesResult> {
     const batchId = `batch_me_${crypto.randomBytes(8).toString('hex')}`;
     if (!this.provider || typeof this.provider.complete !== 'function') {
@@ -146,6 +149,7 @@ export class MemoryExtractor {
         ],
         maxTokens: 1200,
         temperature: 0.1,
+        ...(this.dataFlow !== undefined ? { dataFlow: this.dataFlow } : {}),
       });
     } catch (err: any) {
       return { skipped: true, reason: `provider_error:${err?.code ?? err?.message ?? 'unknown'}`, proposed: [], skippedCount: 0, batchId, items: [] };
@@ -187,6 +191,7 @@ export class MemoryExtractor {
                 }
               : {}),
             episodeId,
+            ...(opts?.messageRange ? { messageRange: opts.messageRange } : {}),
             guardrail: 'ADR-0005',
           },
           attrs: {
@@ -241,11 +246,11 @@ export class MemoryExtractor {
   }
 
   /** 按批次一键回滚本提取器写入（或强化）的记忆变更，直接委托 MemoryCore.rollbackBatch。 */
-  rollbackBatch(batchId: string): unknown {
+  rollbackBatch(batchId: string, permissionToken?: string | Record<string, unknown>, actorContext?: unknown): unknown {
     if (typeof this.memory.rollbackBatch !== 'function') {
       throw new Error('injected memory service does not support rollbackBatch');
     }
-    return this.memory.rollbackBatch(batchId);
+    return this.memory.rollbackBatch(batchId, permissionToken, actorContext);
   }
 
   /**
@@ -254,7 +259,7 @@ export class MemoryExtractor {
    */
   async maybeAutoExtract(input: {
     threadId: string;
-    messages: Array<{ role: string; content: string; messageId?: string }>;
+    messages: Array<{ role: string; content: string; messageId?: string; objectRef?: string | null }>;
     sourceRef?: string;
     minNewMessages?: number;
     minIntervalMs?: number;
@@ -294,9 +299,25 @@ export class MemoryExtractor {
 
     this.threadState.set(threadId, { lastExtractedAt: now, lastProcessedKey: lastKey, running: true });
     try {
+      let effectiveSourceRef = input.sourceRef && input.sourceRef.startsWith('pig://') ? input.sourceRef : undefined;
+      if (!effectiveSourceRef) {
+        const withRef = newUa.filter((m: any) => typeof m.objectRef === 'string' && m.objectRef.startsWith('pig://'));
+        if (withRef.length) effectiveSourceRef = String((withRef[withRef.length - 1] as any).objectRef);
+      }
+      const userIds = newUa.filter(m => m.role === 'user').map(m => m.messageId).filter(Boolean);
+      const assistantIds = newUa.filter(m => m.role === 'assistant').map(m => m.messageId).filter(Boolean);
       const res = await this.extractFromMessages(
         newUa.map(m => ({ role: m.role, content: m.content })),
-        { sourceRef: input.sourceRef ?? threadId, episodeId: `ep_auto_${threadId}_${now}` },
+        {
+          sourceRef: effectiveSourceRef ?? input.sourceRef ?? threadId,
+          episodeId: `ep_auto_${threadId}_${now}`,
+          messageRange: {
+            messageCount: newUa.length,
+            ...(userIds[0] ? { firstUserMessageId: userIds[0] } : {}),
+            ...(userIds.length ? { lastUserMessageId: userIds[userIds.length - 1] } : {}),
+            ...(assistantIds.length ? { lastAssistantMessageId: assistantIds[assistantIds.length - 1] } : {}),
+          },
+        },
       );
       const state = this.threadState.get(threadId)!;
       state.running = false;

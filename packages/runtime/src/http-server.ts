@@ -367,43 +367,90 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         const authedCaller = nodeId
           ? makeNodeCaller(nodeId)
           : (devAuth ? makeDeviceCaller(devAuth) : (isLoopback ? body.caller : undefined));
+        const headerIdem = req.headers['idempotency-key'];
         const result = await runtime.gateway.invoke(body.capabilityId, body.input ?? {}, {
           targetNodeId: body.targetNodeId,
           caller: authedCaller,
           timeoutMs: body.timeoutMs,
           permitTicket: body.permitTicket,
+          idempotencyKey: body.idempotencyKey ?? (Array.isArray(headerIdem) ? headerIdem[0] : headerIdem),
+          fencingToken: body.fencingToken,
+          riskClass: body.riskClass,
+          taskId: body.taskId,
+          attemptId: body.attemptId,
           signal: undefined,
         });
+        if (result && typeof result === 'object') {
+          const rObj = result as Record<string, any>;
+          if (rObj.decision === 'require_approval' || rObj.status === 'require_approval') {
+            sendJson(res, 200, {
+              ok: false,
+              result,
+              details: rObj.details ?? rObj,
+              ...(rObj.permissionRequest || rObj.details?.permissionRequest ? { permissionRequest: rObj.permissionRequest ?? rObj.details.permissionRequest } : {}),
+            });
+            return;
+          }
+        }
         sendJson(res, 200, { ok: true, result: result ?? null });
         return;
       }
 
-      // Memory
+      // Memory — caller 一律绑定服务端认证主体，不信任非本机自报 verifiedUserStated/sourceKind
+      const httpCaller = verifiedNodeId || (req as any)._pigNodeAuth?.nodeId
+        ? makeNodeCaller(verifiedNodeId || (req as any)._pigNodeAuth.nodeId)
+        : ((req as any)._pigDeviceAuth
+          ? makeDeviceCaller((req as any)._pigDeviceAuth)
+          : { type: 'user', principalType: 'user', id: 'local-user', principalId: 'local-user', isLocal: true, isLocalUser: true });
+      const localUserUiChannel = isLoopback && !verifiedNodeId && !(req as any)._pigNodeAuth && !(req as any)._pigDeviceAuth;
+
       if (method === 'POST' && pathname === '/v1/memory/propose') {
         const body = await readJsonBody(req);
+        const { verifiedUserStated: _untrustedVus, permissionToken, caller: bodyCaller, ...restBody } = body;
+        const rawKind = localUserUiChannel
+          ? (restBody.sourceKind ?? 'user_stated')
+          : (restBody.sourceKind && restBody.sourceKind !== 'user_stated' ? restBody.sourceKind : 'tool_derived');
         const candidate = {
-          sourceKind: 'user_stated',
-          subject: { type: 'user', id: 'user_local' },
-          ...body,
+          ...restBody,
+          sourceKind: rawKind,
+          subject: restBody.subject ?? { type: 'user', id: 'user_local' },
         };
-        const out = await runtime.memory.propose(candidate as any);
+        const ctx: Record<string, any> = {
+          caller: localUserUiChannel && bodyCaller ? bodyCaller : httpCaller,
+          actorContext: localUserUiChannel && bodyCaller ? bodyCaller : httpCaller,
+          ...(localUserUiChannel && rawKind === 'user_stated' ? { verifiedUserStated: true } : {}),
+          ...(body.sessionId ? { sessionId: String(body.sessionId) } : {}),
+          ...(body.batchId ? { batchId: String(body.batchId) } : {}),
+          ...(body.episodeId ? { episodeId: String(body.episodeId) } : {}),
+        };
+        const out = await runtime.memory.propose(candidate as any, ctx, permissionToken);
         sendJson(res, 200, out);
         return;
       }
       if (method === 'POST' && pathname === '/v1/memory/query') {
         const body = await readJsonBody(req);
-        const out = await runtime.memory.query(body);
+        const { aclCheck: _ac, ...restQuery } = body;
+        const queryCaller = !isLoopback || (req as any)._pigDeviceAuth || (req as any)._pigNodeAuth
+          ? httpCaller
+          : (body.caller ?? httpCaller);
+        const out = await runtime.memory.query({ ...restQuery, caller: queryCaller });
         sendJson(res, 200, out);
         return;
       }
       if (method === 'POST' && pathname === '/v1/memory/feedback') {
         const body = await readJsonBody(req);
-        sendJson(res, 200, await runtime.memory.feedback(body as any));
+        const { permissionToken, actorContext: _untrustedAc, ...fbInput } = body;
+        const actor = localUserUiChannel && body.caller ? body.caller : httpCaller;
+        const { caller: _bc, ...cleanFb } = fbInput;
+        sendJson(res, 200, await runtime.memory.feedback(cleanFb as any, actor, permissionToken));
         return;
       }
       if (method === 'POST' && pathname === '/v1/memory/graph') {
         const body = await readJsonBody(req);
-        sendJson(res, 200, await Promise.resolve(runtime.memory.graphQuery(body as any)));
+        const graphCaller = !isLoopback || (req as any)._pigDeviceAuth || (req as any)._pigNodeAuth
+          ? httpCaller
+          : (body.caller ?? httpCaller);
+        sendJson(res, 200, await Promise.resolve(runtime.memory.graphQuery({ ...body, caller: graphCaller } as any)));
         return;
       }
 
@@ -671,6 +718,33 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         return;
       }
 
+      // Uncertain side-effect manual reconciliation (W1-8 reconcileUncertainStep)
+      if (method === 'POST' && (pathname === '/v1/workflow/reconcile-uncertain' || /^\/v1\/tasks\/([^/]+)\/reconcile-step$/.test(pathname))) {
+        const body = await readJsonBody(req);
+        const m = pathname.match(/^\/v1\/tasks\/([^/]+)\/reconcile-step$/);
+        const taskId = m ? decodeURIComponent(m[1]!) : String(body.taskId || '');
+        if (!taskId) throw new PigException('PIG_INVALID_ARGUMENT', 'taskId required');
+        const stepIndex = Number(body.stepIndex ?? body.step_index);
+        if (!Number.isInteger(stepIndex) || stepIndex < 0) throw new PigException('PIG_INVALID_ARGUMENT', 'non-negative integer stepIndex required');
+        const rawRes = body.resolution ?? body.decision ?? body.action ?? body.status;
+        const resolution: Record<string, any> = typeof rawRes === 'string'
+          ? { decision: rawRes }
+          : { ...(rawRes && typeof rawRes === 'object' ? rawRes as Record<string, unknown> : {}), ...(body.output !== undefined ? { output: body.output } : {}), ...(body.resume !== undefined ? { resume: body.resume } : {}) };
+        if (!resolution.decision && !resolution.action && !resolution.userDecision && !resolution.status) {
+          throw new PigException('PIG_INVALID_ARGUMENT', 'resolution/decision required (succeeded | retry | failed)');
+        }
+        resolution.caller = verifiedNodeId || (req as any)._pigNodeAuth?.nodeId
+          ? makeNodeCaller(verifiedNodeId || (req as any)._pigNodeAuth.nodeId)
+          : ((req as any)._pigDeviceAuth ? makeDeviceCaller((req as any)._pigDeviceAuth) : undefined);
+        const wf = runtime.workflow as any;
+        if (typeof wf.reconcileUncertainStep !== 'function') {
+          throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'Workflow 不支持 reconcileUncertainStep');
+        }
+        const result = await wf.reconcileUncertainStep(taskId, stepIndex, resolution);
+        sendJson(res, 200, { ok: true, result, task: runtime.workflow.getTask(taskId) });
+        return;
+      }
+
       const taskMatch = pathname.match(/^\/v1\/tasks\/([^/]+)(?:\/(execute|resume|cancel))?$/);
       if (taskMatch) {
         const taskId = decodeURIComponent(taskMatch[1]);
@@ -750,6 +824,35 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
         sendJson(res, 200, { ok: true, active: runtime.policy.isPanicActive() });
         return;
       }
+      // EventBus DLQ 管理与历史区间补洞（W2-EV 可选方法存在时才开放）
+      if (method === 'GET' && pathname === '/v1/events/dlq') {
+        const evBus = runtime.events as any;
+        if (typeof evBus.listDlq !== 'function') throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'EventBus 不支持 listDlq');
+        const opts: Record<string, unknown> = {};
+        if (url.searchParams.has('limit')) opts.limit = Number(url.searchParams.get('limit'));
+        if (url.searchParams.get('type')) opts.type = url.searchParams.get('type');
+        if (url.searchParams.get('consumerId')) opts.consumerId = url.searchParams.get('consumerId');
+        const rows = await Promise.resolve(evBus.listDlq(opts));
+        sendJson(res, 200, { ok: true, items: Array.isArray(rows) ? rows : (rows?.items ?? []), dlq: Array.isArray(rows) ? rows : (rows?.items ?? rows) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/events/dlq/replay') {
+        const evBus = runtime.events as any;
+        if (typeof evBus.replayDlq !== 'function') throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'EventBus 不支持 replayDlq');
+        const body = await readJsonBody(req);
+        const out = await Promise.resolve(evBus.replayDlq(body));
+        sendJson(res, 200, { ok: out?.ok !== false, result: out });
+        return;
+      }
+      if (method === 'POST' && pathname === '/v1/events:missing') {
+        const evBus = runtime.events as any;
+        if (typeof evBus.getPublishedRange !== 'function') throw new PigException('PIG_CAPABILITY_UNAVAILABLE', 'EventBus 不支持 getPublishedRange');
+        const body = await readJsonBody(req);
+        const rangeRes = await Promise.resolve(evBus.getPublishedRange(String(body.source || ''), Number(body.fromSeq || 0), Number(body.toSeq || 0)));
+        const events = Array.isArray(rangeRes) ? rangeRes : (Array.isArray(rangeRes?.events) ? rangeRes.events : []);
+        sendJson(res, 200, { ok: true, events });
+        return;
+      }
       if (method === 'POST' && pathname === '/v1/events:ingest') {
         const body = await readJsonBody(req);
         const devAuthEv = (req as any)._pigDeviceAuth;
@@ -759,7 +862,11 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           : (devAuthEv?.deviceId
             ? `device:${devAuthEv.deviceId}`
             : (isLoopback ? (body.consumerId ? String(body.consumerId) : undefined) : 'http-remote-ingest'));
-        const out = await Promise.resolve(runtime.events.ingestRemote(body.events ?? [], consumerId));
+        const out: any = await Promise.resolve(runtime.events.ingestRemote(body.events ?? [], consumerId));
+        if (out && out.ok === false && Array.isArray(out.deliveredEventIds) && out.deliveredEventIds.length === 0) {
+          sendJson(res, 503, { ok: false, deliveredEventIds: [], result: out, error: { code: 'PIG_UPSTREAM_ERROR', message: '事件远端入库全部失败', retryable: true } });
+          return;
+        }
         sendJson(res, 200, { ok: true, deliveredEventIds: out.deliveredEventIds, result: out });
         return;
       }
@@ -769,7 +876,13 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       const pig = toPigException(err);
       const status = statusForCode(pig.code);
       if (!res.headersSent) {
-        sendJson(res, status, { ok: false, error: pig.toPigError() });
+        const details = (pig as any).details;
+        sendJson(res, status, {
+          ok: false,
+          error: pig.toPigError(),
+          ...(details !== undefined ? { details } : {}),
+          ...(details?.permissionRequest ? { permissionRequest: details.permissionRequest } : {}),
+        });
       } else if (!res.writableEnded) {
         res.end();
       }

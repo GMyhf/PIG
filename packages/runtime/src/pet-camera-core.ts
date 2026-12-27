@@ -67,8 +67,36 @@ export async function launchAppOnHost(target: string): Promise<{ ok: boolean; pi
   }
 }
 
+const VALID_MOTION_ALIASES: Record<string, string> = {
+  tail_wag: 'wag',
+  shake_tail: 'wag',
+  shake_head: 'shake',
+  nod_head: 'nod',
+  tilt_head: 'tilt',
+  turn_around: 'spin',
+};
+
+export function normalizePetMotionAction(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new PigException('PIG_INVALID_ARGUMENT', '硬件/软件动作 action 必须是语义动作 ID 字符串');
+  }
+  const trimmed = raw.trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9_:-]{0,63}$/.test(trimmed) || trimmed.includes('..')) {
+    throw new PigException('PIG_INVALID_ARGUMENT', `非法语义动作 ID: ${raw}`);
+  }
+  const key = trimmed.toLowerCase();
+  return VALID_MOTION_ALIASES[key] ?? key;
+}
+
+function isPolicyAllowed(d: any): boolean {
+  return d === true || d?.allowed === true || ['policy_allow', 'auto_allow'].includes(d?.decision);
+}
+
 export class SoftwarePetAdapter implements PetAdapter {
+  readonly hardware = false;
+  readonly softwareOnly = true;
   events: PetStateEvent[] = [];
+  userInputQueue: string[] = [];
   state = {
     report: (event: PetStateEvent) => {
       this.events.push(event);
@@ -81,20 +109,30 @@ export class SoftwarePetAdapter implements PetAdapter {
     },
   };
   ui = {
-    floatingInput: (opts?: string | { text?: string }): string | null => {
-      const text = typeof opts === 'string' ? opts : opts?.text ?? '';
+    floatingInput: (opts?: string | { text?: string; prompt?: string }): string | null => {
+      const promptText = typeof opts === 'string' ? opts : (opts?.prompt ?? opts?.text ?? '');
+      const realInput = this.userInputQueue.length > 0 ? this.userInputQueue.shift()! : null;
       this.events.push({
         kind: 'bubble',
-        value: text || 'floatingInput',
-        payload: { floatingInput: true, text },
+        value: promptText || 'floatingInput',
+        payload: { floatingInput: true, prompt: promptText, text: realInput, inputSource: realInput !== null ? 'user_input_queue' : 'ui_prompt' },
         at: new Date().toISOString(),
       });
-      return text || null;
+      return realInput;
     },
   };
   app = {
     launch: (appId: string) => launchAppOnHost(appId),
   };
+
+  pushUserInput(text: string): void {
+    const t = String(text ?? '').trim();
+    if (t) this.userInputQueue.push(t);
+  }
+
+  submitUserInput(text: string): void {
+    this.pushUserInput(text);
+  }
 }
 
 export type VoiceAsrFn = (audioBase64: string, opts?: { sessionId?: string }) => Promise<{ text: string } | string> | { text: string } | string;
@@ -111,6 +149,9 @@ export class PetOrchestrator {
   private asrFn?: VoiceAsrFn;
   private chatFn?: VoiceChatFn;
   private ttsFn?: VoiceTtsFn;
+  private display?: any;
+  private chatCore?: any;
+  private readonly pendingUserInputs: string[] = [];
   private seq = 0;
   events: PetEventRecord[] = [];
 
@@ -121,6 +162,8 @@ export class PetOrchestrator {
     asr?: VoiceAsrFn;
     chat?: VoiceChatFn;
     tts?: VoiceTtsFn;
+    display?: any;
+    chatCore?: any;
   } = {}) {
     this.adapter = opts.adapter || new SoftwarePetAdapter();
     this.policy = opts.policy;
@@ -128,9 +171,24 @@ export class PetOrchestrator {
     this.asrFn = opts.asr;
     this.chatFn = opts.chat;
     this.ttsFn = opts.tts;
+    this.display = opts.display;
+    this.chatCore = opts.chatCore;
   }
 
   setAdapter(adapter: PetAdapter): void { this.adapter = adapter; }
+  setDisplay(display: any): void { this.display = display; }
+  setChatCore(chatCore: any): void { this.chatCore = chatCore; }
+
+  submitUserInput(text: string): { ok: boolean; queued: number } {
+    const t = String(text ?? '').trim();
+    if (t) {
+      const a = this.adapter as any;
+      if (typeof a.pushUserInput === 'function') a.pushUserInput(t);
+      else if (Array.isArray(a.userInputQueue)) a.userInputQueue.push(t);
+      else this.pendingUserInputs.push(t);
+    }
+    return { ok: true, queued: this.pendingUserInputs.length };
+  }
 
   setVoiceHandlers(handlers: { asr?: VoiceAsrFn; chat?: VoiceChatFn; tts?: VoiceTtsFn }): void {
     if (handlers.asr !== undefined) this.asrFn = handlers.asr;
@@ -172,28 +230,66 @@ export class PetOrchestrator {
     await this.adapter.state.report(ev);
   }
 
-  async floatingInput(text: string): Promise<{ ok: boolean; text?: string | null; error?: string }> {
+  async floatingInput(input?: string | { text?: string; prompt?: string; userInput?: string }): Promise<{
+    ok: boolean;
+    text?: string | null;
+    userInput?: string | null;
+    inputSource: string;
+    awaitingUserInput?: boolean;
+    submitted?: boolean;
+    error?: string;
+  }> {
     if (typeof this.adapter.ui?.floatingInput !== 'function') {
-      return { ok: false, error: 'FLOATING_INPUT_UNSUPPORTED' };
+      return { ok: false, inputSource: 'unsupported', error: 'FLOATING_INPUT_UNSUPPORTED' };
     }
-    const result = await this.adapter.ui.floatingInput(text);
+    if (input && typeof input === 'object' && typeof input.userInput === 'string' && input.userInput.trim()) {
+      this.submitUserInput(input.userInput);
+    }
+    const prompt = typeof input === 'string' ? input : (input?.prompt ?? input?.text ?? '');
+    const requestId = `fi_${crypto.randomBytes(5).toString('hex')}`;
+    this.display?.emitUiEvent?.('pet.floating_input.request', { requestId, prompt, ts: new Date().toISOString() });
+    const adapterResult = await this.adapter.ui.floatingInput({ prompt, text: prompt, requestId });
+    let realText: string | null = typeof adapterResult === 'string' && adapterResult.trim() ? adapterResult.trim() : null;
+    if (!realText && this.pendingUserInputs.length > 0) realText = this.pendingUserInputs.shift()!;
+    if (realText && Array.isArray((this.adapter as any).userInputQueue)) {
+      const q = (this.adapter as any).userInputQueue as string[];
+      const qi = q.indexOf(realText);
+      if (qi >= 0) q.splice(qi, 1);
+    }
+    const inputSource = realText !== null ? 'user_input_queue' : 'ui_prompt_awaiting_user';
     const ev: PetStateEvent = {
       kind: 'bubble',
-      value: String(text ?? ''),
+      value: prompt || (realText ?? 'floatingInput'),
       at: new Date().toISOString(),
-      payload: { floatingInput: true, result: result ?? null },
+      payload: { floatingInput: true, prompt, result: realText, inputSource, requestId },
     };
     this.recordEvent(ev);
-    return { ok: true, text: result };
+    return {
+      ok: true,
+      text: realText,
+      userInput: realText,
+      inputSource,
+      awaitingUserInput: realText === null,
+      submitted: realText !== null,
+    };
   }
 
-  async playMotion(cmd: { action: string; speed?: number; force?: number; durationMs?: number; hardware?: boolean }): Promise<{ executed: boolean; speed: number; force: number; reason?: string }> {
+  private isHardwareAdapter(): boolean {
+    const a = this.adapter as any;
+    if (a.hardware === true || a.isHardware === true || a.capabilities?.hardwareMotion === true || a.motion?.hardware === true) return true;
+    if (a instanceof SoftwarePetAdapter || a.softwareOnly === true || a.isSoftware === true) return false;
+    return Boolean(a.constructor && a.constructor !== Object && a.constructor.name !== 'SoftwarePetAdapter' && a.constructor.name !== 'Object');
+  }
+
+  async playMotion(cmd: { action: string; speed?: number; force?: number; durationMs?: number; hardware?: boolean }): Promise<{ executed: boolean; speed: number; force: number; reason?: string; hardware?: boolean }> {
+    const action = normalizePetMotionAction(cmd?.action);
     const speed = Math.max(0, Math.min(0.6, cmd.speed ?? 0.4)); // 限速上限 0.6
     const force = Math.max(0, Math.min(0.5, cmd.force ?? 0.3)); // 限力上限 0.5
-    if (cmd.hardware) {
+    const hardwarePath = Boolean(cmd.hardware) || this.isHardwareAdapter();
+    if (hardwarePath) {
       if (this.policy?.authorize) {
         const d = await this.policy.authorize({ principal: { type: 'agent', id: 'pet-orchestrator' }, action: 'pet.hardware.motion', resource: 'pet', riskClass: 'local_write' });
-        if (!d?.allowed && d?.decision !== 'auto_allow' && d?.decision !== 'policy_allow' && d !== true) {
+        if (!isPolicyAllowed(d)) {
           throw new PigException('PIG_FORBIDDEN', '硬件运动未获 pet.hardware.motion 权限');
         }
       } else if (!this.hardwareAuthorized) {
@@ -201,17 +297,17 @@ export class PetOrchestrator {
       }
     }
     if (this.adapter.motion?.play) {
-      await this.adapter.motion.play({ action: cmd.action, speed, force, durationMs: cmd.durationMs });
+      await this.adapter.motion.play({ action, speed, force, durationMs: cmd.durationMs });
     }
     const ev: PetStateEvent = {
       kind: 'animation',
-      value: cmd.action,
+      value: action,
       ...(cmd.durationMs !== undefined ? { durationMs: cmd.durationMs } : {}),
       at: new Date().toISOString(),
-      payload: { speed, force, hardware: Boolean(cmd.hardware) },
+      payload: { speed, force, hardware: hardwarePath },
     };
     this.recordEvent(ev);
-    return { executed: true, speed, force };
+    return { executed: true, speed, force, hardware: hardwarePath };
   }
 
   async launchApp(appId: string): Promise<{ ok: boolean; error?: string; pid?: number }> {
@@ -285,11 +381,17 @@ export class PetOrchestrator {
     if (!transcript) {
       throw new PigException('PIG_INVALID_ARGUMENT', 'voiceTurn 需要非空 text 或 audioBase64');
     }
-    if (typeof this.chatFn !== 'function') {
+    if (typeof this.chatFn !== 'function' && !this.chatCore) {
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', '语音链 chat 回调未接入（opts.chat），无法生成回复');
     }
-    const chatOut = await this.chatFn(transcript, { ...(sessionId ? { sessionId } : {}) });
-    const reply = (typeof chatOut === 'string' ? chatOut : (chatOut?.text ?? '')).trim();
+    let reply = '';
+    if (typeof this.chatFn === 'function') {
+      const chatOut = await this.chatFn(transcript, { ...(sessionId ? { sessionId, threadId: sessionId } : {}) });
+      reply = (typeof chatOut === 'string' ? chatOut : (chatOut?.text ?? '')).trim();
+    } else {
+      const chatOut = await this.chatCore.chat({ text: transcript, ...(sessionId ? { threadId: sessionId } : {}) });
+      reply = String(chatOut?.reply ?? chatOut?.text ?? '').trim();
+    }
     if (!reply) {
       throw new PigException('PIG_UPSTREAM_ERROR', 'chat 回调返回空回复');
     }
@@ -331,9 +433,57 @@ export interface CameraCaptureBackend {
   stop?(sessionId: string): Promise<void> | void;
 }
 
+function spawnCaptureBuffer(command: string, args: string[], timeoutMs: number, failureLabel: string): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    let settled = false;
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, shell: false });
+    } catch (err: any) {
+      reject(new PigException('PIG_CAPABILITY_UNAVAILABLE', `${failureLabel}: ${err?.message ?? String(err)}`));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let stderrTail = '';
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      fail('抓帧超时');
+    }, timeoutMs);
+    timer.unref?.();
+    const fail = (msg: string): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new PigException('PIG_CAPABILITY_UNAVAILABLE', `${failureLabel}: ${msg}`.slice(0, 500)));
+    };
+    child.stdout?.on('data', (c: Buffer) => {
+      const b = Buffer.from(c);
+      total += b.length;
+      if (total <= 64 * 1024 * 1024) chunks.push(b);
+    });
+    child.stderr?.on('data', (c: Buffer) => {
+      stderrTail = (stderrTail + c.toString('utf8')).slice(-4000);
+    });
+    child.once('error', (err: any) => fail(err?.message ?? String(err)));
+    child.once('close', (code) => {
+      if (settled) return;
+      const out = Buffer.concat(chunks);
+      if (code !== 0 || out.length < 16) {
+        fail(`exit=${code} ${stderrTail}`.trim());
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(out);
+    });
+  });
+}
+
 export class FfmpegCameraBackend implements CameraCaptureBackend {
   readonly name = 'ffmpeg-dshow';
   private timers = new Map<string, NodeJS.Timeout>();
+  private supportCache?: { at: number; value: { supported: boolean; reason?: string } };
   readonly intervalMs: number;
 
   constructor(opts: { intervalMs?: number } = {}) {
@@ -341,11 +491,13 @@ export class FfmpegCameraBackend implements CameraCaptureBackend {
   }
 
   isSupported(): { supported: boolean; reason?: string } {
+    if (this.supportCache && Date.now() - this.supportCache.at < 60_000) return this.supportCache.value;
     const res = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
-    if (res.error || res.status !== 0) {
-      return { supported: false, reason: `ffmpeg 不在 PATH 或不可执行: ${res.error?.message ?? 'exit ' + res.status}` };
-    }
-    return { supported: true };
+    const value: { supported: boolean; reason?: string } = res.error || res.status !== 0
+      ? { supported: false, reason: `ffmpeg 不在 PATH 或不可执行: ${res.error?.message ?? 'exit ' + res.status}` }
+      : { supported: true };
+    this.supportCache = { at: Date.now(), value };
+    return value;
   }
 
   listDevices(): { video: string[]; audio: string[] } {
@@ -375,7 +527,7 @@ export class FfmpegCameraBackend implements CameraCaptureBackend {
     return { video, audio };
   }
 
-  captureFrame(source?: string): Buffer {
+  async captureFrame(source?: string): Promise<Buffer> {
     const support = this.isSupported();
     if (!support.supported) {
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', support.reason ?? 'ffmpeg 不可用');
@@ -389,20 +541,15 @@ export class FfmpegCameraBackend implements CameraCaptureBackend {
       if (devices.length === 0) {
         throw new PigException('PIG_CAPABILITY_UNAVAILABLE', '未枚举到 DirectShow 视频摄像头设备');
       }
-      device = devices[0];
+      device = devices[0]!;
     }
     const inputArg = device.startsWith('video=') ? device : `video="${device.replace(/"/g, '')}"`;
-    const res = spawnSync(
+    return spawnCaptureBuffer(
       'ffmpeg',
       ['-f', 'dshow', '-video_size', '640x480', '-i', inputArg, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1'],
-      { timeout: 8000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+      8000,
+      'ffmpeg 抓帧失败（无有效图像）',
     );
-    const out = Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.alloc(0);
-    if (res.error || res.status !== 0 || out.length < 16) {
-      const stderrBuf = Buffer.isBuffer(res.stderr) ? res.stderr.toString('utf8') : String(res.stderr ?? '');
-      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `ffmpeg 抓帧失败（无有效图像）: ${(res.error?.message || stderrBuf).slice(-300)}`);
-    }
-    return out;
   }
 
   async start(session: {
@@ -444,20 +591,23 @@ export class FfmpegCameraBackend implements CameraCaptureBackend {
 export class PythonOpenCvCameraBackend implements CameraCaptureBackend {
   readonly name = 'python-opencv';
   private timers = new Map<string, NodeJS.Timeout>();
+  private supportCache?: { at: number; value: { supported: boolean; reason?: string } };
 
   isSupported(): { supported: boolean; reason?: string } {
+    if (this.supportCache && Date.now() - this.supportCache.at < 60_000) return this.supportCache.value;
     const res = spawnSync('python', ['-c', 'import cv2; print(cv2.__version__)'], {
       encoding: 'utf8',
       timeout: 8000,
       windowsHide: true,
     });
-    if (res.error || res.status !== 0) {
-      return { supported: false, reason: `本机 python/cv2 不可用: ${res.error?.message ?? String(res.stderr || '').slice(0, 120)}` };
-    }
-    return { supported: true };
+    const value: { supported: boolean; reason?: string } = res.error || res.status !== 0
+      ? { supported: false, reason: `本机 python/cv2 不可用: ${res.error?.message ?? String(res.stderr || '').slice(0, 120)}` }
+      : { supported: true };
+    this.supportCache = { at: Date.now(), value };
+    return value;
   }
 
-  captureFrame(source?: string): Buffer {
+  async captureFrame(source?: string): Promise<Buffer> {
     const support = this.isSupported();
     if (!support.supported) {
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', support.reason ?? 'python cv2 不可用');
@@ -473,12 +623,12 @@ export class PythonOpenCvCameraBackend implements CameraCaptureBackend {
       'if not ok2: sys.exit(3)',
       'sys.stdout.buffer.write(buf.tobytes())',
     ].join('\n');
-    const res = spawnSync('python', ['-c', pyCode], { timeout: 8000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
-    const out = Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.alloc(0);
-    if (res.error || res.status !== 0 || out.length < 16) {
-      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `OpenCV 摄像头 ${index} 抓帧失败（设备可能不存在或被占用）`);
+    try {
+      return await spawnCaptureBuffer('python', ['-c', pyCode], 8000, `OpenCV 摄像头 ${index} 抓帧失败（设备可能不存在或被占用）`);
+    } catch (err: any) {
+      if (err?.code === 'PIG_CAPABILITY_UNAVAILABLE') throw err;
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', `OpenCV 摄像头 ${index} 抓帧失败`);
     }
-    return out;
   }
 
   async start(session: {
@@ -495,14 +645,16 @@ export class PythonOpenCvCameraBackend implements CameraCaptureBackend {
     const timer = setInterval(() => {
       if (busy) return;
       busy = true;
-      try {
-        const frame = this.captureFrame(session.source);
-        session.onFrame(frame, { backend: this.name, capturedAt: Date.now() });
-      } catch (err: any) {
-        session.onError?.(err instanceof Error ? err : new Error(String(err)));
-      } finally {
-        busy = false;
-      }
+      void (async () => {
+        try {
+          const frame = await this.captureFrame(session.source);
+          session.onFrame(frame, { backend: this.name, capturedAt: Date.now() });
+        } catch (err: any) {
+          session.onError?.(err instanceof Error ? err : new Error(String(err)));
+        } finally {
+          busy = false;
+        }
+      })();
     }, 3000);
     timer.unref?.();
     this.timers.set(session.sessionId, timer);
@@ -515,6 +667,30 @@ export class PythonOpenCvCameraBackend implements CameraCaptureBackend {
   }
 }
 
+let defaultBackendKindCache: { at: number; kind: 'ffmpeg' | 'python' | null } | undefined;
+
+/** 探测本机可用摄像头后端（优先 ffmpeg dshow，其次 python cv2），均不可用返回 null（绝不伪造）。 */
+export function createDefaultCameraBackend(options: { intervalMs?: number; forceRefresh?: boolean } = {}): CameraCaptureBackend | null {
+  const now = Date.now();
+  if (!options.forceRefresh && defaultBackendKindCache && now - defaultBackendKindCache.at < 60_000) {
+    if (defaultBackendKindCache.kind === 'ffmpeg') return new FfmpegCameraBackend(options);
+    if (defaultBackendKindCache.kind === 'python') return new PythonOpenCvCameraBackend();
+    return null;
+  }
+  const ff = new FfmpegCameraBackend(options);
+  if (ff.isSupported().supported) {
+    defaultBackendKindCache = { at: now, kind: 'ffmpeg' };
+    return ff;
+  }
+  const py = new PythonOpenCvCameraBackend();
+  if (py.isSupported().supported) {
+    defaultBackendKindCache = { at: now, kind: 'python' };
+    return py;
+  }
+  defaultBackendKindCache = { at: now, kind: null };
+  return null;
+}
+
 interface CameraSession {
   sessionId: string;
   source: string;
@@ -525,6 +701,7 @@ interface CameraSession {
   idleTimer?: NodeJS.Timeout;
   mode: 'push' | 'backend';
   backendError?: string;
+  policyPending?: boolean;
 }
 
 export class CameraManager {
@@ -532,7 +709,13 @@ export class CameraManager {
   private idleTimeoutMs: number;
   private dataCore?: any;
   private policy?: any;
-  private backend?: CameraCaptureBackend;
+  private backend?: CameraCaptureBackend | null;
+  private readonly autoProbeBackend: boolean;
+  private lastAutoProbeAt = 0;
+  private events?: any;
+  private display?: any;
+  private emitSinkFn?: (type: string, data: any) => void;
+  private fallbackTimers = new Map<string, NodeJS.Timeout>();
   private sessions = new Map<string, CameraSession>();
   private closeReasons = new Map<string, string>();
   private listeners = new Set<(ind: any) => void>();
@@ -544,7 +727,10 @@ export class CameraManager {
     idleTimeoutMs?: number;
     dataCore?: any;
     policy?: any;
-    backend?: CameraCaptureBackend;
+    backend?: CameraCaptureBackend | null;
+    autoProbeBackend?: boolean;
+    events?: any;
+    display?: any;
   } = {}) {
     this.maxBufferFrames = opts.maxBufferFrames ?? 30;
     this.processFrameFn = opts.processFrame;
@@ -552,11 +738,50 @@ export class CameraManager {
     this.dataCore = opts.dataCore;
     this.policy = opts.policy;
     this.backend = opts.backend;
+    this.autoProbeBackend = opts.autoProbeBackend ?? (opts.backend === undefined);
+    this.events = opts.events;
+    this.display = opts.display;
+  }
+
+  static probeBackend(options?: { intervalMs?: number }): CameraCaptureBackend | null {
+    return createDefaultCameraBackend(options);
+  }
+
+  setEventSink(sink: { events?: any; display?: any; emitUiEvent?: (type: string, data: any) => void } | ((type: string, data: any) => void)): void {
+    if (typeof sink === 'function') {
+      this.emitSinkFn = sink;
+      return;
+    }
+    if (sink.events !== undefined) this.events = sink.events;
+    if (sink.display !== undefined) this.display = sink.display;
+    if (sink.emitUiEvent) this.emitSinkFn = sink.emitUiEvent;
+  }
+
+  setDisplay(display: any): void { this.display = display; }
+  setEvents(events: any): void { this.events = events; }
+
+  /** 显式探测并启用默认可用后端（懒探测：不在构造函数阻塞，后端未显式传 null 时允许探测）。 */
+  ensureDefaultBackend(forceRefresh = false): CameraCaptureBackend | undefined {
+    if (this.backend) return this.backend;
+    if (this.backend === null || !this.autoProbeBackend) return undefined;
+    if (!forceRefresh && this.lastAutoProbeAt && Date.now() - this.lastAutoProbeAt < 60_000) return undefined;
+    this.lastAutoProbeAt = Date.now();
+    const found = createDefaultCameraBackend({ forceRefresh });
+    if (found) this.backend = found;
+    return this.backend ?? undefined;
   }
 
   private notifyIndicator(): void {
     const ind = this.getIndicatorState();
     for (const fn of this.listeners) { try { fn(ind); } catch { /* ignore */ } }
+    try {
+      if (this.events && typeof this.events.publish === 'function') {
+        const r = this.events.publish({ type: 'camera.indicator.changed', source: 'pig://runtime/core/camera', subject: 'camera', data: ind });
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      }
+    } catch { /* ignore */ }
+    try { this.display?.emitUiEvent?.('camera.indicator.changed', ind); } catch { /* ignore */ }
+    try { this.emitSinkFn?.('camera.indicator.changed', ind); } catch { /* ignore */ }
   }
 
   onIndicatorChange(fn: (ind: any) => void): () => void {
@@ -577,9 +802,10 @@ export class CameraManager {
     return this.closeReasons.get(sessionId);
   }
 
-  getBackendSupport(): { supported: boolean; backend?: string; reason: string } {
+  getBackendSupport(opts?: { probe?: boolean }): { supported: boolean; backend?: string; reason: string } {
+    if (!this.backend && opts?.probe) this.ensureDefaultBackend();
     if (!this.backend) {
-      return { supported: false, reason: '未注入摄像头采集 backend（仅支持外部 pushFrame 模式）' };
+      return { supported: false, reason: this.backend === null || !this.autoProbeBackend ? '未注入摄像头采集 backend（仅支持外部 pushFrame 模式）' : '未检测到可用的 ffmpeg/python cv2 摄像头 backend（仅支持外部 pushFrame 模式）' };
     }
     if (typeof this.backend.isSupported === 'function') {
       const r = this.backend.isSupported();
@@ -597,7 +823,8 @@ export class CameraManager {
   }
 
   async listDevices(): Promise<{ supported: boolean; video?: string[]; audio?: string[]; reason?: string }> {
-    if (!this.backend) return { supported: false, reason: '未注入摄像头 backend' };
+    this.ensureDefaultBackend();
+    if (!this.backend) return { supported: false, reason: '未检测到可用摄像头 backend' };
     if (typeof this.backend.listDevices !== 'function') return { supported: false, reason: 'backend 不支持枚举设备' };
     try {
       const devices = await this.backend.listDevices();
@@ -621,21 +848,32 @@ export class CameraManager {
     return source === 'virtual' || source === 'push' || source.startsWith('virtual:');
   }
 
-  startCapture(input: {
-    sessionId?: string;
-    source: string;
-    purpose?: string;
-    userInitiated?: boolean;
-    authorized?: boolean;
-  }): string {
-    if (input.authorized === false || input.userInitiated === false) {
-      throw new PigException('PIG_FORBIDDEN', '摄像头采集需要用户显式授权');
+  private capturePolicyPrincipal(caller?: unknown): Record<string, unknown> {
+    if (typeof caller === 'string' && caller) return { type: 'user', id: caller, principalType: 'user', principalId: caller };
+    if (caller && typeof caller === 'object') {
+      const c = caller as Record<string, unknown>;
+      const t = String(c.type ?? c.principalType ?? 'user');
+      const id = String(c.id ?? c.principalId ?? 'local-user');
+      return { ...c, type: t, id, principalType: String(c.principalType ?? t), principalId: String(c.principalId ?? id) };
     }
+    return { type: 'user', id: 'local-user', principalType: 'user', principalId: 'local-user' };
+  }
+
+  private authorizeCapturePolicy(action: string, input: { source: string; purpose?: string; caller?: unknown }): any {
+    if (!this.policy || typeof this.policy.authorize !== 'function') return true;
+    return this.policy.authorize({
+      principal: this.capturePolicyPrincipal(input.caller),
+      action,
+      resource: input.source,
+      riskClass: 'local_write',
+      params: { source: input.source, purpose: input.purpose },
+    });
+  }
+
+  private createSession(input: { sessionId?: string; source: string; purpose?: string; policyPending?: boolean }): CameraSession {
     const sessionId = input.sessionId && !this.sessions.has(input.sessionId)
       ? input.sessionId
       : `cam_${crypto.randomBytes(6).toString('hex')}`;
-    const support = this.getBackendSupport();
-    const useBackend = Boolean(this.backend && support.supported && !this.isVirtualSource(input.source) && support.backend !== undefined);
     const now = Date.now();
     const session: CameraSession = {
       sessionId,
@@ -644,62 +882,143 @@ export class CameraManager {
       frames: [],
       startedAt: now,
       lastFrameAt: now,
-      mode: useBackend ? 'backend' : 'push',
+      mode: 'push',
+      ...(input.policyPending ? { policyPending: true } : {}),
     };
     this.sessions.set(sessionId, session);
     this.scheduleIdleTimeout(session);
     this.notifyIndicator();
+    return session;
+  }
 
-    if (useBackend && this.backend) {
-      if (typeof this.backend.start === 'function') {
-        Promise.resolve(
-          this.backend.start({
-            sessionId,
-            source: input.source,
-            onFrame: (frame, meta) => {
-              if (this.sessions.has(sessionId)) this.pushFrame(sessionId, frame, meta);
-            },
-            onError: (err) => {
-              const cur = this.sessions.get(sessionId);
-              if (cur) cur.backendError = err.message;
-            },
-          }),
-        ).catch((err: any) => {
-          session.backendError = err?.message ?? String(err);
-        });
-      } else if (typeof this.backend.captureFrame === 'function') {
-        const interval = setInterval(() => {
-          if (!this.sessions.has(sessionId)) {
-            clearInterval(interval);
-            return;
-          }
-          try {
-            const buf = this.backend!.captureFrame!(input.source);
-            Promise.resolve(buf).then((b) => {
-              if (this.sessions.has(sessionId)) this.pushFrame(sessionId, b, { backend: this.backend?.name });
-            }).catch((err) => { session.backendError = String(err?.message ?? err); });
-          } catch (err: any) {
-            session.backendError = err?.message ?? String(err);
-          }
-        }, 3000);
-        interval.unref?.();
-      }
+  private activateBackendCapture(session: CameraSession): void {
+    if (!this.sessions.has(session.sessionId) || this.isVirtualSource(session.source)) return;
+    const backend = this.getBackendSupport().supported ? this.backend : undefined;
+    if (!backend) return;
+    const sessionId = session.sessionId;
+    session.mode = 'backend';
+    if (typeof backend.start === 'function') {
+      Promise.resolve(
+        backend.start({
+          sessionId,
+          source: session.source,
+          onFrame: (frame, meta) => {
+            if (this.sessions.has(sessionId)) this.pushFrame(sessionId, frame, meta);
+          },
+          onError: (err) => {
+            const cur = this.sessions.get(sessionId);
+            if (cur) cur.backendError = err.message;
+          },
+        }),
+      ).catch((err: any) => {
+        session.backendError = err?.message ?? String(err);
+      });
+    } else if (typeof backend.captureFrame === 'function') {
+      let busy = false;
+      const interval = setInterval(() => {
+        if (!this.sessions.has(sessionId)) {
+          clearInterval(interval);
+          return;
+        }
+        if (busy) return; // 上一次抓帧未结束跳过本次，防重入
+        busy = true;
+        void Promise.resolve()
+          .then(() => backend.captureFrame!(session.source))
+          .then((b) => {
+            if (this.sessions.has(sessionId)) this.pushFrame(sessionId, b, { backend: backend.name });
+          })
+          .catch((err) => { session.backendError = String(err?.message ?? err); })
+          .finally(() => { busy = false; });
+      }, 3000);
+      interval.unref?.();
+      this.fallbackTimers.set(sessionId, interval);
     }
-    return sessionId;
+  }
+
+  startCapture(input: {
+    sessionId?: string;
+    source: string;
+    purpose?: string;
+    userInitiated?: boolean;
+    authorized?: boolean;
+    caller?: unknown;
+  }): string {
+    if (input.authorized !== true || input.userInitiated === false) {
+      throw new PigException('PIG_FORBIDDEN', '摄像头采集需要用户显式授权（必须 authorized===true 且 userInitiated!==false）');
+    }
+    const policyRes = this.authorizeCapturePolicy('camera.capture.start', input);
+    if (policyRes && typeof policyRes.then === 'function') {
+      const session = this.createSession({ ...input, policyPending: true });
+      void Promise.resolve(policyRes).then((d: any) => {
+        if (!this.sessions.has(session.sessionId)) return;
+        session.policyPending = false;
+        if (!isPolicyAllowed(d)) {
+          this.closeReasons.set(session.sessionId, 'policy_denied');
+          this.stopCapture(session.sessionId);
+          return;
+        }
+        if (!this.isVirtualSource(session.source) && this.getBackendSupport({ probe: true }).supported) this.activateBackendCapture(session);
+      }).catch(() => {
+        this.closeReasons.set(session.sessionId, 'policy_error');
+        this.stopCapture(session.sessionId);
+      });
+      return session.sessionId;
+    }
+    if (!isPolicyAllowed(policyRes)) {
+      throw new PigException('PIG_FORBIDDEN', '策略拒绝开启摄像头采集');
+    }
+    const session = this.createSession(input);
+    if (!this.isVirtualSource(input.source) && this.getBackendSupport({ probe: this.autoProbeBackend }).supported) {
+      this.activateBackendCapture(session);
+    }
+    return session.sessionId;
+  }
+
+  /** 异步完整版：先 await policy.authorize 通过后再创建会话并返回 sessionId。 */
+  async startCaptureAuthorized(input: {
+    sessionId?: string;
+    source: string;
+    purpose?: string;
+    userInitiated?: boolean;
+    authorized?: boolean;
+    caller?: unknown;
+  }): Promise<string> {
+    if (input.authorized !== true || input.userInitiated === false) {
+      throw new PigException('PIG_FORBIDDEN', '摄像头采集需要用户显式授权（必须 authorized===true 且 userInitiated!==false）');
+    }
+    const d = await Promise.resolve(this.authorizeCapturePolicy('camera.capture.start', input));
+    if (!isPolicyAllowed(d)) throw new PigException('PIG_FORBIDDEN', '策略拒绝开启摄像头采集');
+    if (input.sessionId && this.sessions.has(input.sessionId)) return input.sessionId;
+    const session = this.createSession(input);
+    if (!this.isVirtualSource(input.source) && this.getBackendSupport({ probe: this.autoProbeBackend }).supported) {
+      this.activateBackendCapture(session);
+    }
+    return session.sessionId;
   }
 
   /**
-   * 显式请求真实后端采集一帧（无 backend / 无设备时如实抛 PIG_CAPABILITY_UNAVAILABLE，绝不返回假帧）。
+   * 显式请求真实后端采集一帧（无 backend / 无设备时如实抛 PIG_CAPABILITY_UNAVAILABLE，绝不返回假帧；必须显式 authorized=true）。
    */
-  async captureOnce(input: { sessionId?: string; source: string; purpose?: string; authorized?: boolean }): Promise<{ ok: true; sessionId: string; bytes: number }> {
+  async captureOnce(input: { sessionId?: string; source: string; purpose?: string; authorized?: boolean; userInitiated?: boolean; caller?: unknown }): Promise<{ ok: true; sessionId: string; bytes: number }> {
+    if (this.isVirtualSource(input.source || '')) {
+      throw new PigException('PIG_CAPABILITY_UNAVAILABLE', '虚拟/push 源不支持后端硬件抓帧（请用 pushFrame 或真实摄像头设备）');
+    }
+    this.ensureDefaultBackend();
     const support = this.getBackendSupport();
     if (!this.backend || !support.supported || typeof this.backend.captureFrame !== 'function') {
       throw new PigException('PIG_CAPABILITY_UNAVAILABLE', support.reason || 'backend 不支持真实抓帧 captureFrame');
     }
-    let sid = input.sessionId;
-    if (!sid || !this.sessions.has(sid)) {
-      sid = this.startCapture({ source: input.source, purpose: input.purpose, authorized: input.authorized ?? true });
+    if (input.authorized !== true) {
+      throw new PigException('PIG_FORBIDDEN', '摄像头抓帧必须显式 authorized=true');
     }
+    const sid = await this.startCaptureAuthorized({
+      sessionId: input.sessionId,
+      source: input.source,
+      purpose: input.purpose,
+      authorized: true,
+      userInitiated: input.userInitiated ?? true,
+      caller: input.caller,
+    });
     const frame = await this.backend.captureFrame(input.source);
     if (!frame || frame.length === 0) {
       throw new PigException('PIG_UPSTREAM_ERROR', '摄像头后端返回空帧');
@@ -792,6 +1111,8 @@ export class CameraManager {
   stopCapture(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (s?.idleTimer) clearTimeout(s.idleTimer);
+    const fb = this.fallbackTimers.get(sessionId);
+    if (fb) { clearInterval(fb); this.fallbackTimers.delete(sessionId); }
     if (s && this.backend && typeof this.backend.stop === 'function') {
       try {
         void Promise.resolve(this.backend.stop(sessionId)).catch(() => {});

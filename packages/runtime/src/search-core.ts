@@ -23,6 +23,7 @@ export interface UnifiedSearchResult {
 
 export interface SearchConnectorChannel {
   sourceId: string;
+  capabilityId?: string;
   search: (q: string, opts?: any) => Promise<any>;
 }
 
@@ -113,6 +114,12 @@ export class SearchCore {
   private dataCore?: any;
   private memory?: any;
   private connectorSearch: SearchConnectorChannel[];
+  private explicitConnectorSearch: SearchConnectorChannel[];
+  private connectorManager?: any;
+  private gateway?: any;
+  private capabilities?: any;
+  private lastSourceRefreshMs = 0;
+  private sourceRefreshIntervalMs = 500;
   private timeoutMs: number;
   private queryExpand: boolean;
   private defaultLimit: number;
@@ -123,47 +130,127 @@ export class SearchCore {
     memory?: any;
     connectorSearch?: SearchConnectorChannel[];
     connectorManager?: any;
+    gateway?: any;
+    capabilities?: any;
     timeoutMs?: number;
     queryExpand?: boolean;
     defaultLimit?: number;
+    sourceRefreshIntervalMs?: number;
   } = {}) {
     this.dataCore = opts.dataCore;
     this.memory = opts.memory;
     this.timeoutMs = opts.timeoutMs ?? 2000;
     this.queryExpand = Boolean(opts.queryExpand);
     this.defaultLimit = opts.defaultLimit ?? 20;
+    this.connectorManager = opts.connectorManager;
+    this.gateway = opts.gateway;
+    this.capabilities = opts.capabilities ?? opts.connectorManager?.capabilities;
+    this.sourceRefreshIntervalMs = opts.sourceRefreshIntervalMs ?? 0;
 
-    const explicit = Array.isArray(opts.connectorSearch) ? opts.connectorSearch : [];
-    const channels = [...explicit];
+    this.explicitConnectorSearch = Array.isArray(opts.connectorSearch) ? [...opts.connectorSearch] : [];
+    this.connectorSearch = [...this.explicitConnectorSearch];
+    this.refreshSources(true);
+  }
+
+  setGateway(gateway: any, capabilities?: any): void {
+    this.gateway = gateway;
+    if (capabilities) this.capabilities = capabilities;
+    this.refreshSources(true);
+  }
+
+  setConnectorManager(cm: any): void {
+    this.connectorManager = cm;
+    this.refreshSources(true);
+  }
+
+  private isGatewayCapability(capId: string): boolean {
+    const caps = this.capabilities;
+    if (caps && typeof caps.resolve === 'function') {
+      try { if (caps.resolve(capId)) return true; } catch { /* ignore */ }
+    }
+    if (caps && typeof caps.list === 'function') {
+      try { return (caps.list() || []).some((c: any) => c?.capabilityId === capId); } catch { return false; }
+    }
+    return true;
+  }
+
+  /** 动态重建 Connector 与官方 search 能力源（热装/插件启用后立即生效，按 sourceId/capabilityId 去重）。 */
+  refreshSources(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastSourceRefreshMs < this.sourceRefreshIntervalMs) return;
+    this.lastSourceRefreshMs = now;
+    const channels = [...this.explicitConnectorSearch];
     const knownIds = new Set(channels.map((c) => c.sourceId));
-    const cm = opts.connectorManager;
-    if (cm && typeof cm.listConnectors === 'function' && typeof cm.executeOp === 'function') {
+    const coveredCapIds = new Set<string>();
+    for (const ch of channels) if (ch.capabilityId) coveredCapIds.add(ch.capabilityId);
+
+    const cm = this.connectorManager;
+    if (cm && typeof cm.listConnectors === 'function' && (typeof cm.executeOp === 'function' || typeof this.gateway?.invoke === 'function')) {
       let specs: any[] = [];
-      try {
-        specs = cm.listConnectors() || [];
-      } catch {
-        specs = [];
-      }
+      try { specs = cm.listConnectors() || []; } catch { specs = []; }
+      let descs: any[] = [];
+      try { descs = cm.listCapabilityDescriptors?.() || []; } catch { descs = []; }
       for (const spec of specs) {
         const cid = spec?.connectorId;
         if (!cid || knownIds.has(cid)) continue;
         const ops = Array.isArray(spec.operations) ? spec.operations : [];
         if (!ops.some((o: any) => o?.opId === 'search')) continue;
+        const desc = descs.find((d: any) => d?.connectorId === cid && d?.opId === 'search');
+        const capId = String(desc?.capabilityId || `connector.${cid}.search`);
         knownIds.add(cid);
+        coveredCapIds.add(capId);
         channels.push({
           sourceId: cid,
+          capabilityId: capId,
           search: async (q: string, sOpts?: any) => {
-            const r = await cm.executeOp(
-              cid,
-              'search',
-              { query: q, limit: sOpts?.limit ?? 20 },
-              sOpts?.signal ? { signal: sOpts.signal } : undefined,
-            );
+            const input = { query: q, limit: sOpts?.limit ?? 20 };
+            if (this.gateway && typeof this.gateway.invoke === 'function' && this.isGatewayCapability(capId)) {
+              const out = await this.gateway.invoke(capId, input, {
+                caller: sOpts?.caller,
+                ...(sOpts?.signal ? { signal: sOpts.signal } : {}),
+                ...(sOpts?.timeoutMs ? { timeoutMs: sOpts.timeoutMs } : {}),
+              });
+              return asArrayPayload(out);
+            }
+            const r = await cm.executeOp(cid, 'search', input, {
+              ...(sOpts?.signal ? { signal: sOpts.signal } : {}),
+              ...(sOpts?.caller !== undefined ? { caller: sOpts.caller } : {}),
+            });
             return asArrayPayload(r);
           },
         });
       }
     }
+
+    // 官方插件等注册进能力注册表的非 connector.* search 能力（如 mail.search、web.search）
+    const capsList = (() => {
+      try { return this.capabilities?.list?.() || this.gateway?.capabilities?.list?.() || []; } catch { return []; }
+    })();
+    for (const cap of capsList) {
+      const capId = cap?.capabilityId;
+      if (typeof capId !== 'string' || !/search/i.test(capId)) continue;
+      if (cap.deliveryClass === 'test_fixture') continue;
+      // 排除 SearchCore 自身/内部检索能力（search.query -> search.search 会造成联邦递归自调用）
+      if (capId === 'data.search' || capId.startsWith('data.search.') || capId.startsWith('search.')) continue;
+      if (capId.startsWith('connector.') || coveredCapIds.has(capId)) continue;
+      if (knownIds.has(capId)) continue;
+      if (typeof this.gateway?.invoke !== 'function') continue;
+      knownIds.add(capId);
+      coveredCapIds.add(capId);
+      channels.push({
+        sourceId: capId,
+        capabilityId: capId,
+        search: async (q: string, sOpts?: any) => {
+          const out = await this.gateway.invoke(capId, { query: q, q, limit: sOpts?.limit ?? 20 }, {
+            caller: sOpts?.caller,
+            ...(sOpts?.signal ? { signal: sOpts.signal } : {}),
+            ...(sOpts?.timeoutMs ? { timeoutMs: sOpts.timeoutMs } : {}),
+          });
+          return asArrayPayload(out);
+        },
+      });
+    }
+
     this.connectorSearch = channels;
   }
 
@@ -204,7 +291,7 @@ export class SearchCore {
 
   async search(opts: {
     query: string;
-    sources?: Array<'knowledge' | 'memory' | 'connector'>;
+    sources?: string[];
     limit?: number;
     caller?: unknown;
     allowedPurposes?: string[];
@@ -222,12 +309,15 @@ export class SearchCore {
     const expansion = doExpand ? expandQueryHeuristic(opts.query) : { expandedQuery: opts.query, addedTerms: [] };
     const effectiveQuery = expansion.expandedQuery;
 
-    const sources = opts.sources || (['knowledge', 'memory', ...(this.connectorSearch.length ? ['connector'] : [])] as Array<'knowledge' | 'memory' | 'connector'>);
+    this.refreshSources(false);
+    const sources: string[] = opts.sources || (['knowledge', 'memory', ...(this.connectorSearch.length ? ['connector'] : [])] as string[]);
     const channels: Array<{ source: UnifiedSearchResult['source']; list: UnifiedSearchResult[] }> = [];
     const failedSources: Array<{ source: string; reason: string }> = [];
+    const queriedSourceIds = new Set<string>();
 
     const tasks: Array<Promise<void>> = [];
     if (sources.includes('knowledge') && this.dataCore?.search) {
+      queriedSourceIds.add('knowledge');
       const ac = new AbortController();
       tasks.push(this.withTimeout(
         Promise.resolve(this.dataCore.search({ query: effectiveQuery, caller: opts.caller, limit: 50, signal: ac.signal })),
@@ -253,6 +343,7 @@ export class SearchCore {
         .catch(e => { failedSources.push({ source: 'knowledge', reason: String(e?.message || e) }); }));
     }
     if (sources.includes('memory') && this.memory?.query) {
+      queriedSourceIds.add('memory');
       const ac = new AbortController();
       tasks.push(this.withTimeout(
         this.memory.query({
@@ -272,25 +363,38 @@ export class SearchCore {
             source: 'memory',
             list: arr.map((m: any) => {
               const body = String(m.body ?? m.summary ?? '');
+              const isProv = m.maturity === 'provisional' || (m.maturity === undefined && m.sourceKind === 'inferred');
               return {
                 id: `m:${m.memoryId}`,
                 source: 'memory' as const,
-                ref: m.objectRef || `pig://memories/memory/${m.memoryId}@v${m.rev ?? 1}`,
+                ref: m.objectRef || m.sourceObjectRef || `pig://memories/memory/${m.memoryId}@v${m.rev ?? 1}`,
                 title: String(m.summary || body.slice(0, 40) || 'memory'),
                 snippet: body,
                 score: typeof m.score === 'number' ? m.score : 1,
-                metadata: { memoryId: m.memoryId, maturity: m.maturity, label: m.maturity === 'provisional' ? '[未确认假设]' : undefined },
+                metadata: {
+                  memoryId: m.memoryId,
+                  maturity: m.maturity,
+                  provisional: isProv,
+                  label: isProv ? '[未确认假设]' : undefined,
+                  ...(m.sourceKind ? { sourceKind: m.sourceKind } : {}),
+                  ...(m.provenance !== undefined ? { provenance: m.provenance } : {}),
+                },
               };
             }),
           });
         })
         .catch(e => { failedSources.push({ source: 'memory', reason: String(e?.message || e) }); }));
     }
-    if (sources.includes('connector')) {
+    if (sources.includes('connector') || sources.some(s => !['knowledge', 'memory'].includes(s))) {
       for (const cs of this.connectorSearch) {
+        const matchSource = sources.includes('connector')
+          || sources.includes(cs.sourceId)
+          || Boolean(cs.capabilityId && sources.includes(cs.capabilityId));
+        if (!matchSource) continue;
+        queriedSourceIds.add(cs.sourceId);
         const ac = new AbortController();
         tasks.push(this.withTimeout(
-          Promise.resolve(cs.search(effectiveQuery, { limit: 20, signal: ac.signal, timeoutMs: this.timeoutMs })),
+          Promise.resolve(cs.search(effectiveQuery, { limit: opts.limit ?? this.defaultLimit, caller: opts.caller, signal: ac.signal, timeoutMs: this.timeoutMs })),
           cs.sourceId,
           () => ac.abort(),
         )
@@ -356,7 +460,7 @@ export class SearchCore {
 
     return {
       results,
-      sourcesQueried: channels.map(c => c.source),
+      sourcesQueried: Array.from(queriedSourceIds),
       failedSources,
       tookMs: Date.now() - t0,
       ...(doExpand ? { expandedQuery: expansion.expandedQuery } : {}),
