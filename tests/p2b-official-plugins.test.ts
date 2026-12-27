@@ -635,9 +635,9 @@ describe('P2B 邮件 IMAP 真实 socket 与 local_fixture 夹具路径', () => {
     expect(res.total).toBe(5);
     expect(res.unseenCount).toBe(2);
     expect(res.items).toHaveLength(2);
-    expect(res.items[0]).toMatchObject({ uid: 11, subject: '冷原子前沿快报' });
-    expect(res.items[0].textSnippet).toContain('本周冷原子物理有新突破');
-    expect(res.items[1].subject).toBe('Badminton Club');
+    expect(res.items[0]).toMatchObject({ uid: 12, subject: 'Badminton Club' }); // 未读取最新 N 封并按 UID 新到旧排列
+    expect(res.items[1]).toMatchObject({ uid: 11, subject: '冷原子前沿快报' });
+    expect(res.items[1].textSnippet).toContain('本周冷原子物理有新突破');
     expect(commands.some((c) => c.includes(mailCfgSecret))).toBe(false); // 引号与反斜杠已转义
 
     // 未配置凭据 -> PIG_PLUGIN_NOT_CONFIGURED
@@ -735,7 +735,7 @@ describe('P2B ICS 日历插件', () => {
       res.end(icsText);
     });
     const importUrlMod = await loadPluginScript('ics-calendar', 'adapters/import-url.mjs');
-    const urlRes = await importUrlMod.run({ url: `${origin}/cal.ics` }, makeCtx());
+    const urlRes = await importUrlMod.run({ url: `${origin}/cal.ics`, allowLoopback: true }, makeCtx());
     expect(urlRes.sourceMode).toBe('live_url');
     expect(urlRes.events.length).toBe(res.events.length);
 
@@ -828,7 +828,7 @@ describe('P2B RSS 订阅插件', () => {
     });
 
     const fetchMod = await loadPluginScript('rss-reader', 'adapters/fetch-feed.mjs');
-    const rssRes = await fetchMod.run({ url: `${origin}/rss.xml` }, makeCtx());
+    const rssRes = await fetchMod.run({ url: `${origin}/rss.xml`, allowLoopback: true }, makeCtx());
     expect(rssRes.ok).toBe(true);
     expect(rssRes.sourceMode).toBe('live_rss');
     expect(rssRes.title).toBe('PIG 物理资讯台');
@@ -840,7 +840,7 @@ describe('P2B RSS 订阅插件', () => {
     expect(typeof rssRes.items[0].publishedAt).toBe('number');
     expect(rssRes.items[1].summary).toContain('<快讯>');
 
-    const atomRes = await fetchMod.run({ url: `${origin}/atom.xml` }, makeCtx());
+    const atomRes = await fetchMod.run({ url: `${origin}/atom.xml`, allowLoopback: true }, makeCtx());
     expect(atomRes.title).toBe('冷原子研究博客');
     expect(atomRes.items).toHaveLength(1);
     expect(atomRes.items[0].link).toBe('https://blog.example.com/posts/1');
@@ -865,7 +865,7 @@ describe('P2B RSS 订阅插件', () => {
     expect(digest.topItems[0].score).toBeGreaterThan(digest.topItems[1].score);
 
     // 走真实 URL 时标 live_rss
-    const liveDigest = await digestMod.run({ urls: [`${origin}/rss.xml`], interests: ['冷原子'] }, makeCtx());
+    const liveDigest = await digestMod.run({ urls: [`${origin}/rss.xml`], interests: ['冷原子'], allowLoopback: true }, makeCtx());
     expect(liveDigest.sourceMode).toBe('live_rss');
     expect(liveDigest.topItems[0].link).toContain('articles/1');
 
@@ -909,7 +909,7 @@ describe('P2B 网页正文剪藏插件', () => {
         return { objectId: 'obj_clip_001', versionId: 'ver_1' };
       },
     };
-    const res = await extractMod.run({ url, namespace: 'knowledge' }, makeCtx({}, { dataCore: fakeDataCore }));
+    const res = await extractMod.run({ url, namespace: 'knowledge', allowLoopback: true }, makeCtx({}, { dataCore: fakeDataCore }));
     expect(res.ok).toBe(true);
     expect(res.sourceMode).toBe('live_url');
     expect(res.title).toBe('冷原子干涉仪最新进展 - 物理网');
@@ -921,7 +921,7 @@ describe('P2B 网页正文剪藏插件', () => {
     expect(res.text).not.toContain('SECRET_FOOTER_TEXT');
     expect(res.text).not.toContain('NAV_STYLE_SECRET');
     expect(res.charCount).toBe(res.text.length);
-    expect(res.objectRef).toMatchObject({ objectId: 'obj_clip_001' });
+    expect(res.objectRef).toBe('pig://knowledge/obj_clip_001'); // objectRef 返回合法 pig:// 字符串而非整个 meta 对象
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({ namespace: 'knowledge', kind: 'document' });
     const archivedMd = Buffer.from(created[0].data).toString('utf8');
@@ -938,7 +938,7 @@ describe('P2B 网页正文剪藏插件', () => {
 
     // summarize_source：LLM 可用带链接，LLM 异常回退前 600 字并标 llmSummary:false
     const sumMod = await loadPluginScript('web-clipper', 'adapters/summarize-source.mjs');
-    const llmRes = await sumMod.run({ url }, makeCtx({}, {
+    const llmRes = await sumMod.run({ url, allowLoopback: true }, makeCtx({}, {
       provider: {
         complete: async (req: any) => {
           expect(Array.isArray(req.messages)).toBe(true);
@@ -950,7 +950,7 @@ describe('P2B 网页正文剪藏插件', () => {
     expect(llmRes.summary).toContain('冷原子干涉仪');
     expect(llmRes.summary).toContain(url);
 
-    const noLlmRes = await sumMod.run({ url }, makeCtx({}, {
+    const noLlmRes = await sumMod.run({ url, allowLoopback: true }, makeCtx({}, {
       provider: {
         complete: async () => { throw new Error('provider offline'); },
       },

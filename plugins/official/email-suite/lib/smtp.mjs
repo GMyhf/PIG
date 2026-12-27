@@ -2,15 +2,48 @@ import net from 'node:net';
 import tls from 'node:tls';
 import crypto from 'node:crypto';
 import { encodeHeaderUtf8, encodeQuotedPrintable } from './mime.mjs';
+import { isLoopbackHost } from './cfg.mjs';
 
 export { encodeHeaderUtf8 } from './mime.mjs';
 
+const BARE_EMAIL_RE = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+
+function assertValidBareAddress(addr, label = 'address') {
+  if (!BARE_EMAIL_RE.test(String(addr || ''))) {
+    const err = new Error(`非法邮件地址（${label}）：不符合邮箱格式或包含注入字符`);
+    err.code = 'PIG_INVALID_ADDRESS';
+    throw err;
+  }
+  return addr;
+}
+
+function sanitizeHeaderText(v) {
+  return String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+}
+
 export function normalizeAddressList(input) {
-  if (Array.isArray(input)) return input.map((s) => String(s).trim()).filter(Boolean);
-  return String(input ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const rawList = Array.isArray(input)
+    ? input.map((s) => String(s ?? ''))
+    : String(input ?? '').split(',');
+  const out = [];
+  for (const raw of rawList) {
+    if (/[\r\n]/.test(raw)) {
+      throw Object.assign(new Error('非法邮件地址：包含禁止的 CR/LF 换行符（疑似头部或 SMTP 命令注入）'), { code: 'PIG_INVALID_ADDRESS' });
+    }
+    const cleaned = raw.replace(/[\x00-\x1f\x7f]/g, '').trim();
+    if (!cleaned) continue;
+    if (cleaned.includes('<') || cleaned.includes('>')) {
+      // 显示名部分不允许冒号/尖括号/邮箱符号，防 "MAIL FROM:<...>" 等伪指令混入
+      const m = /^([^:@<>]*)<([^<>]+)>$/.exec(cleaned);
+      if (!m) throw Object.assign(new Error('非法邮件地址格式（显示名或尖括号不合法）'), { code: 'PIG_INVALID_ADDRESS' });
+      assertValidBareAddress(m[2].trim(), 'to/cc');
+      out.push(cleaned);
+    } else {
+      assertValidBareAddress(cleaned, 'to/cc');
+      out.push(cleaned);
+    }
+  }
+  return out;
 }
 
 function extractBareAddress(addr) {
@@ -43,12 +76,14 @@ export function dotStuff(mimeText) {
 export function buildMimeMessage({ from, to, cc, subject, text, html } = {}) {
   const toList = normalizeAddressList(to);
   const ccList = normalizeAddressList(cc);
+  const cleanFrom = sanitizeHeaderText(from || '').trim();
+  if (cleanFrom) assertValidBareAddress(extractBareAddress(cleanFrom), 'from');
   const headers = [
-    `From: ${String(from || '').trim()}`,
-    `To: ${toList.join(', ')}`,
+    `From: ${cleanFrom}`,
+    `To: ${toList.map(sanitizeHeaderText).join(', ')}`,
   ];
-  if (ccList.length) headers.push(`Cc: ${ccList.join(', ')}`);
-  headers.push(`Subject: ${encodeHeaderUtf8(subject || '')}`);
+  if (ccList.length) headers.push(`Cc: ${ccList.map(sanitizeHeaderText).join(', ')}`);
+  headers.push(`Subject: ${encodeHeaderUtf8(sanitizeHeaderText(subject || ''))}`);
   headers.push(`Date: ${new Date().toUTCString()}`);
   const messageId = `<${crypto.randomUUID()}@pig.local>`;
   headers.push(`Message-ID: ${messageId}`);
@@ -232,6 +267,8 @@ export async function sendSmtp({
   subject,
   text,
   html,
+  allowPlaintextAuth = false,
+  requireStarttls,
   timeoutMs = 20000,
   rejectUnauthorized = true,
 } = {}) {
@@ -239,11 +276,15 @@ export async function sendSmtp({
   const recipients = [...normalizeAddressList(to), ...normalizeAddressList(cc)];
   if (!recipients.length) throw new Error('SMTP 至少需要一个收件人（to）');
   const sender = extractBareAddress(from || user);
+  assertValidBareAddress(sender, 'from');
   const timeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : 20000;
   const secrets = [pass, user].filter(Boolean);
+  const verifyCert = rejectUnauthorized === false && isLoopbackHost(host) ? false : true;
+  const loopback = isLoopbackHost(host);
+  let tlsActive = Boolean(secure);
 
-  const socket = secure
-    ? tls.connect({ host, port: Number(port), servername: host, rejectUnauthorized })
+  const socket = tlsActive
+    ? tls.connect({ host, port: Number(port), servername: net.isIP(host) ? undefined : host, rejectUnauthorized: verifyCert })
     : net.connect({ host, port: Number(port) });
 
   let session = new SmtpSession(socket, timeout);
@@ -261,15 +302,26 @@ export async function sendSmtp({
     expectCode(ehlo, [250], 'EHLO', secrets);
     let ehloText = ehlo.message.toUpperCase();
 
-    if (!secure && /STARTTLS/.test(ehloText)) {
+    if (!tlsActive && /STARTTLS/.test(ehloText)) {
       session.sendLine('STARTTLS');
       const stReply = await session.readReply();
       expectCode(stReply, [220], 'STARTTLS', secrets);
-      session = await wrapStartTlsSocket(session, host, timeout, rejectUnauthorized);
+      session = await wrapStartTlsSocket(session, host, timeout, verifyCert);
+      tlsActive = true;
       session.sendLine('EHLO pig.local');
       ehlo = await session.readReply();
       expectCode(ehlo, [250], 'STARTTLS 后 EHLO', secrets);
       ehloText = ehlo.message.toUpperCase();
+    }
+
+    // 非回环且未升级 TLS：默认拒绝降级明文 AUTH（防中间人剥离 EHLO STARTTLS），回环测试服务器除外。
+    if (!tlsActive) {
+      const mustTls = requireStarttls === true || (!loopback && requireStarttls !== false && allowPlaintextAuth !== true);
+      if (mustTls) {
+        const err = new Error('SMTP 服务器未提供 STARTTLS（可能被中间人剥离或明文端口），拒绝在明文连接上发送 AUTH 凭据；本地回环测试服务器不受此限');
+        err.code = 'PIG_SMTP_TLS_REQUIRED';
+        throw err;
+      }
     }
 
     if (user || /AUTH/.test(ehloText)) {

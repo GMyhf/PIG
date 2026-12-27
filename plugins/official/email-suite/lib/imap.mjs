@@ -96,6 +96,11 @@ function formatImapDate(input) {
   return `${String(d.getUTCDate()).padStart(2, '0')}-${months[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
 }
 
+export function isLoopbackHost(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h.startsWith('127.');
+}
+
 class ImapSession {
   constructor(socket, timeoutMs, secrets = []) {
     this.socket = socket;
@@ -104,6 +109,7 @@ class ImapSession {
     this.buf = Buffer.alloc(0);
     this.responses = [];
     this.waiters = new Set();
+    this.consumedIndex = 0;
     this.error = null;
     this.onData = (chunk) => {
       const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -119,9 +125,25 @@ class ImapSession {
     };
     this.onError = (err) => this.fail(err);
     this.onClose = () => this.fail(new Error('IMAP 连接已关闭'));
+    this.bindSocket(socket);
+  }
+
+  bindSocket(socket) {
+    this.detachSocket();
+    this.socket = socket;
+    this.buf = Buffer.alloc(0);
     socket.on('data', this.onData);
     socket.on('error', this.onError);
     socket.on('close', this.onClose);
+  }
+
+  detachSocket() {
+    if (!this.socket) return;
+    try {
+      this.socket.removeListener('data', this.onData);
+      this.socket.removeListener('error', this.onError);
+      this.socket.removeListener('close', this.onClose);
+    } catch { /* noop */ }
   }
 
   notify() {
@@ -169,7 +191,11 @@ class ImapSession {
   sanitize(text) {
     let out = String(text ?? '');
     for (const s of this.secrets) {
-      if (s && String(s).length >= 1) out = out.split(String(s)).join('***');
+      if (s && String(s).length >= 1) {
+        out = out.split(String(s)).join('***');
+        const b64 = Buffer.from(String(s), 'utf8').toString('base64');
+        if (b64.length >= 4) out = out.split(b64).join('***');
+      }
     }
     return out;
   }
@@ -243,6 +269,52 @@ function extractFetchItems(cmdResult) {
   return items;
 }
 
+function tlsRequiredError(detail) {
+  const err = new Error(`拒绝在明文 IMAP 连接上发送邮箱密码：${detail}。请改用 secure:true（993 直连 TLS）或支持 STARTTLS 的服务器，本地回环测试服务器不受此限。`);
+  err.code = 'PIG_IMAP_TLS_REQUIRED';
+  return err;
+}
+
+function upgradeSocketToTls(session, host, timeoutMs, rejectUnauthorized) {
+  return new Promise((resolve, reject) => {
+    if (session.buf.length > 0) {
+      reject(tlsRequiredError('STARTTLS 升级前存在未消费的明文残留字节，拒绝协议混流'));
+      return;
+    }
+    const raw = session.socket;
+    session.detachSocket();
+    const secureSocket = tls.connect({
+      socket: raw,
+      servername: net.isIP(host) ? undefined : host,
+      rejectUnauthorized,
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { secureSocket.destroy(); } catch { /* noop */ }
+      reject(new Error('IMAP STARTTLS 握手超时'));
+    }, timeoutMs);
+    timer.unref?.();
+    const onErr = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
+    secureSocket.once('error', onErr);
+    secureSocket.once('secureConnect', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      secureSocket.removeListener('error', onErr);
+      session.error = null;
+      session.bindSocket(secureSocket);
+      resolve();
+    });
+  });
+}
+
 export async function fetchImapMessages({
   host,
   port = 993,
@@ -253,16 +325,24 @@ export async function fetchImapMessages({
   query = '',
   since = '',
   searchAll = false,
+  sinceUid,
+  uidValidity: expectedUidValidityRaw,
+  allowPlaintextAuth = false,
+  requireStarttls,
   timeoutMs = 20000,
   rejectUnauthorized = true,
 } = {}) {
   const timeout = Number(timeoutMs) > 0 ? Number(timeoutMs) : 20000;
-  const socket = secure
-    ? tls.connect({ host, port: Number(port) || 993, servername: host, rejectUnauthorized })
+  const verifyCert = rejectUnauthorized === false && isLoopbackHost(host) ? false : true;
+  const loopback = isLoopbackHost(host);
+  let tlsActive = Boolean(secure);
+  const socket = tlsActive
+    ? tls.connect({ host, port: Number(port) || 993, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: verifyCert })
     : net.connect({ host, port: Number(port) || 143 });
   const session = new ImapSession(socket, timeout, [pass, user].filter(Boolean));
-  session.consumedIndex = 0;
-  const hardTimer = setTimeout(() => session.fail(new Error('IMAP 会话总超时')), timeout + 10000);
+  let tagSeq = 0;
+  const nextTag = () => `a${++tagSeq}`;
+  const hardTimer = setTimeout(() => session.fail(new Error('IMAP 会话总超时')), timeout * 2 + 15000);
   hardTimer.unref?.();
 
   try {
@@ -274,35 +354,84 @@ export async function fetchImapMessages({
       throw new Error(`IMAP 服务器拒绝连接：${session.sanitize(greetingLine)}`);
     }
 
+    let capText = '';
     try {
-      await session.runCommand('a1', 'CAPABILITY', 'CAPABILITY');
+      const capRes = await session.runCommand(nextTag(), 'CAPABILITY', 'CAPABILITY');
+      capText = capRes.all.map((r) => r.text || r.line || '').join('\n');
     } catch (capErr) {
       if (capErr?.imapStatus !== 'NO' && capErr?.imapStatus !== 'BAD') throw capErr;
     }
-    await session.runCommand('a2', 'LOGIN', `LOGIN ${escapeImapQuoted(user)} ${escapeImapQuoted(pass)}`);
-    const sel = await session.runCommand('a3', 'SELECT INBOX', 'SELECT INBOX');
+    const supportsStartTls = /\bSTARTTLS\b/i.test(capText);
+
+    if (!tlsActive && supportsStartTls) {
+      const stTag = nextTag();
+      try {
+        await session.runCommand(stTag, 'STARTTLS', 'STARTTLS');
+        await upgradeSocketToTls(session, host, timeout, verifyCert);
+        tlsActive = true;
+      } catch (stErr) {
+        if (!loopback && !allowPlaintextAuth) {
+          throw tlsRequiredError(`STARTTLS 升级失败（${session.sanitize(stErr?.message || stErr)}）`);
+        }
+        if (!tlsActive) throw stErr;
+      }
+      if (tlsActive) {
+        try {
+          const cap2 = await session.runCommand(nextTag(), 'CAPABILITY', 'CAPABILITY');
+          capText = cap2.all.map((r) => r.text || r.line || '').join('\n');
+        } catch { /* 忽略升级后重复 CAPABILITY 的非致命错误 */ }
+      }
+    }
+
+    // 非回环且未建立 TLS 时，拒绝明文发送密码（除非显式危险开关 allowPlaintextAuth:true 且未强制 requireStarttls）。
+    if (!tlsActive) {
+      const forbidPlainAuth = (requireStarttls === true) || (!loopback && !allowPlaintextAuth && requireStarttls !== false);
+      if (forbidPlainAuth) {
+        throw tlsRequiredError(supportsStartTls ? 'STARTTLS 未完成升级' : '服务器 CAPABILITY 未提供 STARTTLS');
+      }
+    }
+
+    await session.runCommand(nextTag(), 'LOGIN', `LOGIN ${escapeImapQuoted(user)} ${escapeImapQuoted(pass)}`);
+    const sel = await session.runCommand(nextTag(), 'SELECT INBOX', 'SELECT INBOX');
+    const selText = sel.all.map((r) => r.line || '').join('\n');
     const existsM = /\*\s+(\d+)\s+EXISTS\b/i.exec(sel.tagged.text) || /\*\s+(\d+)\s+EXISTS\b/i.exec(sel.all.map((r) => r.text).join('\n'));
     const total = existsM ? Number(existsM[1]) : 0;
+    const uvMatch = /\bUIDVALIDITY\s+(\d+)/i.exec(selText) || /\bUIDVALIDITY=(\d+)/i.exec(selText);
+    const unMatch = /\bUIDNEXT\s+(\d+)/i.exec(selText);
+    const uidValidity = uvMatch ? Number(uvMatch[1]) : undefined;
+    const uidNext = unMatch ? Number(unMatch[1]) : undefined;
 
     let searchCmd = 'UID SEARCH UNSEEN';
     const q = String(query || '').trim();
     if (q || searchAll) searchCmd = 'UID SEARCH ALL';
     else if (since) searchCmd = `UID SEARCH SINCE ${formatImapDate(since)}`;
 
-    const searchRes = await session.runCommand('a4', 'UID SEARCH', searchCmd);
-    let uids = [];
+    const searchRes = await session.runCommand(nextTag(), 'UID SEARCH', searchCmd);
+    const uidsSet = new Set();
     const searchText = searchRes.all.map((r) => r.text).join('\n');
     for (const line of searchText.split(/\r?\n/)) {
       const m = /^\s*\*\s+SEARCH\s*(.*)$/i.exec(line);
-      if (m) uids.push(...m[1].trim().split(/\s+/).filter((x) => /^\d+$/.test(x)).map(Number));
+      if (m) for (const x of m[1].trim().split(/\s+/)) if (/^\d+$/.test(x)) uidsSet.add(Number(x));
+    }
+    const uids = [...uidsSet].filter((n) => Number.isSafeInteger(n) && n > 0).sort((a, b) => a - b);
+
+    const expUv = expectedUidValidityRaw !== undefined && expectedUidValidityRaw !== null && String(expectedUidValidityRaw) !== ''
+      ? Number(expectedUidValidityRaw)
+      : undefined;
+    const uidValidityChanged = Boolean(expUv !== undefined && uidValidity !== undefined && expUv !== uidValidity);
+    let candidateUids = uids;
+    const sinceNum = Number(sinceUid);
+    if (sinceUid !== undefined && sinceUid !== null && String(sinceUid) !== '' && Number.isFinite(sinceNum) && !uidValidityChanged) {
+      candidateUids = candidateUids.filter((u) => u > sinceNum);
     }
 
     const lim = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 15;
-    const selectedUids = uids.slice(0, lim);
+    // 取最新 N 封（UID 升序尾部切片后倒序，从新到旧）
+    const selectedUids = candidateUids.slice(-lim).reverse();
     let items = [];
     if (selectedUids.length) {
       const fetchRes = await session.runCommand(
-        'a5',
+        nextTag(),
         'UID FETCH',
         `UID FETCH ${selectedUids.join(',')} (FLAGS RFC822.SIZE BODY.PEEK[]<0.16384>)`,
       );
@@ -322,13 +451,19 @@ export async function fetchImapMessages({
       );
     }
 
-    try { await session.runCommand('a6', 'LOGOUT', 'LOGOUT'); } catch { /* 忽略登出阶段异常 */ }
+    try { await session.runCommand(nextTag(), 'LOGOUT', 'LOGOUT'); } catch { /* 忽略登出阶段异常 */ }
 
+    const maxUid = uids.length ? uids[uids.length - 1] : (selectedUids.length ? Math.max(...selectedUids) : undefined);
     return {
       items,
       total,
-      unseenCount: q || searchAll || since ? total : (uids.length || (items.length ? items.length : 0)),
-      uidsFound: uids.length,
+      unseenCount: q || searchAll || since ? total : (candidateUids.length || (items.length ? items.length : 0)),
+      uidsFound: candidateUids.length,
+      uidValidity,
+      uidNext,
+      maxUid,
+      nextSinceUid: maxUid,
+      uidValidityChanged,
     };
   } finally {
     clearTimeout(hardTimer);

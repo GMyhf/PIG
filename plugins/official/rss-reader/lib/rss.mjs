@@ -1,3 +1,7 @@
+import { safeFetchText, redactUrl } from './url-safety.mjs';
+
+export { redactUrl };
+
 export function decodeXmlEntities(s) {
   return String(s ?? '').replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos|nbsp|#39);/g, (m, ent) => {
     if (ent.startsWith('#x') || ent.startsWith('#X')) {
@@ -119,38 +123,13 @@ export function parseFeed(xmlInput, maxItems = 50) {
   return { title: feedTitle, format: isAtom ? 'atom' : 'rss2', items, rawItemCount: rawBlocks.length };
 }
 
-export async function fetchXmlText(url, ctx, { timeoutMs = 10000, maxBytes = 2 * 1024 * 1024, label = 'RSS' } = {}) {
-  const f = ctx?.services?.fetch ? (u, init) => ctx.services.fetch(u, init) : (u, init) => globalThis.fetch(u, init);
-  const res = await f(url, {
-    signal: AbortSignal.timeout(timeoutMs),
+export async function fetchXmlText(url, ctx, { timeoutMs = 10000, maxBytes = 2 * 1024 * 1024, label = 'RSS', allowLoopback = false } = {}) {
+  const res = await safeFetchText(url, {
+    timeoutMs,
+    maxBytes,
+    label,
+    allowLoopback: allowLoopback === true || ctx?.getConfigAllowLoopback === true,
     headers: { 'User-Agent': 'PIG-RSS-Reader/1.0', Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
   });
-  if (!res.ok) {
-    throw new Error(`${label} 拉取失败（HTTP ${res.status}）：${url}`);
-  }
-  const lenHeader = Number(res.headers?.get?.('content-length') || 0);
-  if (lenHeader && lenHeader > maxBytes) {
-    throw new Error(`${label} 响应超过大小上限（${maxBytes} 字节）：${url}`);
-  }
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try { await reader.cancel(); } catch { /* noop */ }
-        throw new Error(`${label} 响应超过大小上限（${maxBytes} 字节）：${url}`);
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return Buffer.concat(chunks).toString('utf8');
-  }
-  const text = await res.text();
-  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
-    throw new Error(`${label} 响应超过大小上限（${maxBytes} 字节）：${url}`);
-  }
-  return text;
+  return res.text;
 }
