@@ -159,7 +159,7 @@ describe('W2 R2 交互核心与 HTTP 接缝收口', () => {
 
     const out = await chat.chat({ text: '今天喝了什么茶？' });
     expect(out.reply).toBe('完成');
-    expect(calls[0].dataFlow).toBe('owned_nodes_only');
+    expect(calls[0].dataFlow).toBeUndefined(); // 普通非 U-06 对话不强制锁死 owned_nodes_only，保留用户已配置外部 Provider 可用
     const sysText = calls[0].messages[0].content;
     expect(sysText).not.toContain('超机密病历号码XYZ');
     expect(sysText).toContain('<memory_data>');
