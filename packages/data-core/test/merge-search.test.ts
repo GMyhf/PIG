@@ -202,8 +202,11 @@ describe('DataCore — Three-way merge & Search Index Blue-Green with real-time 
     const before = core.search({ namespace: 'secNs', query: '星舰', caller: 'bob' });
     expect(before.map((h) => h.objectId).sort()).toEqual([pub.objectId, secret.objectId].sort());
 
-    // Tighten override to only alice: bob immediately loses search results for secret (index NOT rebuilt).
-    core.setObjectAcl(secret.objectId, { allowedPrincipals: ['alice'] });
+    // Tighten override to only alice (non-admin bob rejected; explicit admin alice succeeds): bob immediately loses search results for secret.
+    expect(() => core.setObjectAcl(secret.objectId, { allowedPrincipals: ['alice'] }, { actor: 'bob' })).toThrowError(
+      expect.objectContaining({ code: 'PIG_FORBIDDEN' }),
+    );
+    core.setObjectAcl(secret.objectId, { allowedPrincipals: ['alice'] }, { actor: 'alice' });
     const afterBob = core.search({ namespace: 'secNs', query: '星舰', caller: 'bob' });
     expect(afterBob.map((h) => h.objectId)).toEqual([pub.objectId]);
     expect(core.search({ namespace: 'secNs', query: '星舰', caller: 'alice' }).map((h) => h.objectId)).toContain(secret.objectId);
