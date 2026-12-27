@@ -65,8 +65,13 @@ async function api(path, method = 'GET', body) {
   let data;
   try { data = JSON.parse(txt); } catch { data = { raw: txt }; }
   if (!r.ok || data?.ok === false) {
-    const err = new Error(data?.error?.message || data?.message || `请求失败 (${r.status})`);
+    const listMsg = Array.isArray(data?.errors) && data.errors.length
+      ? data.errors.map(x => (typeof x === 'string' ? x : (x?.message || JSON.stringify(x)))).join('；')
+      : '';
+    const msg = data?.error?.message || (typeof data?.error === 'string' ? data.error : '') || data?.message || listMsg || `请求失败 (${r.status})`;
+    const err = new Error(msg);
     err.status = r.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -1122,8 +1127,19 @@ function renderCoreSummaryStatic() {
   coreState.summaryRenderedFor = n.id;
   const head = $('#core-summary-head');
   if (head) {
+    const inspect = coreState.inspectCoreId === n.id ? coreState.inspectData : null;
+    const support = inspect?.support || inspect?.data?.support;
+    const healthFlag = firstDefined(inspect?.healthy, inspect?.available, inspect?.ready);
+    // status=active 仅代表实例存在；若 inspect 返回后端可用性/健康字段为 false，额外提示未就绪，不冒充可正常工作
+    const backendNotReady = (support && support.supported === false) || healthFlag === false;
+    const backendReady = (support && support.supported === true) || healthFlag === true;
+    const readinessPill = backendNotReady
+      ? `<span class="pill warn" title="运行时实例已创建，但实际后端能力未就绪，不代表可正常抓帧或执行">${n.id === 'camera' ? '⚠ 抓帧后端未就绪' : '⚠ 后端能力未就绪'}</span>`
+      : backendReady
+        ? `<span class="pill ok">${n.id === 'camera' ? '抓帧后端可用' : '后端能力可用'}</span>`
+        : '';
     head.innerHTML = `<div class="space-between"><div><h2 style="margin:0;font-size:20px">${esc(n.label)}</h2><div class="viz-muted mono" style="margin-top:2px">${esc(n.id)}</div></div>${deliveryPill(n.deliveryClass || n.statusItem?.deliveryClass || 'official_core')}</div>
-      <div class="viz-pill-row" style="margin-top:9px">${n.instantiated !== undefined ? statusPill(n.instantiated ? 'active' : 'offline', n.instantiated ? '已实例化' : '未实例化') : ''}${n.status ? statusPill(n.status) : ''}<span class="pill">包：${esc(n.package || '—')}</span></div>
+      <div class="viz-pill-row" style="margin-top:9px">${n.instantiated !== undefined ? statusPill(n.instantiated ? 'active' : 'offline', n.instantiated ? '已实例化' : '未实例化') : ''}${n.status ? statusPill(n.status, n.status === 'active' && backendNotReady ? '实例 active（未就绪）' : undefined) : ''}${readinessPill}<span class="pill">包：${esc(n.package || '—')}</span></div>
       <div class="viz-muted" style="margin-top:9px">${esc(n.note || '内核运行时组件，点击上方拓扑节点可切换查看。')}</div>`;
   }
   renderCoreQuickTest();
@@ -1373,6 +1389,7 @@ async function loadCoreInspect(taskId) {
     coreState.inspectData = data;
     coreState.inspectCoreId = coreId;
     if ($('#core-inspect-title')) $('#core-inspect-title').textContent = `${selectedCoreInfo().label} · 数据更新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+    renderCoreSummaryStatic();
     try { renderCoreInspectBody(coreId, data); }
     catch (renderErr) { if (bodyEl) bodyEl.innerHTML = inlineErrorHtml('内部视图渲染降级：' + renderErr.message) + prettyTree(data, 1) + rawJsonDetails(data); }
     updateQuickWorkflowOptions();
@@ -1507,17 +1524,40 @@ async function saveCoreConfigForm() {
   if (btn) { btn.disabled = true; btn.textContent = '正在应用…'; }
   try {
     const r = await api(`/v1/cores/config/${encodeURIComponent(coreId)}`, 'POST', { patch });
-    cfg.values = r.values && typeof r.values === 'object' ? r.values : { ...(cfg.values || {}), ...patch };
-    renderCoreConfigForm(coreId);
-    const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    $('#core-config-saved-at').textContent = `最近保存：${now}`;
-    const errList = asArray(r.errors).concat(r.errors && !Array.isArray(r.errors) ? [r.errors] : []);
-    const errHtml = errList.length ? `<div class="viz-error" style="margin-top:8px">${errList.map(e => esc(typeof e === 'string' ? e : (e.message || JSON.stringify(e)))).join('<br/>')}</div>` : '';
-    statusEl.innerHTML = `<div class="viz-ok-box">✓ 已实时生效${r.applied !== undefined ? `（applied：${esc(typeof r.applied === 'object' ? JSON.stringify(r.applied) : r.applied)}）` : ''}</div>${errHtml}`;
-    toast(errList.length ? '配置部分已应用，部分字段返回错误' : '参数已保存并应用到运行实例', errList.length ? 'err' : 'ok');
+    const errList = r && r.errors !== undefined && r.errors !== null
+      ? (Array.isArray(r.errors) ? r.errors : [r.errors])
+      : [];
+    const appliedValue = r?.applied;
+    // 诚实判定：仅 ok !== false 且 applied !== false 且后端无错误列表时才显示绿色成功
+    const appliedOk = r?.ok !== false && r?.applied !== false && errList.length === 0;
+    if (appliedOk) {
+      cfg.values = r.values && typeof r.values === 'object' ? r.values : { ...(cfg.values || {}), ...patch };
+      renderCoreConfigForm(coreId);
+      const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      $('#core-config-saved-at').textContent = `最近保存：${now}`;
+      statusEl.innerHTML = `<div class="viz-ok-box">✓ 已保存并应用到运行实例${appliedValue !== undefined && typeof appliedValue !== 'object' ? `（applied：${esc(appliedValue)}）` : ''}</div>`;
+      toast('已保存并应用到运行实例', 'ok');
+    } else {
+      const detailLines = errList.map(e => esc(typeof e === 'string' ? e : (e?.message || JSON.stringify(e))));
+      if (!detailLines.length && appliedValue !== undefined) {
+        detailLines.push(`applied：${esc(typeof appliedValue === 'object' ? JSON.stringify(appliedValue) : appliedValue)}`);
+      }
+      statusEl.innerHTML = `<div class="viz-warn-box" role="alert">⚠️ 配置已写入或校验未通过但未应用到运行实例，请修正后重试${detailLines.length ? `<div style="margin-top:7px">${detailLines.join('<br/>')}</div>` : ''}<div class="viz-muted" style="margin-top:6px">表单中的修改已保留，可修正后再次保存。</div></div>`;
+      toast('配置未应用到运行实例，请查看错误并重试', 'err');
+    }
   } catch (e) {
-    statusEl.innerHTML = inlineErrorHtml('保存失败：' + e.message + '（表单中的修改已保留）');
-    toast('配置保存失败：' + e.message, 'err');
+    const rawErrors = e?.data && e.data.errors !== undefined && e.data.errors !== null
+      ? (Array.isArray(e.data.errors) ? e.data.errors : [e.data.errors])
+      : [];
+    const lines = [];
+    if (e?.message) lines.push(e.message);
+    for (const item of rawErrors) {
+      const text = typeof item === 'string' ? item : (item?.message || JSON.stringify(item));
+      if (text && !lines.includes(text)) lines.push(text);
+    }
+    const httpTag = e?.status ? `（HTTP ${esc(e.status)}${e?.data?.applied === false ? '，applied: false' : ''}）` : '';
+    statusEl.innerHTML = `<div class="viz-error" role="alert">保存失败（未应用到运行实例）${httpTag}：配置已写入或校验未通过但未应用到运行实例，请修正后重试<div style="margin-top:7px">${lines.map(esc).join('<br/>')}</div><div style="margin-top:6px;font-weight:500">表单中的修改已保留。</div></div>`;
+    toast('配置保存失败：' + (lines[0] || e.message), 'err');
   } finally { if (btn) { btn.disabled = false; btn.textContent = '保存并应用到运行实例'; } }
 }
 
@@ -2300,8 +2340,9 @@ function renderTraceStepsHtml(steps) {
 }
 function renderBridgeResultHtml(r, transcriptInfo) {
   const mode = r?.bridgeMode || '';
-  const isFull = mode === 'autonomous_full';
   const st = r?.status || 'unknown';
+  // 徽标诚实性：只有 status === 'succeeded' 且 bridgeMode === 'autonomous_full' 才亮纯绿自主闭环
+  const isFull = mode === 'autonomous_full' && st === 'succeeded';
   const missing = asArray(r?.missingExternalParams), mocks = asArray(r?.mockUsed);
   let html = '';
   if (transcriptInfo) {
@@ -2309,10 +2350,27 @@ function renderBridgeResultHtml(r, transcriptInfo) {
       ? `<div class="bridge-result-banner warn">⚠️ 本地音频真实转写未成功，已按约定退回演示转写 fixture（未冒充真实音频识别结果）。原因：${esc(transcriptInfo.error || 'ASR 未返回文本')}</div>`
       : `<div class="bridge-result-banner ok">🎙️ 本地音频已通过 <b>${esc(transcriptInfo.capabilityId || 'speech.transcribe')}</b> 完成转写${transcriptInfo.bytes ? `（${fmtBytes(transcriptInfo.bytes)}）` : ''}，下方桥接使用该转写文本。</div>`;
   }
-  html += `<div class="bridge-result-banner ${isFull ? 'ok' : 'warn'}" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-      <span>${isFull ? '✅ 全链路真实自主桥接完成（无外部 mock）' : '⚠️ 已完成沙箱夹具桥接（含明确标注的本地夹具数据，未冒充外部真实平台）'}</span>
-      <span class="pill ${statusTone(st)}">status：${esc(st)}（${esc(labelOf(st, st))}）</span>
-    </div>`;
+  if (isFull) {
+    html += `<div class="bridge-result-banner ok" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <span>✅ 全链路真实自主桥接完成（无外部 mock）</span>
+        <span class="pill ${statusTone(st)}">status：${esc(st)}（${esc(labelOf(st, st))}）</span>
+      </div>`;
+  } else if (mode === 'autonomous_full') {
+    // 防御旧后端或缓存：bridgeMode 虽为 autonomous_full，但 status 为 partial/paused_input_required/failed 等未完成态
+    const stateHeadline = st === 'paused_input_required'
+      ? '等待审批 / 补充外部输入（桥接未完成）'
+      : st === 'partial' ? '部分完成（未达全链路闭环）' : (st === 'failed' ? '执行未完成（failed）' : `状态为 ${labelOf(st, st)}（未完成确认）`);
+    html += `<div class="bridge-result-banner warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div><div>⚠️ ${esc(stateHeadline)}</div>
+        <div class="viz-warn-box" style="margin-top:8px;font-weight:600">琥珀色提示：尽管 bridgeMode 标记为 <code>autonomous_full</code>，本次真实执行 <code>status=${esc(st)}</code>（${esc(labelOf(st, st))}）。结果徽标以真实执行状态 status 为准，不展示纯绿闭环标识，也不代表全链路已成功。</div></div>
+        <span class="pill ${statusTone(st)}">status：${esc(st)}（${esc(labelOf(st, st))}）</span>
+      </div>`;
+  } else {
+    html += `<div class="bridge-result-banner warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <span>${st === 'succeeded' ? '⚠️ 已完成沙箱夹具桥接（含明确标注的本地夹具数据，未冒充外部真实平台）' : `⚠️ 沙箱桥接未完全成功（当前状态：${esc(labelOf(st, st))} / ${esc(st)}），不冒充已完成闭环`}</span>
+        <span class="pill ${statusTone(st)}">status：${esc(st)}（${esc(labelOf(st, st))}）</span>
+      </div>`;
+  }
   if (transcriptInfo) {
     html += `<div class="viz-soft-box" style="margin-bottom:12px"><div class="kv-text" style="font-weight:700">语音转写原文摘要</div><div class="mem-hit-body">${esc(shortText(transcriptInfo.text, 360))}</div><details class="viz-details"><summary>查看完整转写原文（${transcriptInfo.text.length} 字）</summary><div class="kv-text" style="white-space:pre-wrap;margin-top:6px">${esc(transcriptInfo.text)}</div></details></div>`;
   }
@@ -2398,7 +2456,7 @@ async function runSelectedScenario() {
     scenarioState.lastResultHtml = html;
     scenarioState.lastResultForKey = scenarioState.selectedKey;
     if (resultWrap) resultWrap.innerHTML = html;
-    toast(`桥接执行完成：${labelOf(r.status, r.status || '已返回')}`, r.status === 'failed' ? 'err' : 'ok');
+    toast(`${r.status === 'succeeded' ? '桥接已完成' : '桥接未全链路成功（以 status 为准）'}：${labelOf(r.status, r.status || '已返回')}`, r.status === 'succeeded' ? 'ok' : 'err');
     loadScenarioRuns(true);
     loadScenarioCatalog(false);
   } catch (e) {
@@ -2439,7 +2497,7 @@ function renderScenarioRuns() {
   const list = scenarioState.runs;
   if (!list.length) { wrap.innerHTML = '<div class="empty">还没有桥接运行记录。执行一次上方场景后，记录会出现在这里。</div>'; return; }
   wrap.innerHTML = list.slice(0, 25).map((run, i) => `<div class="run-history-item">
-    <div class="space-between"><div class="row"><strong>${esc(shortText(run.title || run.scenarioTitle || `场景 ${run.scenarioId ?? run.scenarioCode ?? run.scenarioKey ?? ''}`, 48))}</strong>${run.bridgeMode ? `<span class="pill ${run.bridgeMode === 'autonomous_full' ? 'ok' : 'warn'}">${esc(labelOf(run.bridgeMode, run.bridgeMode))}</span>` : ''}${run.status ? statusPill(run.status) : ''}</div><div class="row"><span class="viz-muted">${esc(fmtTime(firstDefined(run.createdAt, run.startedAt, run.finishedAt, run.timestamp)))}</span><button class="btn sm" data-run-replay="${i}">回放 Trace</button></div></div>
+    <div class="space-between"><div class="row"><strong>${esc(shortText(run.title || run.scenarioTitle || `场景 ${run.scenarioId ?? run.scenarioCode ?? run.scenarioKey ?? ''}`, 48))}</strong>${run.bridgeMode ? `<span class="pill ${run.bridgeMode === 'autonomous_full' && run.status === 'succeeded' ? 'ok' : 'warn'}">${esc(labelOf(run.bridgeMode, run.bridgeMode))}</span>` : ''}${run.status ? statusPill(run.status) : ''}</div><div class="row"><span class="viz-muted">${esc(fmtTime(firstDefined(run.createdAt, run.startedAt, run.finishedAt, run.timestamp)))}</span><button class="btn sm" data-run-replay="${i}">回放 Trace</button></div></div>
     ${run.summary ? `<div class="kv-text" style="margin-top:6px">${esc(shortText(summaryTextOf(run.summary) || run.summary, 180))}</div>` : ''}
     <div id="run-replay-${i}" class="run-replay-box" data-run-idx="${i}" style="display:none;margin-top:10px"></div>
   </div>`).join('');
