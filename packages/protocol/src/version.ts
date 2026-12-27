@@ -20,6 +20,13 @@ export interface NegotiatedVersion {
   contractVersion: string;
   encoding: 'json';
   maxInlineBytes: number;
+  /** 有损降级告警（ADR-0022）：被丢弃/收窄的非必需字段或扩展必须显式列出，禁止静默伪造默认值。 */
+  downgradeWarnings?: string[];
+}
+
+export interface NegotiateVersionOptions {
+  /** 安全/租约关键扩展：远端不支持时必须拒绝降级执行（抛 PIG_VERSION_INCOMPATIBLE）。 */
+  requiredExtensions?: string[];
 }
 
 function extractMajors(h: VersionHandshakeLike): number[] {
@@ -45,6 +52,7 @@ function extractEncodings(h: VersionHandshakeLike): string[] {
 export function negotiateVersion(
   local: VersionHandshakeLike,
   remote: VersionHandshakeLike,
+  opts?: NegotiateVersionOptions,
 ): NegotiatedVersion {
   const localMajors = extractMajors(local);
   const remoteMajors = extractMajors(remote);
@@ -53,7 +61,7 @@ export function negotiateVersion(
     throw new PigException(
       'PIG_VERSION_INCOMPATIBLE',
       `No compatible contract major version between local [${localMajors.join(',')}] and remote [${remoteMajors.join(',')}]`,
-      { retryable: false },
+      { retryable: false, details: detailsWithRanges(localMajors, remoteMajors) },
     );
   }
   const localEnc = extractEncodings(local);
@@ -73,11 +81,44 @@ export function negotiateVersion(
     local.maxInlineBytes ?? MAX_INLINE_BYTES,
     remote.maxInlineBytes ?? MAX_INLINE_BYTES,
   );
+
+  const localExts = Array.isArray(local.supportedExtensions) ? local.supportedExtensions : [];
+  const remoteHasExtList = Array.isArray(remote.supportedExtensions);
+  const remoteExts = remoteHasExtList ? (remote.supportedExtensions as string[]) : [];
+  const required = [
+    ...(Array.isArray(opts?.requiredExtensions) ? opts!.requiredExtensions! : []),
+    ...(Array.isArray(local.requiredExtensions) ? (local.requiredExtensions as string[]) : []),
+  ];
+  const missingRequired = required.filter((e) => !remoteExts.includes(e));
+  if (missingRequired.length > 0) {
+    throw new PigException(
+      'PIG_VERSION_INCOMPATIBLE',
+      `Peer does not support required security/lease extensions [${missingRequired.join(',')}]; refusing lossy downgrade`,
+      { retryable: false, details: { missingExtensions: missingRequired } },
+    );
+  }
+  const downgradeWarnings: string[] = [];
+  if (remoteHasExtList) {
+    for (const ext of localExts) {
+      if (!remoteExts.includes(ext) && !required.includes(ext)) {
+        downgradeWarnings.push(`Optional extension '${ext}' is not supported by peer; corresponding optional semantics omitted`);
+      }
+    }
+  }
+  if (localMinor > minor) {
+    downgradeWarnings.push(`preferredMinor downgraded from ${localMinor} to ${minor}; fields above minor ${minor} must not be assumed present`);
+  }
+
   return {
     contractVersion: `${major}.${minor}.0`,
     encoding: 'json',
     maxInlineBytes,
+    ...(downgradeWarnings.length > 0 ? { downgradeWarnings } : {}),
   };
+}
+
+function detailsWithRanges(localMajors: number[], remoteMajors: number[]): Record<string, unknown> {
+  return { localSupportedMajors: localMajors, remoteSupportedMajors: remoteMajors };
 }
 
 /** 校验内联载荷大小，超过 256KB 抛 PIG_RESOURCE_EXHAUSTED。 */

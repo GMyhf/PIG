@@ -5,5 +5,6 @@ export {
   streamChunkToAgUi,
   agUiEventToDisplayHint,
   INTERRUPT_DOWNGRADE_WARNING,
+  CANCELLED_CODE,
 } from './mapper.js';
 export type { StreamChunkLike } from './mapper.js';
