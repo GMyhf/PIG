@@ -1,4 +1,4 @@
-// Pure JS ESM child-process host script for SubprocessUnitHost (ADR-0042(5)).
+// Pure JS ESM child-process host script for SubprocessUnitHost (ADR-0042(5), ADR-0044(2)).
 // Forked with IPC + advanced serialization (Float32Array / Buffer native clone).
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,8 +14,11 @@ const modelDir = process.env.PIG_MODEL_DIR || '';
 const unitDir = process.env.PIG_UNIT_DIR || (entry ? path.dirname(entry) : process.cwd());
 
 const activeControllers = new Map();
+const pendingRpc = new Map();
+let rpcSeq = 0;
 let instance = null;
 let mod = null;
+let shutdownPromise = null;
 
 function errPayload(err) {
   const rawCode = err && typeof err.code === 'string' ? err.code : '';
@@ -27,6 +30,96 @@ function errPayload(err) {
   const retryable = typeof err?.retryable === 'boolean' ? err.retryable : code === 'PIG_TIMEOUT' || code === 'PIG_UPSTREAM_ERROR';
   const details = err && typeof err.details === 'object' && err.details !== null ? JSON.parse(JSON.stringify(err.details, (k, v) => typeof v === 'string' && v.length > 300 ? v.slice(0, 300) : v)) : undefined;
   return { code, message, retryable, details };
+}
+
+function hostCall(method, params, unitRequestId) {
+  return new Promise((resolve, reject) => {
+    if (!process.connected) {
+      reject(Object.assign(new Error('host IPC channel unavailable'), { code: 'PIG_CAPABILITY_UNAVAILABLE' }));
+      return;
+    }
+    const rpcRequestId = `rpc-${process.pid}-${Date.now().toString(36)}-${(++rpcSeq).toString(36)}`;
+    const timer = setTimeout(() => {
+      pendingRpc.delete(rpcRequestId);
+      reject(Object.assign(new Error(`host RPC '${String(method)}' timed out`), { code: 'PIG_TIMEOUT' }));
+    }, 30_000);
+    timer.unref?.();
+    pendingRpc.set(rpcRequestId, { resolve, reject, timer });
+    try {
+      process.send({
+        type: 'rpc',
+        requestId: rpcRequestId,
+        unitRequestId,
+        method: String(method),
+        params,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      pendingRpc.delete(rpcRequestId);
+      reject(err);
+    }
+  });
+}
+
+function failAllPendingRpc(reason) {
+  for (const [, entryRpc] of pendingRpc) {
+    clearTimeout(entryRpc.timer);
+    entryRpc.reject(Object.assign(new Error(reason), { code: 'PIG_CAPABILITY_UNAVAILABLE' }));
+  }
+  pendingRpc.clear();
+}
+
+async function disposeLoadedModules() {
+  // Abort active controllers so cooperative async ops unwind before dispose/close.
+  for (const ctrl of activeControllers.values()) {
+    try { ctrl.abort(); } catch { /* ignore */ }
+  }
+  const targets = [];
+  for (const candidate of [instance, mod, mod && typeof mod.default === 'object' ? mod.default : null, mod && typeof mod.default === 'function' ? mod.default : null]) {
+    if (candidate && (typeof candidate === 'object' || typeof candidate === 'function') && !targets.includes(candidate)) {
+      targets.push(candidate);
+    }
+  }
+  const seenFns = new Set();
+  for (const target of targets) {
+    for (const name of ['dispose', 'close']) {
+      const fn = target[name];
+      if (typeof fn === 'function' && !seenFns.has(fn)) {
+        seenFns.add(fn);
+        try {
+          await fn.call(target);
+        } catch { /* best-effort dispose */ }
+      }
+    }
+  }
+}
+
+function requestExit(exitCode = 0) {
+  failAllPendingRpc('unit host is shutting down');
+  if (process.connected) {
+    try {
+      process.send({ type: 'bye', unitId }, () => process.exit(exitCode));
+      // Fallback timer kept ref'd so process exits even if IPC callback never fires.
+      setTimeout(() => process.exit(exitCode), 200);
+      return;
+    } catch { /* fall through */ }
+  }
+  process.exit(exitCode);
+}
+
+function initiateShutdown(exitCode = 0) {
+  if (!shutdownPromise) {
+    // Hard fallback timer so a hanging dispose() never prevents child exit (parent also enforces SIGKILL backstop).
+    const hardTimer = setTimeout(() => process.exit(exitCode), 1400);
+    shutdownPromise = Promise.resolve()
+      .then(() => disposeLoadedModules())
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(hardTimer);
+        requestExit(exitCode);
+      });
+  }
+  return shutdownPromise;
 }
 
 async function bootstrap() {
@@ -53,25 +146,47 @@ async function bootstrap() {
   process.on('message', (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'shutdown') {
-      try {
-        if (instance && typeof instance.dispose === 'function') instance.dispose();
-      } catch { /* ignore */ }
-      if (process.connected) {
-        process.send({ type: 'bye', unitId }, () => process.exit(0));
-        setTimeout(() => process.exit(0), 300).unref();
-      } else {
-        process.exit(0);
-      }
+      void initiateShutdown(0);
       return;
     }
     if (msg.type === 'cancel') {
       const ctrl = activeControllers.get(msg.requestId);
-      if (ctrl) ctrl.abort();
+      if (ctrl) {
+        try { ctrl.abort(); } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (msg.type === 'rpcResult') {
+      const entryRpc = pendingRpc.get(msg.requestId);
+      if (!entryRpc) return;
+      pendingRpc.delete(msg.requestId);
+      clearTimeout(entryRpc.timer);
+      if (msg.ok) {
+        entryRpc.resolve(msg.result);
+      } else {
+        const e = msg.error ?? {};
+        const err = Object.assign(new Error(e.message || 'host RPC failed'), {
+          code: typeof e.code === 'string' ? e.code : 'PIG_UPSTREAM_ERROR',
+          retryable: typeof e.retryable === 'boolean' ? e.retryable : false,
+          details: e.details,
+        });
+        entryRpc.reject(err);
+      }
       return;
     }
     if (msg.type === 'execute') {
+      if (shutdownPromise) {
+        if (process.connected) {
+          process.send({ type: 'result', requestId: msg.requestId, ok: false, error: { code: 'PIG_CAPABILITY_UNAVAILABLE', message: 'unit host is shutting down', retryable: true } });
+        }
+        return;
+      }
       void handleExecute(msg);
     }
+  });
+
+  process.on('SIGTERM', () => {
+    void initiateShutdown(0);
   });
 
   process.send({ type: 'ready', unitId });
@@ -86,6 +201,11 @@ async function handleExecute(msg) {
     modelDir: msg.modelDir || modelDir,
     unitDir,
     requestId,
+    opId,
+    idempotent: msg.idempotent,
+    idempotencyKey: msg.idempotencyKey,
+    fencingToken: msg.fencingToken,
+    hostCall: (method, params) => hostCall(method, params, requestId),
   };
   try {
     let output;
