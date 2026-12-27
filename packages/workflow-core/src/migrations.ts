@@ -93,4 +93,32 @@ CREATE TABLE IF NOT EXISTS wf_stream_chunks (
 CREATE INDEX IF NOT EXISTS idx_wf_stream_chunks_created ON wf_stream_chunks(stream_id, created_at);
 `,
   },
+  {
+    version: 6001,
+    name: 'pig_workflow_triggers_and_definitions',
+    sql: `
+CREATE TABLE IF NOT EXISTS wf_triggers (
+  trigger_id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  schedule_json TEXT NOT NULL,
+  workflow_json TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  next_run_at INTEGER,
+  last_run_at INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wf_triggers_enabled_next ON wf_triggers(enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS wf_workflow_defs (
+  workflow_id TEXT PRIMARY KEY,
+  version TEXT,
+  object_ref TEXT,
+  spec_json TEXT NOT NULL,
+  rev INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL
+);
+`,
+  },
 ];

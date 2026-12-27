@@ -152,7 +152,8 @@ describe('AgentCore', () => {
     };
 
     const core1 = track(new AgentCore({ nodeId: 'n1', dataDir, gateway, provider }));
-    const paused = await core1.runTask({ goal: '写入文件' });
+    // Explicit write tool whitelist: unspecified tools now default to a read-only safe set.
+    const paused = await core1.runTask({ goal: '写入文件', tools: ['fs.write'] });
     expect(paused.status).toBe('paused_input_required');
     expect(paused.interruptId).toBeTruthy();
     expect(paused.permissionRequest).toBeTruthy();
