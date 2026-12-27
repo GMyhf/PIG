@@ -325,9 +325,19 @@ export async function handleEcosystemHttpRequest(
     }
     if (pathname === '/v1/plugins/install' && method === 'POST') {
       const body = await readBody(req);
+      const devAuth = (req as any)._pigDeviceAuth;
+      // Never trust a raw client-supplied approvedBy string on non-loopback requests as proof of permission approval.
+      const explicitConsent = body.approvePermissions === true;
+      const approver = loopback
+        ? (body.approvedBy || 'local_console_user')
+        : (explicitConsent ? `device:${devAuth?.deviceId || 'remote'}` : undefined);
       const out = await pe.install(
         { pluginId: body.pluginId, dir: body.dir },
-        { approvedBy: body.approvedBy, autoEnable: body.autoEnable !== false, autoApprovePermissions: body.autoApprovePermissions },
+        {
+          approvedBy: approver,
+          autoEnable: body.autoEnable !== false,
+          autoApprovePermissions: loopback ? body.autoApprovePermissions : false,
+        },
       );
       sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
@@ -338,9 +348,22 @@ export async function handleEcosystemHttpRequest(
       sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
+    if (pathname === '/v1/plugins/approve-pending' && method === 'POST') {
+      const body = await readBody(req);
+      const devAuth = (req as any)._pigDeviceAuth;
+      const out = await pe.approvePendingInstall(String(body.pluginId || ''), {
+        approvedBy: loopback ? (body.approvedBy || 'local_console_user') : `device:${devAuth?.deviceId || 'remote'}`,
+      });
+      sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
+      return true;
+    }
     if (pathname === '/v1/plugins/enable' && method === 'POST') {
       const body = await readBody(req);
-      const out = await pe.enable(String(body.pluginId || ''), { approvedBy: body.approvedBy || 'api-user' });
+      const devAuth = (req as any)._pigDeviceAuth;
+      const out = await pe.enable(String(body.pluginId || ''), {
+        approvedBy: loopback ? (body.approvedBy || 'api-user') : (body.approvePending === true ? `device:${devAuth?.deviceId || 'remote'}` : undefined),
+        approvePending: body.approvePending === true,
+      });
       sendJson(res, out?.ok === false ? statusForFailure(out) : 200, { ...out, ok: out?.ok !== false });
       return true;
     }
