@@ -99,7 +99,7 @@ export function requiredScopeForRequest(method: string, pathname: string, body?:
     if (/^(记住|帮我记一下|记一下)\s*[:：]\s*/.test(msg)) return 'memory:write';
     return 'chat';
   }
-  if (pathname.startsWith('/v1/chat/')) return m === 'GET' ? 'chat' : 'chat';
+  if (pathname === '/v1/chat' || pathname.startsWith('/v1/chat/')) return 'chat';
   if (pathname.startsWith('/v1/pet/voice')) return 'voice';
   if (pathname.startsWith('/v1/capabilities/invoke')) return 'chat';
   if (pathname.startsWith('/v1/memory/query') || pathname.startsWith('/v1/memory/graph')) return 'memory:read';
