@@ -342,6 +342,7 @@ export interface CapabilityGatewayOptions {
   energy?: any;
   /** 远端请求签名钩子（由 NodeRuntime 注入 RemoteCore 签名器）：返回附加到 HTTP 请求的 header 字典。 */
   signRemoteRequest?: (method: string, url: string, bodyObj: unknown) => Record<string, string>;
+  resolveL2TlsOptions?: (endpointUrl: string, targetNodeId?: string) => Promise<Record<string, any> | undefined>;
 }
 
 export class CapabilityGateway {
@@ -354,6 +355,7 @@ export class CapabilityGateway {
   private readonly fetchFn: typeof fetch;
   energy?: any;
   signRemoteRequest?: (method: string, url: string, bodyObj: unknown) => Record<string, string>;
+  resolveL2TlsOptions?: (endpointUrl: string, targetNodeId?: string) => Promise<Record<string, any> | undefined>;
   private readonly activeMap = new Map<string, { capabilityId: string; coreTag: string; startedAt: number; count: number; targetNodeId?: string }>();
   private lastActivityFinishedAt = 0;
   private lastActivityCore: string | null = null;
@@ -864,19 +866,26 @@ export class CapabilityGateway {
 
   private async invokeRemote(endpointUrl: string, capabilityId: string, input: unknown, opts: InvokeOptions): Promise<any> {
     const base = endpointUrl.replace(/\/+$/, '');
-    // L2 HTTP/2 transport branch: h2://host:port or http2://host:port or h2c://host:port
-    if (/^(?:h2|h2c|http2):\/\//i.test(base)) {
-      const httpOrigin = base.replace(/^(?:h2|h2c|http2):\/\//i, 'http://');
+    // L2 HTTP/2 transport branch: h2:// / h2c:// (plaintext) and h2s:// / http2s:// (TLS pinned)
+    if (/^(?:h2|h2c|http2|h2s|http2s):\/\//i.test(base)) {
+      const scheme = (base.match(/^([a-z0-9]+):\/\//i)?.[1] || 'h2').toLowerCase();
+      const isTlsScheme = scheme === 'h2s' || scheme === 'http2s';
+      const httpOrigin = base.replace(/^(?:h2s|http2s|h2|h2c|http2):\/\//i, isTlsScheme ? 'https://' : 'http://');
       const timeoutMs = Math.max(1, Number(opts.timeoutMs ?? 60_000));
-      let client = this.h2Clients.get(httpOrigin);
+      const clientKey = isTlsScheme ? `${httpOrigin}|${opts.targetNodeId || ''}` : httpOrigin;
+      let client = this.h2Clients.get(clientKey);
       if (!client) {
+        const tlsOpts = isTlsScheme
+          ? (this.resolveL2TlsOptions ? await this.resolveL2TlsOptions(httpOrigin, opts.targetNodeId) : undefined)
+          : undefined;
         client = new H2RpcClient(httpOrigin, {
           nodeId: this.localNodeId,
           timeoutMs,
+          ...(isTlsScheme ? { tls: tlsOpts || {} } : {}),
           getAuthHeaders: (method: string, path: string, bodyObj?: unknown) =>
             this.signRemoteRequest ? this.signRemoteRequest(method, `${httpOrigin}${path}`, bodyObj) : {},
         } as any);
-        this.h2Clients.set(httpOrigin, client);
+        this.h2Clients.set(clientKey, client);
       }
       try {
         return await client.rpc('capability.invoke', {

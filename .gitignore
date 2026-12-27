@@ -6,6 +6,8 @@ node_modules/
 .pig-data/**
 dist-bundle/
 data/
+pig-data/
+pig-data/**
 .pig-data/
 logs/
 tmp/

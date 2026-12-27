@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 系统级悬浮猪球权限（显示在其他应用上层） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- Termux official RUN_COMMAND plugin permission -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
@@ -36,14 +38,6 @@
             </intent-filter>
         </activity>
 
-        <!-- 双击小猪弹出的原生对话窗口 -->
-        <activity
-            android:name=".PetChatActivity"
-            android:exported="false"
-            android:theme="@android:style/Theme.Material.Light.Dialog"
-            android:windowSoftInputMode="adjustResize|stateAlwaysVisible"
-            android:launchMode="singleTop" />
-
         <!-- 保活前台服务 -->
         <service
             android:name=".PigKeepAliveService"
@@ -55,11 +49,16 @@
                 android:value="termux_node_keepalive_and_ondevice_asr_bridge" />
         </service>
 
-        <!-- 系统级原生悬浮猪球（WindowManager 悬浮在所有 App 上方） -->
+        <!-- 系统级原生悬浮猪球（前台服务 + WindowManager 悬浮在所有 App 上方） -->
         <service
             android:name=".FloatingPetService"
             android:enabled="true"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_pet_overlay_conversation" />
+        </service>
 
         <receiver
             android:name=".BootCompletedReceiver"

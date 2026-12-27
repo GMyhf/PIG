@@ -1,29 +1,35 @@
 package ai.pig.mobile
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.net.HttpURLConnection
-import java.net.URL
+import android.widget.Toast
 import kotlin.concurrent.thread
 
 /**
- * MainActivity — PIG 手机原生 App 容器（纯 Android SDK 框架组件）。
- * 默认打开 /mobile/ 手机专属移动端页面，另提供总控制台 / 设置 / 猪球三个原生底栏标签；
- * 自动探测最佳电脑节点连接（优先 USB 反向隧道 127.0.0.1，不可达自动回退 Tailscale 直连地址），
- * 支持点击状态栏修改服务器地址或通过 intent extra `base_url` 配置（传 "auto" 恢复自动选择）。
+ * MainActivity — PIG 手机 App 容器。
+ * 只呈现一套手机界面（/mobile/），不再有原生底栏 + 网页底栏两层菜单；
+ * 不再向用户显示 IP、端口号或内部节点 ID；启动即自动并行寻找 USB / Tailscale / Wi-Fi 通道连接。
  */
 class MainActivity : Activity() {
 
@@ -31,95 +37,69 @@ class MainActivity : Activity() {
         const val PREF_NAME = "pig_mobile_prefs"
         const val KEY_RUNTIME_PORT = "runtime_port"
         const val KEY_BASE_URL = "base_url"
+        const val KEY_OVERLAY_ENABLED = "overlay_pet_enabled"
         const val DEFAULT_PORT = 17890
         const val DEFAULT_TAILSCALE_URL = "http://100.64.0.10:17890"
+        const val REQ_FILE_CHOOSER = 4101
+        const val REQ_RUNTIME_PERMS = 4102
+        const val REQ_WEBRTC_PERMS = 4103
     }
 
     private lateinit var webView: WebView
-    private lateinit var navButtons: List<Button>
-    private lateinit var statusText: TextView
-    private val routes = listOf("/mobile/", "/console", "/settings", "/pet")
-    private val labels = listOf("手机助手", "控制台", "设置", "猪球")
-    private var currentTab = 0
-    @Volatile private var activeBaseUrl = "http://127.0.0.1:17890"
-    private var lastFallbackMs = 0L
+    private var loadedBaseUrl = ""
+    private var currentMobileTab = ""
+    private var overlayBtn: Button? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingWebPermission: PermissionRequest? = null
 
-    private val runtimePort: Int
-        get() = getSharedPreferences(PREF_NAME, MODE_PRIVATE).getInt(KEY_RUNTIME_PORT, DEFAULT_PORT)
-
-    private val customBaseUrl: String
-        get() = getSharedPreferences(PREF_NAME, MODE_PRIVATE).getString(KEY_BASE_URL, "")?.trim() ?: ""
-
-    private fun candidateUrls(): List<String> {
-        val list = mutableListOf<String>()
-        if (customBaseUrl.isNotBlank()) list.add(customBaseUrl.removeSuffix("/"))
-        val def = customBaseUrl.removeSuffix("/")
-        list.add("http://127.0.0.1:$runtimePort")
-        val ts = if (customBaseUrl.startsWith("http")) defaultPcTailscalePortAware() else DEFAULT_TAILSCALE_URL
-        if (!list.contains(ts)) list.add(ts)
-        list.add("http://127.0.0.1:$runtimePort")
-        return list.distinct()
-    }
-
-    private fun defaultPcTailscalePortAware(): String {
-        val uri = Uri.parse(DEFAULT_TAILSCALE_URL)
-        val port = if (runtimePort == DEFAULT_PORT) uri.port else runtimePort
-        return "${uri.scheme}://${uri.host}:$port"
-    }
-
-    private fun applyBaseUrlExtra(intent: Intent?) {
-        val extra = intent?.getStringExtra("base_url") ?: return
-        val prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit()
-        if (extra.equals("auto", ignoreCase = true) || extra.isBlank()) prefs.remove(KEY_BASE_URL)
-        else prefs.putString(KEY_BASE_URL, extra.trim().removeSuffix("/"))
-        prefs.apply()
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun reconnect() {
+            runOnUiThread { reconnectAuto() }
+        }
+        @JavascriptInterface
+        fun toggleOverlayPet() {
+            runOnUiThread { toggleOverlayPet() }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyBaseUrlExtra(intent)
-        activeBaseUrl = candidateUrls().first()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F6F9FE"))
         }
 
+        // Minimal clean header: brand name on left, floating pig toggle + connection menu on right (no URL/status clutter)
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(24, 20, 20, 16)
+            setPadding(28, 16, 20, 12)
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#EFE9FF"))
+            setBackgroundColor(Color.parseColor("#F6F9FE"))
         }
         val title = TextView(this).apply {
             text = "PIG 猪伙伴"
-            textSize = 17f
+            textSize = 18f
             setTextColor(Color.parseColor("#3D317A"))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val urlBtn = Button(this).apply {
-            text = "节点地址"
-            textSize = 11f
-            setOnClickListener { showServerDialog() }
+        val overlayToggle = Button(this).apply {
+            text = if (FloatingPetService.isRunning) "关闭悬浮猪" else "悬浮小猪"
+            textSize = 12f
+            setOnClickListener { toggleOverlayPet() }
         }
-        val overlayBtn = Button(this).apply {
-            text = "悬浮球"
-            textSize = 11f
-            setOnClickListener { requestOverlayPermission() }
+        overlayBtn = overlayToggle
+        val connBtn = Button(this).apply {
+            text = "连接"
+            textSize = 12f
+            setOnClickListener { showConnectionMenu() }
         }
         header.addView(title)
-        header.addView(urlBtn)
-        header.addView(overlayBtn)
+        header.addView(overlayToggle)
+        header.addView(connBtn)
         root.addView(header)
-
-        statusText = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#5A5080"))
-            setPadding(24, 8, 24, 8)
-            text = "正在寻找电脑 PIG 节点…（点我手动改地址）"
-            setOnClickListener { showServerDialog() }
-        }
-        root.addView(statusText)
 
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
@@ -129,138 +109,244 @@ class MainActivity : Activity() {
             settings.displayZoomControls = false
             settings.useWideViewPort = false
             settings.loadWithOverviewMode = false
+            addJavascriptInterface(NativeBridge(), "PigNativeBridge")
             webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    if (url != null && url.startsWith("http") && !url.startsWith("data:")) {
-                        statusText.text = "已连接 · $url（点此改节点）"
-                    }
-                }
                 @Deprecated("Deprecated in Java")
                 override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
                     super.onReceivedError(view, errorCode, description, failingUrl)
-                    val now = System.currentTimeMillis()
-                    if (failingUrl == null || !failingUrl.startsWith("http")) return
-                    if (now - lastFallbackMs < 5000) return
-                    val cands = candidateUrls()
-                    val next = cands.firstOrNull { !failingUrl.startsWith(it) } ?: return
-                    lastFallbackMs = now
-                    activeBaseUrl = next
-                    runOnUiThread {
-                        statusText.text = "主地址未通，自动切换备用连接 $next …"
-                        view?.loadUrl("$next${routes[currentTab]}")
+                    if (failingUrl != null && view != null && failingUrl == view.url) {
+                        view.postDelayed({ reconnectAuto() }, 1200)
+                    }
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(webView: WebView?, callback: ValueCallback<Array<Uri>>?, fileParams: FileChooserParams?): Boolean {
+                    filePathCallback?.onReceiveValue(null)
+                    filePathCallback = callback
+                    val accept = fileParams?.acceptTypes?.firstOrNull { it.isNotBlank() } ?: "*/*"
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = if (accept.startsWith("image/") || accept.startsWith("audio/")) accept else "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    return try {
+                        startActivityForResult(Intent.createChooser(intent, "选择图片或文件"), REQ_FILE_CHOOSER)
+                        true
+                    } catch (e: ActivityNotFoundException) {
+                        filePathCallback = null
+                        false
+                    }
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    if (!isTrustedWebOrigin(request.origin.toString())) {
+                        request.deny()
+                        return
+                    }
+                    val wanted = mutableListOf<String>()
+                    if (request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) wanted.add("RECORD_AUDIO")
+                    if (request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) wanted.add("CAMERA")
+                    val granted = wanted.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+                    if (granted) {
+                        val toGrant = request.resources.filter { it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE }
+                        request.grant(toGrant.toTypedArray())
+                    } else {
+                        pendingWebPermission?.deny()
+                        pendingWebPermission = request
+                        try { requestPermissions(wanted.toTypedArray(), REQ_WEBRTC_PERMS) } catch (_: Exception) { request.deny(); pendingWebPermission = null }
                     }
                 }
             }
         }
         root.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(8, 10, 8, 14)
-            setBackgroundColor(Color.WHITE)
-        }
-        navButtons = labels.mapIndexed { idx, label ->
-            Button(this).apply {
-                text = label
-                textSize = 13f
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    setMargins(5, 0, 5, 0)
-                }
-                setOnClickListener { selectTab(idx) }
-            }.also { bottomBar.addView(it) }
-        }
-        root.addView(bottomBar)
-
         setContentView(root)
-        connectBestAndLoad(savedInstanceState?.getInt("tab") ?: 0)
+        // Show page immediately on last-known/cached fastest endpoint, while parallel probing refines it in background
+        activeBaseUrl = NodeEndpoint.resolveBaseUrl(this, forceRefresh = false)
+        webView.loadUrl(activeBaseUrl + "/mobile/")
+        loadedBaseUrl = activeBaseUrl
+        thread {
+            val best = NodeEndpoint.resolveBaseUrl(this, forceRefresh = true)
+            runOnUiThread {
+                activeBaseUrl = best
+                if (loadedBaseUrl != best) {
+                    loadedBaseUrl = best
+                    webView.loadUrl("$best/mobile/")
+                }
+            }
+        }
+        requestStartupPermissions()
+        ensureOverlayPetAutoStart()
+    }
+
+    private fun requestStartupPermissions() {
+        val toAsk = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) toAsk.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) toAsk.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (toAsk.isNotEmpty()) try { requestPermissions(toAsk.toTypedArray(), REQ_RUNTIME_PERMS) } catch (_: Exception) {}
+    }
+
+    private fun startForegroundServiceCompat(intent: Intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        } catch (_: Exception) {
+            try { startService(intent) } catch (_: Exception) {}
+        }
+    }
+
+    private fun ensureOverlayPetAutoStart() {
+        val enabled = getSharedPreferences(PREF_NAME, MODE_PRIVATE).getBoolean(KEY_OVERLAY_ENABLED, true)
+        if (!enabled || FloatingPetService.isRunning || !Settings.canDrawOverlays(this)) return
+        startForegroundServiceCompat(Intent(this, FloatingPetService::class.java))
+    }
+
+    private fun isTrustedWebOrigin(origin: String): Boolean {
+        try {
+            val o = Uri.parse(origin)
+            val b = Uri.parse(loadedBaseUrl.ifBlank { activeBaseUrl })
+            if (o.host.equals(b.host, ignoreCase = true) && o.port == b.port) return true
+            return o.host == "127.0.0.1" || o.host == "localhost"
+        } catch (_: Exception) { return false }
+    }
+
+    private var activeBaseUrl: String = "http://127.0.0.1:17890"
+
+    private fun isSafeIntentBaseUrl(raw: String): Boolean {
+        try {
+            val u = Uri.parse(raw)
+            if (u.scheme != "http" && u.scheme != "https") return false
+            val h = (u.host ?: "").lowercase()
+            return h == "localhost" || h == "127.0.0.1" || h == "::1"
+                || h.startsWith("192.168.") || h.startsWith("10.")
+                || (h.startsWith("172.") && (h.substringAfter("172.").substringBefore(".").toIntOrNull() ?: 0) in 16..31)
+                || (h.startsWith("100.") && (h.substringAfter("100.").substringBefore(".").toIntOrNull() ?: -1) in 64..127)
+                || h.endsWith(".ts.net")
+        } catch (_: Exception) { return false }
+    }
+
+    private fun applyBaseUrlExtra(intent: Intent?) {
+        val extra = intent?.getStringExtra("base_url") ?: return
+        val ed = getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit()
+        if (extra.equals("auto", ignoreCase = true) || extra.isBlank()) {
+            ed.remove(KEY_BASE_URL)
+        } else {
+            val clean = extra.trim().removeSuffix("/")
+            if (isSafeIntentBaseUrl(clean)) ed.putString(KEY_BASE_URL, clean)
+            else Toast.makeText(this, "已忽略不可信的外部地址参数", Toast.LENGTH_SHORT).show()
+        }
+        ed.apply()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         applyBaseUrlExtra(intent)
-        connectBestAndLoad(currentTab)
+        reconnectAuto()
     }
 
-    private fun connectBestAndLoad(initialTab: Int) {
-        currentTab = initialTab.coerceIn(0, routes.size - 1)
-        val cands = candidateUrls()
-        statusText.text = "正在探测电脑节点连接…"
+    private fun reconnectAuto() {
+        Toast.makeText(this, "正在自动寻找电脑小猪…", Toast.LENGTH_SHORT).show()
         thread {
-            var chosen: String? = null
-            for (cand in cands) {
-                try {
-                    val conn = URL("$cand/health").openConnection() as HttpURLConnection
-                    conn.connectTimeout = 1600
-                    conn.readTimeout = 1600
-                    conn.requestMethod = "GET"
-                    if (conn.responseCode == 200) chosen = cand
-                    conn.disconnect()
-                } catch (_: Exception) { }
-                if (chosen != null) break
-            }
-            val finalBase = chosen ?: cands.first()
+            val best = NodeEndpoint.resolveBaseUrl(this, forceRefresh = true)
             runOnUiThread {
-                activeBaseUrl = finalBase
-                statusText.text = "节点：$finalBase（点此改地址）"
-                selectTab(currentTab)
+                activeBaseUrl = best
+                loadedBaseUrl = best
+                webView.loadUrl("$best/mobile/")
             }
         }
     }
 
-    private fun selectTab(index: Int) {
-        currentTab = index.coerceIn(0, routes.size - 1)
-        webView.loadUrl(activeBaseUrl + routes[currentTab])
-    }
-
-    private fun showServerDialog() {
-        val input = EditText(this).apply {
-            setText(customBaseUrl.ifBlank { activeBaseUrl })
-            setSelection(text.length)
-        }
+    private fun showConnectionMenu() {
+        val items = arrayOf("自动重新连接电脑", "输入配对码连接电脑", "高级：手动指定地址")
         AlertDialog.Builder(this)
-            .setTitle("设置电脑 PIG 节点地址")
-            .setMessage("例如 Tailscale 地址 http://100.64.0.10:17890；选“自动选择”则优先 USB 隧道、断开后自动用 Tailscale。")
-            .setView(input)
-            .setPositiveButton("保存连接") { _, _ ->
-                val v = input.text.toString().trim().removeSuffix("/")
-                val ed = getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit()
-                if (v.isBlank() || v.equals("auto", ignoreCase = true)) ed.remove(KEY_BASE_URL) else ed.putString(KEY_BASE_URL, v)
-                ed.apply()
-                connectBestAndLoad(currentTab)
-            }
-            .setNeutralButton("自动选择") { _, _ ->
-                getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().remove(KEY_BASE_URL).apply()
-                connectBestAndLoad(currentTab)
+            .setTitle("连接电脑小猪")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> reconnectAuto()
+                    1 -> webView.evaluateJavascript("if (window.__pigOpenPair) window.__pigOpenPair();", null)
+                    2 -> showManualBaseDialog()
+                }
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putInt("tab", currentTab)
+    private fun showManualBaseDialog() {
+        val input = EditText(this).apply {
+            setText(getSharedPreferences(PREF_NAME, MODE_PRIVATE).getString(KEY_BASE_URL, "") ?: "")
+            hint = "留空则自动寻找电脑"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("手动指定连接地址（一般不需要）")
+            .setView(input)
+            .setPositiveButton("保存") { _, _ ->
+                val v = input.text.toString().trim().removeSuffix("/")
+                getSharedPreferences(PREF_NAME, MODE_PRIVATE).edit().apply {
+                    if (v.isBlank()) remove(KEY_BASE_URL) else putString(KEY_BASE_URL, v)
+                }.apply()
+                reconnectAuto()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun toggleOverlayPet() {
+        val prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE)
+        if (FloatingPetService.isRunning) {
+            stopService(Intent(this, FloatingPetService::class.java))
+            prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, false).apply()
+            overlayBtn?.text = "悬浮小猪"
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "请允许“显示在其他应用上层”权限，返回后自动开启悬浮小猪", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, true).apply()
+        startForegroundServiceCompat(Intent(this, FloatingPetService::class.java))
+        overlayBtn?.text = "关闭悬浮猪"
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE_CHOOSER) {
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb != null) {
+                val uris = mutableListOf<Uri>()
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    val clip = data.clipData
+                    if (clip != null) for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
+                    else data.data?.let { uris.add(it) }
+                }
+                cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_WEBRTC_PERMS) {
+            val req = pendingWebPermission
+            pendingWebPermission = null
+            if (req != null) {
+                val audioOk = grantResults.indices.any { permissions[it] == Manifest.permission.RECORD_AUDIO && grantResults[it] == PackageManager.PERMISSION_GRANTED }
+                val granted = mutableListOf<String>()
+                if (req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) && audioOk) granted.add(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                if (granted.isNotEmpty()) req.grant(granted.toTypedArray()) else req.deny()
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        when {
-            currentTab != 0 -> selectTab(0)
-            webView.canGoBack() -> webView.goBack()
-            else -> super.onBackPressed()
-        }
+        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
 
-    private fun requestOverlayPermission() {
-        if (!Settings.canDrawOverlays(this)) {
-            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            startActivity(intent)
-            statusText.text = "授予“显示在其他应用上层”后返回再点「悬浮球」"
-        } else {
-            startService(Intent(this, FloatingPetService::class.java))
-            statusText.text = "系统级悬浮猪球已开启（浮在其他 App 上方）"
-        }
+    override fun onResume() {
+        super.onResume()
+        ensureOverlayPetAutoStart()
+        overlayBtn?.text = if (FloatingPetService.isRunning) "关闭悬浮猪" else "悬浮小猪"
     }
 
     override fun onDestroy() {

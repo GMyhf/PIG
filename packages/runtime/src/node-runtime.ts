@@ -6,6 +6,7 @@ import { H2RpcServer } from '@pig/protocol';
  * 统一接入 CapabilityRegistry + CapabilityGateway，并提供 HTTP/SSE API 与优雅停机。
  */
 import fs from 'node:fs';
+import nodeTls from 'node:tls';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -33,6 +34,9 @@ import { LifecycleManager } from './lifecycle.js';
 import { SubprocessUnitHost } from './unit-host.js';
 import { ModelStore } from './model-store.js';
 import { PackageManager } from './package-manager.js';
+import { ExternalAgentBridge } from './external-agent/bridge.js';
+import { deriveNodeTlsCertificate, verifyNodeCertMatchesIdentity } from './node-tls-identity.js';
+import type { NodeTlsCertificate } from './node-tls-identity.js';
 import { ConnectivityMonitor, OfflinePreflight } from './offline.js';
 import { SetupCore } from './setup-core.js';
 import { RemoteCore } from './remote-core.js';
@@ -369,6 +373,7 @@ export class NodeRuntime {
   readonly calc: CalcCore;
   readonly workflow: WorkflowEngine;
   readonly agent: AgentCore;
+  readonly externalAgents: ExternalAgentBridge;
   readonly routine: RoutineCore;
   readonly display: DisplayCore;
   readonly connector: ConnectorManager;
@@ -417,6 +422,10 @@ export class NodeRuntime {
 
   httpServer?: RuntimeHttpServer;
   private l2RpcServer?: H2RpcServer;
+  private readonly identityPublicKeyPem: string;
+  private readonly identityPrivateKeyPem: string;
+  private nodeTlsCert?: NodeTlsCertificate;
+  private readonly peerTlsCertCache = new Map<string, { certPem: string; at: number }>();
   l2RpcUrl?: string;
   httpUrl?: string;
   httpPort?: number;
@@ -444,6 +453,11 @@ export class NodeRuntime {
       this.config.quietHours = opts.config.life.quietHours;
     }
     this.logger = opts.logger ?? { info() {}, warn() {}, error() {}, debug() {} };
+    this.externalAgents = new ExternalAgentBridge({
+      workspaceDir: typeof this.config.workspaceDir === 'string' ? this.config.workspaceDir : process.cwd(),
+      config: (this.config.externalAgents && typeof this.config.externalAgents === 'object') ? this.config.externalAgents : undefined,
+      logger: this.logger,
+    });
     this.providerConfigsOpt = opts.providerConfigs;
     this.startHttpOpt = opts.startHttp ?? Boolean(this.config.startHttp);
     this.portOpt = opts.port ?? (typeof this.config.port === 'number' ? this.config.port : undefined);
@@ -459,6 +473,8 @@ export class NodeRuntime {
     const identity = loadOrCreateVaultIdentity(this.vault, this.dataDir);
     const publicKeyPem = identity.publicKeyPem;
     const privateKeyPem = identity.privateKeyPem;
+    this.identityPublicKeyPem = publicKeyPem;
+    this.identityPrivateKeyPem = privateKeyPem;
 
     // RemoteCore 提前构造：Policy trustStore 初始加载已 SAS 互信对端公钥，并随后续配对/移除实时同步。
     this.remote = new RemoteCore({
@@ -504,6 +520,8 @@ export class NodeRuntime {
       localNodeId: this.nodeId,
       events: this.events,
     });
+    (this.gateway as any).resolveL2TlsOptions = (endpointUrl: string, targetNodeId?: string) =>
+      this.resolvePinnedL2TlsOptions(endpointUrl, targetNodeId);
 
     // 本地已下载模型自动发现：优先 data/models/<key>，其次工作区缓存 .poc-cache/models/<key>，并建立 junction 让 ModelStore 可识别
     const repoRoot = path.resolve(this.dataDir, '..');
@@ -1296,6 +1314,47 @@ export class NodeRuntime {
     this.registerCapability({ capabilityId: 'search.query', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 15_000, handler: (input: any) => this.search.search(input || {}) });
     this.registerCapability({ capabilityId: 'analysis.decompose', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 30_000, handler: (input: any) => this.analysis.decomposeTask(input || { text: '' }) });
     this.registerCapability({ capabilityId: 'agent.delegate', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 120_000, handler: (input: any) => (this.agent as any).delegate(input || {}) });
+    this.registerCapability({
+      capabilityId: 'agent.external.list', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 15_000,
+      handler: async () => this.externalAgents.listAgents(),
+    });
+    this.registerCapability({
+      capabilityId: 'agent.external.invoke', riskClass: 'read_only', deliveryClass: 'official_core', timeoutMs: 920_000,
+      inputSchema: {
+        type: 'object', required: ['prompt'],
+        properties: {
+          prompt: { type: 'string' }, agentId: { type: 'string' }, cwd: { type: 'string' },
+          sessionId: { type: 'string' }, allowWrite: { type: 'boolean' }, timeoutMs: { type: 'number' },
+        },
+      },
+      handler: async (input: any, ctx: any) => {
+        const allowWrite = input?.allowWrite === true;
+        if (allowWrite && this.policy && typeof (this.policy as any).authorize === 'function') {
+          const caller = ctx?.caller || {};
+          const auth = await (this.policy as any).authorize({
+            principal: { type: caller.principalType || caller.type || 'user', id: caller.principalId || caller.id || 'runtime' },
+            action: 'agent.external.invoke.write', resource: 'agent.external.invoke',
+            params: { agentId: input.agentId, cwd: input.cwd, allowWrite: true },
+            riskClass: 'local_write', allowLocalBaseline: true,
+          });
+          const decision = String(auth?.decision || (auth?.allowed === true ? 'policy_allow' : 'forbid'));
+          if (decision === 'require_approval') {
+            throw new PigException('PIG_FORBIDDEN', '外部智能体写操作需要用户审批授权', {
+              retryable: false,
+              details: { decision: 'require_approval', capabilityId: 'agent.external.invoke', permissionRequest: { capabilityId: 'agent.external.invoke', action: 'agent.external.invoke', summary: `外部智能体 ${input.agentId || 'auto'} 申请写权限（${input.cwd || '默认目录'}）`, options: ['approve_once', 'deny'] } },
+            });
+          }
+          if (decision === 'forbid' || auth?.allowed === false) {
+            throw new PigException('PIG_FORBIDDEN', auth?.reason || 'Policy 拒绝外部智能体写操作', { retryable: false, details: { decision: 'forbid', reason: auth?.reason } });
+          }
+        }
+        return this.externalAgents.invoke({
+          ...(input || {}),
+          allowWrite,
+          signal: ctx?.signal,
+        });
+      },
+    });
     // Calc 跨机迁移前确认停止旧节点执行（内部控制接口，避免触发二次交互审批导致迁移死锁）
     this.registerCapability({
       capabilityId: 'task.stop', riskClass: 'read_only', deliveryClass: 'official_core',
@@ -1699,20 +1758,74 @@ export class NodeRuntime {
     return info;
   }
 
-  async startL2RpcServer(port = 0, host = '127.0.0.1'): Promise<{ host: string; port: number; url: string }> {
+  getNodeTlsCertificate(): NodeTlsCertificate {
+    if (!this.nodeTlsCert) {
+      this.nodeTlsCert = deriveNodeTlsCertificate(this.identityPublicKeyPem, this.identityPrivateKeyPem);
+    }
+    return this.nodeTlsCert;
+  }
+
+  private async resolvePinnedL2TlsOptions(endpointUrl: string, targetNodeId?: string): Promise<Record<string, any>> {
+    const origin = new URL(endpointUrl).origin;
+    const cacheKey = `${origin}|${targetNodeId || ''}`;
+    const cached = this.peerTlsCertCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 24 * 3600_000) {
+      return { ca: [cached.certPem], servername: 'pig-node', rejectUnauthorized: true };
+    }
+    const expectedPub = targetNodeId ? this.remote.getTrustedPublicKey(targetNodeId) : null;
+    if (!expectedPub) {
+      if (this.config.l2TlsAllowUnpinned === true) {
+        return { rejectUnauthorized: false, servername: 'pig-node' };
+      }
+      throw new PigException('PIG_FORBIDDEN', `拒绝未互信节点的 L2 TLS 连接（targetNodeId=${targetNodeId || 'unknown'}），需先完成 SAS 配对互信`, { retryable: false });
+    }
+    const u = new URL(origin);
+    const certPem = await new Promise<string>((resolve, reject) => {
+      const sock = nodeTls.connect({
+        host: u.hostname,
+        port: u.port ? Number(u.port) : 443,
+        rejectUnauthorized: false,
+        servername: 'pig-node',
+      });
+      const timer = setTimeout(() => { sock.destroy(); reject(new Error('tls handshake certificate probe timeout')); }, 5000);
+      sock.once('secureConnect', () => {
+        clearTimeout(timer);
+        try {
+          const cert = sock.getPeerCertificate();
+          const der = (cert as any)?.raw as Buffer | undefined;
+          sock.end();
+          if (!der || !der.length) { reject(new Error('peer presented no certificate')); return; }
+          resolve(new crypto.X509Certificate(der).toString());
+        } catch (e) { reject(e as Error); }
+      });
+      sock.once('error', (err) => { clearTimeout(timer); reject(err); });
+    });
+    const check = verifyNodeCertMatchesIdentity(certPem, expectedPub);
+    if (!check.ok) {
+      throw new PigException('PIG_FORBIDDEN', `L2 TLS 证书公钥与 SAS 互信身份公钥不一致（${check.reason}），疑似中间人攻击，已拒绝连接`, { retryable: false });
+    }
+    this.peerTlsCertCache.set(cacheKey, { certPem, at: Date.now() });
+    return { ca: [certPem], servername: 'pig-node', rejectUnauthorized: true };
+  }
+
+  async startL2RpcServer(port = 0, host = '127.0.0.1', opts?: { tls?: boolean; allowPlaintextH2C?: boolean }): Promise<{ host: string; port: number; url: string; l2Url: string; tls: boolean }> {
+    const hostLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    const useTls = opts?.tls ?? (!hostLoopback && this.config.l2AllowPlaintext !== true && opts?.allowPlaintextH2C !== true);
     if (!this.l2RpcServer) {
+      const tlsCert = useTls ? this.getNodeTlsCertificate() : undefined;
       this.l2RpcServer = new H2RpcServer({
         nodeId: this.nodeId,
         host,
         port,
-        allowPlaintextH2C: true,
+        ...(tlsCert ? { tls: { cert: tlsCert.certPem, key: this.identityPrivateKeyPem } } : {}),
+        allowPlaintextH2C: useTls ? false : (opts?.allowPlaintextH2C ?? true),
         verifyRequest: (req: any) => verifySignedHeaders(this.remote, req.headers, req.method, req.pathname, req.rawBody ?? '', { required: !req.isLoopback }),
-        handshakeInfo: { pigVersion: '0.1.0', l2Transport: 'http2-h2c' },
+        handshakeInfo: { pigVersion: '0.1.0', l2Transport: useTls ? 'http2-tls' : 'http2-h2c', ...(useTls && tlsCert ? { tlsFingerprintSha256: tlsCert.fingerprintSha256 } : {}) },
         handler: async (method: string, payload: any, ctx?: any) => {
           const caller = ctx?.authenticatedNodeId
             ? { type: 'node', id: ctx.authenticatedNodeId, principalType: 'node', principalId: ctx.authenticatedNodeId }
             : payload?.caller;
-          if (method === 'health') return { ok: true, nodeId: this.nodeId, l2: 'http2-h2c' };
+          if (method === 'health') return { ok: true, nodeId: this.nodeId, l2: useTls ? 'http2-tls' : 'http2-h2c' };
           if (method === 'capability.invoke') {
             const capId = String(payload?.capabilityId || '');
             return this.gateway.invoke(capId, payload?.input ?? {}, {
@@ -1747,8 +1860,9 @@ export class NodeRuntime {
       } as any);
     }
     const info = await this.l2RpcServer.start();
-    this.l2RpcUrl = info.url;
-    return info;
+    const l2Url = useTls ? info.url.replace(/^https:/i, 'h2s:') : info.url.replace(/^http:/i, 'h2:');
+    this.l2RpcUrl = l2Url;
+    return { host: info.host, port: info.port, url: info.url, l2Url, tls: useTls };
   }
 
   stop(): Promise<void> {

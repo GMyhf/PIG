@@ -264,9 +264,13 @@ export class H2RpcClient {
             status = Number(resHeaders[constants.HTTP2_HEADER_STATUS] ?? 200);
           });
           req.on('end', () => {
-            finish(() =>
-              resolve({ status: status || 200, text: Buffer.concat(chunks).toString('utf8') }),
-            );
+            finish(() => {
+              if (status === 0) {
+                reject(new PigException('PIG_UPSTREAM_ERROR', `HTTP/2 stream closed before response headers: ${method} ${path}`, { retryable: true }));
+                return;
+              }
+              resolve({ status, text: Buffer.concat(chunks).toString('utf8') });
+            });
           });
           req.on('error', (err) => {
             finish(() => {
@@ -507,6 +511,13 @@ export class H2RpcClient {
     );
 
     let parsed: unknown;
+    if (res.status >= 400 && !res.text.trim()) {
+      throw new PigException(
+        res.status === 401 ? 'PIG_UNAUTHENTICATED' : res.status === 403 ? 'PIG_FORBIDDEN' : res.status === 426 ? 'PIG_VERSION_INCOMPATIBLE' : 'PIG_UPSTREAM_ERROR',
+        `Empty error response from RPC server (HTTP ${res.status})`,
+        { retryable: false },
+      );
+    }
     try {
       parsed = res.text.length > 0 ? JSON.parse(res.text) : {};
     } catch {

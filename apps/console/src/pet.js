@@ -32,6 +32,15 @@ async function api(path, method = 'GET', body) {
 let skin = 'mecha';
 let mode = new URLSearchParams(location.search).get('mode') || 'panel'; // default: full floating window main interaction
 let currentView = 'chat';
+let petThreadId = null;
+try { petThreadId = localStorage.getItem('pig_pet_thread_id') || null; } catch (_) {}
+function renderMd(text) {
+  if (globalThis.PigMarkdown) return globalThis.PigMarkdown.render(text);
+  return esc(text);
+}
+function plainSummary(text, max = 120) {
+  return String(text || '').replace(/```[\s\S]*?```/g, '[代码块]').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
 let historyCache = [];
 let approvalHistCache = [];
 let lastApprSig = '';
@@ -74,8 +83,8 @@ function renderHistory() {
     const cls = item.role === 'user' ? 'user' : item.role === 'pet' ? 'pet' : item.role === 'notice' ? 'system' : 'approval';
     div.className = 'bubble ' + cls;
     const meta = item.role === 'user' ? '你' : item.role === 'pet' ? (item.tag || '猪伙伴') : item.role === 'notice' ? '网格消息' : '审批记录';
-    div.innerHTML = `<div class="bubble-meta">${esc(meta)} · ${fmtTime(item.ts)}</div><span></span>`;
-    div.querySelector('span').textContent = item.text || '';
+    div.innerHTML = `<div class="bubble-meta">${esc(meta)} · ${fmtTime(item.ts)}</div><div class="bubble-md md-body"></div>`;
+    div.querySelector('.bubble-md').innerHTML = renderMd(item.text || '');
     box.appendChild(div);
   }
   box.scrollTop = box.scrollHeight;
@@ -84,7 +93,9 @@ function renderHistory() {
 async function loadHistory() {
   try {
     const r = await api('/v1/pet/history');
+    const pendingLocal = historyCache.filter(x => x.pendingLocal);
     historyCache = (r.items || []).filter(x => x.role !== 'notice');
+    for (const p of pendingLocal) historyCache.push(p);
     approvalHistCache = r.approvalHistory || [];
     renderHistory();
     renderApprovalsView(lastApprovalsCache);
@@ -234,13 +245,17 @@ async function sendMessage(text) {
   if (!msg) return;
   $('#pet-input').value = '';
   await pushHistory({ role: 'user', text: msg });
-  const thinking = { role: 'pet', text: '正在想…', tag: '思考中', ts: new Date().toISOString() };
+  const thinking = { role: 'pet', text: '正在思考或调度外部智能体…（复杂任务可能需要几十秒）', tag: '处理中', pendingLocal: true, ts: new Date().toISOString() };
   historyCache.push(thinking); renderHistory();
   try {
-    const r = await api('/v1/pet/chat', 'POST', { message: msg });
+    const r = await api('/v1/pet/chat', 'POST', { message: msg, ...(petThreadId ? { threadId: petThreadId } : {}) });
+    if (r.threadId) { petThreadId = String(r.threadId); try { localStorage.setItem('pig_pet_thread_id', petThreadId); } catch (_) {} }
     historyCache = historyCache.filter(x => x !== thinking);
-    await pushHistory({ role: 'pet', text: r.answer || '', tag: r.offline ? '离线诚实应答' : r.mode === 'llm' ? '外部模型' : '猪伙伴' });
-    showBallBubble(String(r.answer || '').slice(0, 120), '猪球');
+    const tag = r.mode === 'external_agent'
+      ? (r.status === 'require_approval' ? '待审批授权' : r.executed ? (r.agentLabel || '外部智能体') : '外部智能体 · 未完成')
+      : r.offline ? '离线诚实应答' : r.mode === 'llm' ? '外部模型' : '猪伙伴';
+    await pushHistory({ role: 'pet', text: r.answer || '', tag });
+    showBallBubble(plainSummary(r.answer), tag);
   } catch (e) {
     historyCache = historyCache.filter(x => x !== thinking);
     await pushHistory({ role: 'pet', text: '暂时连不上本地核心服务，请确认 `pig start` 正在运行。', tag: '连接提示' });

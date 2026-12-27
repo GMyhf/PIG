@@ -94,6 +94,8 @@ export function requiredScopeForRequest(method: string, pathname: string, body?:
     if (m === 'GET') return 'chat';
     const mode = body && typeof body.mode === 'string' ? body.mode : '';
     if (mode === 'agent') return 'admin';
+    if (mode === 'external_agent') return body?.allowWrite === true ? 'admin' : 'chat';
+    if (body?.allowWrite === true) return 'admin';
     if ((mode === 'plan' || mode === 'decompose') && body?.run === true) return 'admin';
     const msg = String(body?.message || body?.text || '');
     if (/^(记住|帮我记一下|记一下)\s*[:：]\s*/.test(msg)) return 'memory:write';

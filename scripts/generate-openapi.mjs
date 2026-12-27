@@ -42,6 +42,7 @@ function get(pathRef, summary, tags, parameters = [], isSse = false) {
 const paths = {};
 
 get((paths['/health'] = {}), '本机健康检查（毫秒级同步路径）', ['系统'], [], false);
+get('/v1/node/tls-cert', '节点 L2 TLS 自签公钥证书（公开只读，对端与 SAS 互信公钥比对后 pinning）', ['系统']);
 get((paths['/v1/capabilities'] = {}), '列出已注册能力描述', ['能力']);
 post('/v1/capabilities', '能力注册扩展（同 GET 路径）', ['能力']);
 post('/v1/capabilities/invoke', '统一能力调用（经 CapabilityGateway 权限门控与 Once 票核销）', ['能力'],

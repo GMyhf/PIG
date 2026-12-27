@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { SqliteDb } from '@pig/storage';
 import { makePinnedRef } from '@pig/data-core';
 import { defaultDeliveryClass } from './capability.js';
+import { computeMatrixAcceptance } from './matrix-acceptance.js';
 
 export interface ScenarioBridgeEngineOptions {
   runtime: any;
@@ -101,6 +102,7 @@ export interface ScenarioBridgeExecutionResult {
   archiveError?: string;
   missingExternalParams: string[];
   mockUsed: string[];
+  matrixAcceptance?: import('./matrix-acceptance.js').MatrixAcceptanceSummary;
 }
 
 interface OfficialPluginInfo {
@@ -1629,6 +1631,29 @@ export class ScenarioBridgeEngine {
     if (active.bridgeNotes.length) noteParts.push(...active.bridgeNotes);
     const bridgeModeNote = noteParts.join('；');
 
+    let policyAuditCount = 0;
+    try {
+      const policyAny = this.runtime.policy as any;
+      const db = policyAny?.rawDb?.() || policyAny?.db?.raw || policyAny?.db;
+      if (db?.prepare) {
+        const startedIso = new Date(Date.now() - 15 * 60_000).toISOString();
+        policyAuditCount = Number(db.prepare('SELECT COUNT(*) AS c FROM audit_log WHERE ts >= ?').get(startedIso)?.c || 0);
+      }
+    } catch { /* audit count probe best-effort */ }
+    const matrixAcceptance = computeMatrixAcceptance({
+      scenarioId: sid,
+      status,
+      bridgeMode,
+      runId,
+      stepsTrace: active.stepsTrace as any,
+      ...(resultObjectRef ? { resultObjectRef } : {}),
+      ...(archiveFailed ? { archiveFailed: true } : {}),
+      missingParams: [...active.missingParams],
+      mockUsed: [...active.mockSet],
+      nonFullReasons: [...active.nonFullReasons],
+      policyAuditCount,
+    });
+
     // 独立 SQLite 持久化
     const createdAt = new Date().toISOString();
     try {
@@ -1666,6 +1691,7 @@ export class ScenarioBridgeEngine {
       ...(archiveFailed ? { archiveFailed: true, ...(archiveError ? { archiveError } : {}) } : {}),
       missingExternalParams: [...active.missingParams],
       mockUsed: [...active.mockSet],
+      matrixAcceptance,
     };
   }
 
@@ -2590,7 +2616,7 @@ export class ScenarioBridgeEngine {
               const code = typeof ctx.input.code === 'string' && ctx.input.code.trim() ? String(ctx.input.code) : defaultCode;
               const res: any = await this.invokeCap(
                 'compute.code.exec',
-                { language, code, timeoutMs: 15_000, maxOutputBytes: 32_768 },
+                { language, code, timeoutMs: 15_000, maxOutputBytes: 32_768, networkPolicy: 'deny' },
                 ctx,
                 25_000,
                 passRemoteTarget ? { targetNodeId: String(targetNodeId) } : undefined,

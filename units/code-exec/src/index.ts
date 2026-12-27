@@ -23,6 +23,10 @@ export const CodeExecInputSchema = z
     /** When false, timeouts/cancellations flag uncertainOutcome for caller-side at-most-once handling. */
     idempotent: z.boolean().optional(),
     keepSandbox: z.boolean().optional(),
+    /** Runtime sandbox network egress policy. Defaults to 'unrestricted' for backward compatibility. */
+    networkPolicy: z.enum(['deny', 'allowlist', 'unrestricted']).optional(),
+    networkAllowlist: z.array(z.string()).optional(),
+    memoryLimitMb: z.number().int().positive().max(8192).optional(),
   })
   .refine((v) => (v.code !== undefined) !== (v.scriptPath !== undefined), {
     message: 'exactly one of code or scriptPath must be provided',
@@ -53,9 +57,72 @@ export interface CodeExecOutput {
   /** 'cleaned' when sandbox temp dir was removed; actual path only if keepSandbox=true. */
   sandboxDir: string;
   language: 'node' | 'python';
+  networkPolicy?: 'deny' | 'allowlist' | 'unrestricted';
+  memoryLimitMb?: number;
   errorCode?: string;
   /** True when a non-idempotent run was interrupted by timeout/cancel and external side effects are uncertain. */
   uncertainOutcome?: boolean;
+}
+
+function writeNodeNetworkGuard(sandboxDir: string, policy: 'deny' | 'allowlist', allowlist: string[]): string {
+  const filePath = path.join(sandboxDir, 'network-guard.cjs');
+  const lines = [
+    '"use strict";',
+    'const cfg = ' + JSON.stringify({ policy, allowlist }) + ';',
+    'const net = require("node:net");',
+    'const tls = require("node:tls");',
+    'const dgram = require("node:dgram");',
+    'const cp = require("node:child_process");',
+    'function blockErr(msg, code) { const e = new Error(msg); e.code = code || "PIG_NETWORK_FORBIDDEN"; return e; }',
+    'function hostAllowed(host) {',
+    '  host = String(host || "").toLowerCase().replace(/^\\[|\\]$/g, "");',
+    '  if (!host) return false;',
+    '  if (cfg.policy === "deny") return false;',
+    '  if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "::ffff:127.0.0.1") return true;',
+    '  return cfg.allowlist.some(a => { a = String(a).toLowerCase(); return host === a || (a.startsWith(".") && host.endsWith(a)); });',
+    '}',
+    'function extractHost(args) {',
+    '  const a0 = args[0];',
+    '  if (Array.isArray(a0)) return extractHost(a0);',
+    '  if (a0 && typeof a0 === "object") return a0.host || a0.hostname || (a0.path ? "unix-socket" : "127.0.0.1");',
+    '  if (typeof a0 === "string" && a0.includes("/") && !a0.startsWith("http")) return "unix-socket";',
+    '  if (typeof a0 === "number") return typeof args[1] === "string" ? args[1] : "127.0.0.1";',
+    '  return typeof a0 === "string" ? a0 : "127.0.0.1";',
+    '}',
+    'function guardedConnect(orig) { return function(...args) { const h = extractHost(args); if (!hostAllowed(h)) { const self = this; process.nextTick(() => { self.emit("error", blockErr("PIG_NETWORK_FORBIDDEN: connection to " + h + " blocked by sandbox policy")); }); return this; } return orig.apply(this, args); }; }',
+    'net.Socket.prototype.connect = guardedConnect(net.Socket.prototype.connect);',
+    'if (tls.TLSSocket && tls.TLSSocket.prototype.connect) tls.TLSSocket.prototype.connect = guardedConnect(tls.TLSSocket.prototype.connect);',
+    'dgram.Socket.prototype.send = function(...args) { const cb = args.find(a => typeof a === "function"); const err = blockErr("PIG_NETWORK_FORBIDDEN: UDP send blocked by sandbox policy"); if (cb) { process.nextTick(() => cb(err)); return; } throw err; };',
+    'if (typeof globalThis.fetch === "function") { const origFetch = globalThis.fetch.bind(globalThis); globalThis.fetch = function(input, init) { let h = ""; try { const u = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url); h = u.hostname; } catch { return Promise.reject(blockErr("PIG_NETWORK_FORBIDDEN: invalid fetch URL")); } if (!hostAllowed(h)) return Promise.reject(blockErr("PIG_NETWORK_FORBIDDEN: fetch to " + h + " blocked by sandbox policy")); return origFetch(input, init); }; }',
+    'if (cfg.policy === "deny") { for (const k of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) { if (typeof cp[k] === "function") cp[k] = function() { throw blockErr("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in network-denied sandbox", "PIG_SANDBOX_SPAWN_FORBIDDEN"); }; } }',
+  ];
+  fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
+  return filePath;
+}
+
+function pythonNetworkGuardSource(policy: 'deny' | 'allowlist', allowlist: string[]): string {
+  return [
+    '# PIG sandbox runtime network guard (interpreter layer)',
+    'import socket as _pig_socket',
+    'def _pig_allowed(host):',
+    '    h = str(host or "").lower()',
+    '    if ' + (policy === 'deny' ? 'True' : 'False') + ': return False',
+    '    if h in ("127.0.0.1", "localhost", "::1"): return True',
+    '    return any(h == a.lower() or (a.startswith(".") and h.endswith(a.lower())) for a in ' + JSON.stringify(allowlist) + ')',
+    'def _pig_guard_connect(self, address):',
+    '    host = address[0] if isinstance(address, tuple) else str(address)',
+    '    if not _pig_allowed(host): raise PermissionError("PIG_NETWORK_FORBIDDEN: connection to " + str(host) + " blocked")',
+    '    return self._pig_orig_connect(address)',
+    '_pig_socket.socket._pig_orig_connect = _pig_socket.socket.connect',
+    '_pig_socket.socket.connect = _pig_guard_connect',
+    ...(['deny'].includes(policy) ? [
+      'import subprocess as _pig_subprocess, os as _pig_os',
+      'def _pig_block_spawn(*a, **k): raise PermissionError("PIG_SANDBOX_SPAWN_FORBIDDEN: child_process disabled in network-denied sandbox")',
+      '_pig_subprocess.Popen = _pig_block_spawn',
+      '_pig_os.system = _pig_block_spawn',
+    ] : []),
+    '',
+  ].join('\n');
 }
 
 const ENV_WHITELIST_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'LANG', 'USERPROFILE'] as const;
@@ -318,27 +385,40 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
     const env = buildCleanEnv(parsed);
     const maxBytes = parsed.maxOutputBytes;
 
+    const networkPolicy = parsed.networkPolicy ?? 'unrestricted';
+    const memoryLimitMb = parsed.memoryLimitMb ?? 512;
     const finishOutput = (
       attempt: Omit<CodeExecOutput, 'sandboxDir' | 'durationMs' | 'language'>,
     ): CodeExecOutput => {
       const durationMs = Date.now() - startedAt;
-      return { ...attempt, durationMs, sandboxDir: parsed.keepSandbox ? sandboxPath : 'cleaned', language: parsed.language };
+      return {
+        ...attempt, durationMs, sandboxDir: parsed.keepSandbox ? sandboxPath : 'cleaned', language: parsed.language,
+        networkPolicy, ...(parsed.language === 'node' ? { memoryLimitMb } : {}),
+      };
     };
 
     try {
       let scriptArg: string;
+      const netPolicyActive = networkPolicy === 'deny' || networkPolicy === 'allowlist';
       if (parsed.scriptPath !== undefined) {
         scriptArg = path.resolve(parsed.scriptPath);
       } else {
         const scriptName = parsed.language === 'node' ? 'script.mjs' : 'script.py';
         scriptArg = path.join(sandboxPath, scriptName);
-        fs.writeFileSync(scriptArg, parsed.code ?? '', 'utf8');
+        const prefix = parsed.language === 'python' && netPolicyActive ? pythonNetworkGuardSource(networkPolicy as 'deny' | 'allowlist', parsed.networkAllowlist ?? []) : '';
+        fs.writeFileSync(scriptArg, prefix + (parsed.code ?? ''), 'utf8');
       }
 
       const extraArgs = parsed.args ?? [];
+      const nodeFlags = [
+        `--max-old-space-size=${memoryLimitMb}`,
+        ...(networkPolicy !== 'unrestricted' && parsed.language === 'node' ? ['--require', writeNodeNetworkGuard(sandboxPath, networkPolicy, parsed.networkAllowlist ?? [])] : []),
+      ];
+      const nodeExecArgs = [...nodeFlags, scriptArg, ...extraArgs];
+      const pythonExecArgs = [scriptArg, ...extraArgs];
       let attempt = await runSpawnAttempt(
         parsed.language === 'node' ? process.execPath : 'python',
-        parsed.language === 'node' ? [scriptArg, ...extraArgs] : [scriptArg, ...extraArgs],
+        parsed.language === 'node' ? nodeExecArgs : pythonExecArgs,
         {
           cwd: sandboxPath,
           env,
@@ -352,7 +432,7 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         // On Windows, Python launcher 'py' is often available when 'python' is not on PATH.
         const fallback = await runSpawnAttempt(
           'py',
-          ['-3', scriptArg, ...extraArgs],
+          ['-3', ...pythonExecArgs],
           {
             cwd: sandboxPath,
             env,

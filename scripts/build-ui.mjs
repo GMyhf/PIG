@@ -30,6 +30,7 @@ addText('styles.css', path.join(srcDir, 'styles.css'), 'text/css; charset=utf-8'
 addText('pet.css', path.join(srcDir, 'pet.css'), 'text/css; charset=utf-8');
 addText('app.js', path.join(srcDir, 'app.js'), 'application/javascript; charset=utf-8');
 addText('pet.js', path.join(srcDir, 'pet.js'), 'application/javascript; charset=utf-8');
+addText('markdown.js', path.join(root, 'apps/shared/markdown.js'), 'application/javascript; charset=utf-8');
 addText('wordmark.js', path.join(srcDir, 'wordmark.js'), 'application/javascript; charset=utf-8');
 addText('sw.js', path.join(srcDir, 'sw.js'), 'application/javascript; charset=utf-8');
 

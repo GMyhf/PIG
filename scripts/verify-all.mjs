@@ -50,6 +50,7 @@ export function computeVerifyAllOk(report) {
     && report.uiSync?.mobileUiCode === 0
     && report.build?.code === 0
     && report.typecheck?.code === 0
+    && (!report.lintImports || report.lintImports.code === 0)
     && report.tests?.code === 0
     && (!report.cli || report.cli.initCode === 0);
 }
@@ -64,6 +65,10 @@ if (process.env.PIG_VERIFY_ALL_IMPORT_ONLY !== '1') {
   report.uiSync = { uiCode: ui.code, mobileUiCode: mobileUi.code };
   if (ui.code !== 0) console.error(`build-ui.mjs failed (${ui.code}): ${(ui.stderr || ui.stdout).slice(-600)}`);
   if (mobileUi.code !== 0) console.error(`build-mobile-ui.mjs failed (${mobileUi.code}): ${(mobileUi.stderr || mobileUi.stdout).slice(-600)}`);
+
+  const lintImports = run(process.execPath, [path.join(root, 'scripts', 'lint-imports.mjs')]);
+  report.lintImports = { code: lintImports.code, tail: (lintImports.stdout + lintImports.stderr).trim().slice(-1200) };
+  console.log('lint-imports exit:', lintImports.code, report.lintImports.tail.split('\n').slice(-1)[0] || '');
 
   // 1. Build all workspace packages in dependency order + typecheck
   console.log('=== [1/3] pnpm -r --sort build & typecheck ===');

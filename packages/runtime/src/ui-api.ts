@@ -9,6 +9,7 @@ import { PigException, toPigException } from '@pig/contract';
 import { UI_ASSETS } from './ui-bundle.js';
 import { stripPlaintextSecrets } from './setup-core.js';
 import { handleMeshApi, appendPetHistory } from './mesh-api.js';
+import { decidePetChatRoute, runExternalPetTurn } from './pet-agent-router.js';
 
 type RuntimeLike = Record<string, any>;
 
@@ -297,8 +298,10 @@ async function tryLocalIntent(rt: RuntimeLike, text: string, opts?: { localUser?
                 items.slice(0, 5).map((it: any, i: number) => {
                   const md = it.metadata || {};
                   const prov = Boolean(md.provisional || md.maturity === 'provisional' || md.label === '[未确认假设]' || it.provisional);
-                  const rawTitle = String(it.title || it.snippet || it.body || '').slice(0, 70);
-                  const label = prov && !rawTitle.includes('[未确认假设]') ? `${rawTitle} [未确认假设]` : rawTitle;
+                  const snippetText = String(it.snippet || it.body || it.text || '').replace(/\s+/g, ' ').trim();
+                  const titleText = String(it.title || '').replace(/\s+/g, ' ').trim();
+                  const rawContent = (snippetText || titleText || String(it.objectId || it.id || '')).slice(0, 90);
+                  const label = prov && !rawContent.includes('[未确认假设]') ? `${rawContent} [未确认假设]` : rawContent;
                   return `${i + 1}. ${label}`;
                 }).join('\n'),
               detail: fr,
@@ -414,6 +417,7 @@ export async function handleUiHttpRequest(
     '/ui/app.js': 'app.js',
     '/ui/pet.css': 'pet.css',
     '/ui/pet.js': 'pet.js',
+    '/ui/markdown.js': 'markdown.js',
     '/ui/wordmark.js': 'wordmark.js',
     '/sw.js': 'sw.js',
     '/manifest.webmanifest': 'manifest.webmanifest',
@@ -828,6 +832,16 @@ export async function handleUiHttpRequest(
               })?.catch?.(() => {});
             }
             sendJson(res, 200, { ok: true, mode: 'local_intent', threadId, offline: false, answer: local.text, handled: local.handled, detail: local.detail });
+            return true;
+          }
+        }
+
+        // 外部智能体路由（显式点名 Codex/Claude/OpenCode/Kimi 或明确代码/文件/系统执行任务时走真实外部智能体）
+        if (!images.length) {
+          const extDecision = decidePetChatRoute(body, message);
+          if (extDecision.route === 'external') {
+            const extResult = await runExternalPetTurn(runtime, body, extDecision, requestCaller(runtime, req, body.caller));
+            sendJson(res, 200, extResult);
             return true;
           }
         }

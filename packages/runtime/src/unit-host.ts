@@ -209,7 +209,7 @@ export class SubprocessUnitHost {
       const child = fork(script, [], {
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         serialization: 'advanced',
-        execArgv: [],
+        execArgv: ['--max-old-space-size=1024'],
         env: buildUnitChildEnv(this.env, {
           entryPath: this.entryPath,
           unitId: this.unitId,

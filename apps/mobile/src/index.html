@@ -14,7 +14,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=quad2">
+  <link rel="stylesheet" href="./styles.css?v=quad4">
 </head>
 <body>
   <div class="app-shell" id="app-shell">
@@ -69,31 +69,24 @@
       <div class="pair-head">
         <img src="./mecha.png" alt="" class="pair-logo">
         <div>
-          <h2 id="pair-modal-title">连接 PIG 电脑节点</h2>
-          <p class="muted" id="pair-modal-desc">在电脑端控制面板打开「移动配对」获取 6 位 SAS 配对码，手机输入即可安全连接。</p>
-        </div>
+          <h2 id="pair-modal-title">连接你的电脑</h2>
+        <p class="muted" id="pair-modal-desc">在电脑上获取 6 位配对码，输入后即可开始对话</p>
       </div>
       <form id="pair-form" class="stack-form">
+        <input type="hidden" id="pair-base-url">
+        <input type="hidden" id="pair-pairing-id">
         <label class="field">
-          <span>节点地址</span>
-          <input type="url" id="pair-base-url" placeholder="http://192.168.1.10:端口" autocomplete="url" required>
+          <span>配对码</span>
+          <input type="text" id="pair-sas-code" class="sas-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="输入 6 位数字" autocomplete="one-time-code" required>
         </label>
         <label class="field">
-          <span>配对会话 ID（选填，只输 6 位码即可）</span>
-          <input type="text" id="pair-pairing-id" placeholder="mp_…（选填）" autocomplete="off">
-        </label>
-        <label class="field">
-          <span>6 位 SAS 配对码</span>
-          <input type="text" id="pair-sas-code" class="sas-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required>
-        </label>
-        <label class="field">
-          <span>设备名称</span>
-          <input type="text" id="pair-device-name" placeholder="华为手机" maxlength="60" required>
+          <span>给这台手机起个名字</span>
+          <input type="text" id="pair-device-name" placeholder="我的手机" maxlength="60" required>
         </label>
         <div class="form-error hidden" id="pair-error"></div>
         <div class="pair-actions">
           <button type="submit" class="btn btn-primary" id="pair-submit">配对并连接</button>
-          <button type="button" class="btn btn-ghost" id="pair-dismiss">稍后 / 取消</button>
+          <button type="button" class="btn btn-ghost" id="pair-dismiss">取消</button>
         </div>
       </form>
     </div>
@@ -106,6 +99,7 @@
 
   <div class="toast-root" id="toast-root" aria-live="polite"></div>
 
-  <script src="./app.js?v=quad2" defer></script>
+  <script src="./markdown.js?v=quad4" defer></script>
+  <script src="./app.js?v=quad4" defer></script>
 </body>
 </html>

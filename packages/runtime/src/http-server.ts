@@ -204,7 +204,7 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
       const remoteCore: any = (runtime as any).remote;
       const allowRemoteExternalAdapters = Boolean((runtime.config as any)?.allowRemoteExternalAdapters);
       const publicMobilePair = pathname === '/v1/mobile/pair/confirm' || pathname === '/v1/mobile/pair/start';
-      const publicStaticOrHealth = method === 'GET' && (pathname === '/health' || pathname === '/mobile' || pathname.startsWith('/mobile/'));
+      const publicStaticOrHealth = method === 'GET' && (pathname === '/health' || pathname === '/v1/node/tls-cert' || pathname === '/mobile' || pathname.startsWith('/mobile/'));
       const isExternalAdapterPath = pathname === '/mcp' || pathname === '/v1/mcp' || pathname === '/a2a' || pathname === '/v1/a2a';
 
       let verifiedNodeId: string | undefined;
@@ -335,6 +335,19 @@ export function createHttpApiServer(runtime: NodeRuntime): http.Server & { sseCl
           nodeId: runtime.nodeId,
           status: 'ok',
           timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Public-key-only TLS identity certificate (no private material); peer pins via SAS-verified Ed25519 pubkey equality.
+      if (method === 'GET' && pathname === '/v1/node/tls-cert') {
+        const c = runtime.getNodeTlsCertificate();
+        sendJson(res, 200, {
+          ok: true,
+          nodeId: runtime.nodeId,
+          certPem: c.certPem,
+          fingerprintSha256: c.fingerprintSha256,
+          l2Transport: 'http2-tls',
         });
         return;
       }

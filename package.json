@@ -17,6 +17,7 @@
     "pig": "node apps/cli/dist/cli.js",
     "verify:all": "node scripts/verify-all.mjs",
     "audit:adr": "node scripts/audit-adr.mjs",
+    "lint:imports": "node scripts/lint-imports.mjs",
     "package:release": "node scripts/package-release.mjs",
     "generate:openapi": "node scripts/generate-openapi.mjs"
   },

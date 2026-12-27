@@ -285,7 +285,7 @@ export class PluginSandboxHost {
           cwd: process.cwd(),
           stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
           serialization: 'advanced',
-          execArgv: [],
+          execArgv: ['--max-old-space-size=512'],
           env: buildChildEnv(this.pluginId, this.pluginDir, this.nodeId, this.opts.env),
         });
       } catch (err) {

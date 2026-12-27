@@ -38,6 +38,12 @@ function walk(dir, relPrefix = '') {
   }
 }
 walk(srcDir);
+{
+  const sharedMd = path.join(root, 'apps/shared/markdown.js');
+  if (fs.existsSync(sharedMd)) {
+    entries['markdown.js'] = { contentType: 'application/javascript; charset=utf-8', body: fs.readFileSync(sharedMd, 'utf8'), base64: false };
+  }
+}
 for (const imgName of ['mecha.png', 'mocha.png', 'pet-sprite-mecha.png', 'pet-sprite-mocha.png']) {
   const fp = path.join(root, 'design/assets/pig3d', imgName);
   if (fs.existsSync(fp)) {

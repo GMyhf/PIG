@@ -530,8 +530,9 @@ function addChatMsg(role, text, metaHtml = '') {
   const el = document.createElement('div');
   el.className = 'msg ' + (role === 'user' ? 'user' : 'bot');
   if (metaHtml) el.innerHTML = `<div class="meta">${metaHtml}</div>`;
-  const span = document.createElement('span'); span.textContent = text;
-  el.appendChild(span);
+  const body = document.createElement('div'); body.className = 'md-body';
+  body.innerHTML = globalThis.PigMarkdown ? globalThis.PigMarkdown.render(text) : esc(text);
+  el.appendChild(body);
   box.appendChild(el); box.scrollTop = box.scrollHeight;
 }
 if (!$('#chat-msgs').children.length) {
@@ -544,9 +545,13 @@ async function sendChat() {
   if (!text) return;
   inp.value = ''; addChatMsg('user', text);
   try {
-    const r = await api('/v1/ui/chat', 'POST', { message: text, mode: $('#chat-mode').value });
-    if (r.status === 'paused_input_required') { addChatMsg('bot', '这一步需要你的授权才能继续。', '<span class="pill warn">待审批</span>'); switchTab('approvals'); return; }
-    const meta = r.mode === 'llm' ? `<span class="pill brand">外部模型回答</span>` : r.mode === 'local_intent' ? '<span class="pill ok">本地直接执行</span>' : '<span class="pill warn">离线诚实说明</span>';
+    const selMode = $('#chat-mode').value;
+    const body = selMode === 'auto' ? { message: text } : { message: text, mode: selMode };
+    const r = await api('/v1/ui/chat', 'POST', body);
+    if (r.status === 'paused_input_required' || r.status === 'require_approval') { addChatMsg('bot', r.answer || '这一步需要你的授权才能继续。', '<span class="pill warn">待审批</span>'); switchTab('approvals'); return; }
+    const meta = r.mode === 'external_agent'
+      ? (r.executed ? `<span class="pill ok">${esc(r.agentLabel || '外部智能体')}</span>` : '<span class="pill warn">外部智能体未完成</span>')
+      : r.mode === 'llm' ? `<span class="pill brand">外部模型回答</span>` : r.mode === 'local_intent' ? '<span class="pill ok">本地直接执行</span>' : '<span class="pill warn">离线诚实说明</span>';
     addChatMsg('bot', r.answer || r.text || '', meta);
   } catch (e) { addChatMsg('bot', '调用失败：' + e.message); }
 }
@@ -2375,6 +2380,12 @@ function renderBridgeResultHtml(r, transcriptInfo) {
     html += `<div class="viz-soft-box" style="margin-bottom:12px"><div class="kv-text" style="font-weight:700">语音转写原文摘要</div><div class="mem-hit-body">${esc(shortText(transcriptInfo.text, 360))}</div><details class="viz-details"><summary>查看完整转写原文（${transcriptInfo.text.length} 字）</summary><div class="kv-text" style="white-space:pre-wrap;margin-top:6px">${esc(transcriptInfo.text)}</div></details></div>`;
   }
   html += `<div class="viz-soft-box" style="margin-bottom:12px"><div class="kv-text" style="font-weight:800;margin-bottom:4px">执行结论摘要 summary ${r?.runId ? `<span class="pill brand mono" style="font-weight:600">runId: ${esc(shortText(r.runId, 30))}</span>` : ''}</div>${r?.summary ? (typeof r.summary === 'string' ? `<div class="kv-text" style="white-space:pre-wrap">${esc(r.summary)}</div>` : prettyTree(r.summary, 1)) : '<div class="viz-muted">后端未返回 summary 字段</div>'}</div>`;
+  if (r?.matrixAcceptance) {
+    const ma = r.matrixAcceptance;
+    const tone = ma.matrixReady ? 'ok' : 'warn';
+    const missingEv = asArray(ma.missingEvidence);
+    html += `<div class="viz-soft-box" style="margin-bottom:12px;border-left:3px solid ${ma.matrixReady ? '#16a34a' : '#d97706'}"><div class="space-between" style="margin-bottom:6px"><strong>矩阵 12 项验收覆盖（matrixAcceptance）</strong><span class="pill ${tone}">${ma.verifiedCount}/12 项 verified · matrixReady=${ma.matrixReady ? 'true' : 'false'}</span></div><div class="viz-muted kv-text" style="margin-bottom:6px">${esc(ma.note || '')}</div>${missingEv.length ? `<div class="kv-text" style="margin-bottom:6px">缺四类基础证据：${missingEv.map(x => esc(x)).join('；')}</div>` : ''}<div class="viz-pill-row">${asArray(ma.items).map(it => `<span class="pill ${it.status === 'verified' ? 'ok' : (it.status === 'fixture' || it.status === 'partial' ? 'warn' : 'err')}" title="${esc(it.reason || it.evidence || '')}">${esc(it.label)}: ${esc(it.status)}</span>`).join('')}</div></div>`;
+  }
   if (missing.length) html += `<div class="viz-warn-box" style="margin-bottom:12px">缺失的外部参数（<b>${missing.length}</b>）：<div class="viz-pill-row" style="margin-top:6px">${missing.map(m => `<span class="pill warn">${esc(typeof m === 'string' ? m : JSON.stringify(m))}</span>`).join('')}</div></div>`;
   if (mocks.length) html += `<div class="viz-soft-box" style="margin-bottom:12px"><div class="kv-text" style="font-weight:700;margin-bottom:6px">明确使用的 mock / fixture（${mocks.length}）</div><div class="viz-pill-row">${mocks.map(m => `<span class="pill warn">${esc(typeof m === 'string' ? m : JSON.stringify(m))}</span>`).join('')}</div></div>`;
   const ref = r?.resultObjectRef;

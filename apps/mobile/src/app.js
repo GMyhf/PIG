@@ -21,18 +21,19 @@
 
   var SCOPE_LABELS = {
     chat: '对话聊天',
-    voice: '语音对话与播报',
-    'memory:read': '记忆读取',
-    'memory:write': '记忆写入',
-    'approvals:read': '审批查看',
-    'approvals:decide': '审批处理',
-    'scenarios:run': '场景运行与桥接',
-    'plugins:read': '官方插件查看',
-    'plugins:manage': '官方插件管理',
-    'cores:read': 'Core 状态查看',
-    'media:camera': '相机拍摄辅助',
-    'media:mic': '麦克风语音输入',
-    admin: '全部权限（管理员）',
+    chat: '文字聊天',
+    voice: '语音交流',
+    'memory:read': '回忆内容',
+    'memory:write': '记住事情',
+    'approvals:read': '查看请求',
+    'approvals:decide': '处理请求',
+    'scenarios:run': '使用智能场景',
+    'plugins:read': '查看插件',
+    'plugins:manage': '管理插件',
+    'cores:read': '查看运行状态',
+    'media:camera': '拍照识图',
+    'media:mic': '语音输入',
+    admin: '全部功能',
   };
 
   var DEFAULT_PERSONAS = [
@@ -225,12 +226,14 @@
     if (reason) {
       el('pair-modal-desc').textContent = reason;
     } else {
-      el('pair-modal-desc').textContent = '在电脑端控制面板打开「移动配对」获取 6 位 SAS 配对码，手机输入即可安全连接。';
+      el('pair-modal-desc').textContent = '在电脑上获取 6 位配对码，输入后即可开始对话';
     }
     el('pair-error').classList.add('hidden');
     modal.classList.remove('hidden');
     setTimeout(function () { el('pair-sas-code').focus(); }, 80);
   }
+
+  try { window.__pigOpenPair = function () { showPairModal(); }; } catch (_) {}
 
   function closePairModal() {
     el('pair-modal').classList.add('hidden');
@@ -274,7 +277,7 @@
       state.online = true;
       updateStatusChrome();
       if (!opts.silentAuth) {
-        showPairModal('设备令牌缺失或已失效。请输入电脑端显示的 6 位 SAS 配对码完成认证；本机直连则可直接关闭此窗口。');
+        showPairModal('需要先连接你的电脑，输入电脑端显示的 6 位配对码即可。');
       }
       var errAuth = new Error((data && (data.message || (data.error && data.error.message))) || '需要配对认证');
       errAuth.code = 'PIG_UNAUTHENTICATED';
@@ -318,12 +321,12 @@
       });
     } catch (e) {
       clearTimeout(timer);
-      throw new Error('无法连接节点地址 ' + base + '，请检查电脑与手机是否在同一局域网');
+      throw new Error('暂时连不上电脑，请确认电脑已开机且和手机在同一网络下');
     }
     clearTimeout(timer);
     var data = await res.json().catch(function () { return null; });
     if (!res.ok || !data || data.ok === false || !data.deviceToken) {
-      var msg = (data && (data.message || (data.error && data.error.message))) || ('配对失败（HTTP ' + res.status + '），请确认配对码未过期');
+      var msg = (data && (data.message || (data.error && data.error.message))) || '配对码不正确或已过期，请重新获取后再试';
       throw new Error(String(msg));
     }
     saveSessionInfo(data.deviceToken, data.deviceId || '', data.scopes || DEFAULT_SCOPES, base);
@@ -337,12 +340,12 @@
       var dot = el(id);
       if (dot) dot.className = 'status-dot ' + (state.connecting ? 'connecting' : cls);
     });
-    var label = state.nodeName || 'PIG 节点';
+    var label = state.online && !state.offlineMode ? '已连接' : '未连接';
     if (state.connecting) label = '连接中…';
     var topName = el('top-node-name');
     var sideName = el('side-node-name');
     if (topName) topName.textContent = label;
-    if (sideName) sideName.textContent = label;
+    if (sideName) sideName.textContent = state.online && !state.offlineMode ? '电脑小猪在线' : '等待连接';
     var badge = el('top-offline-badge');
     if (badge) badge.classList.toggle('hidden', !state.offlineMode && state.online);
     var banner = el('offline-banner');
@@ -407,7 +410,7 @@
 
     el('pair-dismiss').addEventListener('click', function () {
       closePairModal();
-      if (!state.token && !isLoopbackHost()) toast('未配对：部分局域网接口可能要求令牌认证');
+      if (!state.token && !isLoopbackHost()) toast('部分功能需要先输入配对码连接电脑');
     });
     el('pair-form').addEventListener('submit', async function (e) {
       e.preventDefault();
@@ -791,7 +794,7 @@
       var title = state.uiSkin === 'mochi' ? '你好，我是白团子小猪' : '你好，我是机械小猪';
       box.innerHTML = '<div class="mecha-greeting">' +
         '<button type="button" class="mobile-pig-stage" id="mobile-pig-stage" aria-label="双击或点我和小猪对话"><canvas id="mobile-pig-canvas" width="192" height="192"></canvas></button>' +
-        '<div class="pig-tap-hint">双击或点我就能聊天 · 与电脑上的小猪同一只</div>' +
+        '<div class="pig-tap-hint">双击我，聊聊天</div>' +
         '<div class="pig-local-bubble hidden" id="pig-local-bubble"></div>' +
         '<h2>' + title + '</h2><p>想聊点什么？也可以拍张照片给我看。</p>' +
         '<div class="prompt-options"><button type="button">规划今天的日程</button>' +
@@ -812,14 +815,17 @@
       var imgs = (m.images || []).map(function (src) {
         return '<img src="' + esc(src) + '" alt="附件图片">';
       }).join('');
+      var bodyHtml = (window.PigMarkdown && typeof window.PigMarkdown.render === 'function')
+        ? '<div class="md-body">' + window.PigMarkdown.render(m.content) + '</div>'
+        : '<div class="md-plain">' + esc(m.content) + '</div>';
       return '<div class="msg-row ' + (m.role === 'user' ? 'user' : 'assistant') + '">' +
-        '<div class="msg-bubble">' + esc(m.content) +
+        '<div class="msg-bubble">' + bodyHtml +
           (imgs ? '<div class="msg-images">' + imgs + '</div>' : '') +
           (m.createdAt ? '<div class="msg-time">' + esc(fmtTime(m.createdAt)) + '</div>' : '') +
         '</div></div>';
     }).join('');
     if (state.chatSending) {
-      html += '<div class="msg-row assistant"><div class="msg-bubble skeleton-bubble"><span></span><span></span><span></span><span class="muted small" style="margin-left:6px">思考中…</span></div></div>';
+      html += '<div class="msg-row assistant"><div class="msg-bubble skeleton-bubble"><span></span><span></span><span></span><span class="muted small" style="margin-left:6px">思考或调度智能体中…</span></div></div>';
     }
     box.innerHTML = html;
     box.scrollTop = box.scrollHeight;
@@ -930,7 +936,7 @@
   async function startVoiceRecording() {
     if (state.recording || state.transcribing) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      toast('当前浏览器不支持麦克风。请使用 HTTPS 访问或通过 PIG 安全 WebView 打开。', true);
+      toast('当前连接方式无法直接使用麦克风，请在 App 内使用或允许浏览器麦克风权限。', true);
       return;
     }
     var stream;
@@ -946,7 +952,7 @@
           '<p>浏览器拒绝了麦克风访问权限。请按以下步骤开启：</p>' +
           '<div class="kv-list"><div class="kv-row"><span class="kv-key">华为系统设置</span><span class="kv-val">设置 → 应用和服务 → 权限管理 → 麦克风</span></div>' +
           '<div class="kv-row"><span class="kv-key">应用权限</span><span class="kv-val">找到当前浏览器或 PIG 应用 → 设为「仅使用期间允许」</span></div>' +
-          '<div class="kv-row"><span class="kv-key">安全提示</span><span class="kv-val">网页麦克风在非 localhost 下需 HTTPS 或 PIG WebView 环境</span></div></div>' +
+          '<div class="kv-row"><span class="kv-key">安全提示</span><span class="kv-val">使用 App 或在受信任的连接下可直接启用麦克风</span></div></div>' +
           '<button type="button" class="btn btn-primary btn-block mt12" id="btn-mic-guide-ok">知道了</button>');
         el('btn-mic-guide-ok').addEventListener('click', closeSheet);
       } else {
@@ -1186,13 +1192,13 @@
     var extCount = Array.isArray(extList) ? extList.length : (extList ? 1 : 0);
     var bridgeBadge;
     if (rawTag.indexOf('sandbox') >= 0 || rawTag.indexOf('external') >= 0 || rawTag.indexOf('fixture') >= 0 || rawTag.indexOf('partial') >= 0 || s.needsExternalParam) {
-      bridgeBadge = { cls: 'badge-gray', text: '需外部参数·沙箱夹具' };
+      bridgeBadge = { cls: 'badge-gray', text: '需补充信息' };
     } else if (rawTag.indexOf('plugin') >= 0 || rawTag.indexOf('ensure') >= 0 || s.needsPlugins || s.autoEnsurePlugins) {
       bridgeBadge = { cls: 'badge-purple', text: '可自动补装官方插件' };
     } else if (extCount > 0 && ratio < 1) {
-      bridgeBadge = { cls: 'badge-gray', text: '需外部参数·沙箱夹具' };
+      bridgeBadge = { cls: 'badge-gray', text: '需补充信息' };
     } else {
-      bridgeBadge = { cls: 'badge-green', text: '可自主桥接' };
+      bridgeBadge = { cls: 'badge-green', text: '可自主场景' };
     }
     return {
       id: id,
@@ -1223,7 +1229,7 @@
   function renderScenarios() {
     var root = el('view-root');
     root.innerHTML =
-      '<div class="page-head"><div><h2 class="page-title">15 大基线场景</h2><p class="page-subtitle">查看桥接计划，自动补装官方插件并执行真实闭环</p></div>' +
+      '<div class="page-head"><div><h2 class="page-title">15 大基线场景</h2><p class="page-subtitle">查看场景计划，自动补装官方插件并执行真实闭环</p></div>' +
       '<button type="button" class="btn btn-sm btn-ghost" id="btn-refresh-scenarios">刷新</button></div>' +
       '<div class="scenario-workspace">' +
         '<div><div class="grid grid-scenarios" id="scenario-list"></div>' +
@@ -1254,7 +1260,7 @@
         '<div class="row-between"><span class="badge">' + esc(s.category) + '</span><span class="muted small">#' + esc(s.id) + '</span></div>' +
         '<div class="scenario-title mt8">' + esc(s.title) + '</div>' +
         '<div class="mb8"><span class="badge ' + s.bridgeBadge.cls + '">' + s.bridgeBadge.text + '</span></div>' +
-        '<div class="small muted">所需 Core（' + s.cores.length + '）</div><div>' + (cores || '<span class="muted small">基础 Core</span>') + '</div>' +
+        '<div class="small muted">所需能力（' + s.cores.length + '）</div><div>' + (cores || '<span class="muted small">基础功能</span>') + '</div>' +
         '<div class="row-between mt8 small muted"><span>就绪度</span><span>' + Math.round(s.ratio * 100) + '%</span></div>' +
         '<div class="progress-track"><div class="progress-bar" style="width:' + Math.round(s.ratio * 100) + '%"></div></div>' +
       '</div>';
@@ -1313,19 +1319,19 @@
 
   function deliveryBadge(dc) {
     var s = String(dc || 'core').toLowerCase();
-    if (s.indexOf('plugin') >= 0) return '<span class="badge badge-purple">official_plugin</span>';
-    if (s.indexOf('unit') >= 0) return '<span class="badge badge-teal">unit</span>';
-    return '<span class="badge badge-green">core</span>';
+    if (s.indexOf('plugin') >= 0) return '<span class="badge badge-purple">官方插件</span>';
+    if (s.indexOf('unit') >= 0) return '<span class="badge badge-teal">扩展</span>';
+    return '<span class="badge badge-green">内置</span>';
   }
 
   function renderBridgePlanHtml(plan) {
     if (!plan) return '';
-    if (plan.error) return '<div class="form-error mt8">桥接计划加载失败：' + esc(plan.error) + '</div>';
+    if (plan.error) return '<div class="form-error mt8">场景计划加载失败：' + esc(plan.error) + '</div>';
     var steps = plan.mappings || plan.steps || plan.bridges || plan.items || (plan.plan && (plan.plan.steps || plan.plan.mappings)) || [];
     if (!Array.isArray(steps)) steps = [];
-    var html = '<div class="mt12"><div class="muted small mb8">桥接映射计划（' + steps.length + ' 步）</div><div class="stack">';
+    var html = '<div class="mt12"><div class="muted small mb8">执行步骤（' + steps.length + ' 步）</div><div class="stack">';
     if (!steps.length) {
-      html += '<div class="muted small">服务端未返回逐步骤映射（可直接点击桥接执行查看实时 trace）</div>';
+      html += '<div class="muted small">服务端未返回逐步骤映射（可直接点击场景执行查看实时 trace）</div>';
     }
     steps.forEach(function (st, i) {
       var name = st.capabilityId || st.targetCapabilityId || st.unitId || st.stepId || st.id || ('步骤 ' + (i + 1));
@@ -1350,7 +1356,7 @@
     var box = el('scenario-detail');
     if (!box) return;
     if (state.selectedScenarioId === null || state.selectedScenarioId === undefined) {
-      box.innerHTML = '<div class="card muted" style="text-align:center;padding:36px 16px">👆 点击左侧任一场景卡片查看桥接详情、默认输入与实时桥接结果</div>';
+      box.innerHTML = '<div class="card muted" style="text-align:center;padding:36px 16px">👆 点击左侧任一场景卡片查看场景详情、默认输入与实时场景结果</div>';
       return;
     }
     var norm = (state.scenarios || []).map(normalizeScenario).find(function (s) { return String(s.id) === String(state.selectedScenarioId); }) ||
@@ -1365,15 +1371,15 @@
       (state.bridgePlanLoading ? '<div class="muted small mt12">正在拉取 bridge-plan…</div>' : '') +
       '<div class="stack mt12">' +
         (isSix
-          ? '<label class="field"><span>语音文件（可选 .wav — 浏览器音频 → ASR 转写 → 场景桥接）</span><input type="file" id="sc-wav-file" accept=".wav,audio/*" class="field"></label>' +
-            '<div class="muted small">提示：上传后将先调 speech.transcribe 得到文本，再以 text / audioTranscript 传给场景桥接；不上传可直接填文本体验。</div>'
+          ? '<label class="field"><span>语音文件（可选 .wav — 浏览器音频 → ASR 转写 → 场景场景）</span><input type="file" id="sc-wav-file" accept=".wav,audio/*" class="field"></label>' +
+            '<div class="muted small">提示：上传后将先调 speech.transcribe 得到文本，再以 text / audioTranscript 传给场景场景；不上传可直接填文本体验。</div>'
           : '') +
         '<label class="field"><span>' + (Number(state.selectedScenarioId) === 5 ? '数学算式 / 计算需求' : '场景输入描述（可选）') + '</span>' +
           '<input type="text" id="sc-input-text" value="' + esc(state.scenarioTextInput) + '" placeholder="' + (isSix ? '例如：请识别这段语音并执行后续任务' : '输入场景指令或需求') + '"></label>' +
         '<details><summary class="muted small" style="min-height:40px;display:flex;align-items:center;cursor:pointer">高级 JSON 输入参数（可展开编辑）</summary>' +
           '<textarea id="sc-input-json" class="code mono-input" rows="5">' + esc(draftJson) + '</textarea></details>' +
         '<button type="button" class="btn btn-primary btn-block" id="btn-run-bridge"' + (state.bridgeRunning ? ' disabled' : '') + '>' +
-          (state.bridgeRunning ? '正在自动准备插件并桥接…' : '自动准备官方插件并桥接') +
+          (state.bridgeRunning ? '正在自动准备插件并场景…' : '自动准备官方插件并场景') +
         '</button>' +
       '</div>' +
       '<div id="bridge-result-box" class="mt12">' + renderBridgeResultInner(state.bridgeResult) + '</div>' +
@@ -1393,14 +1399,14 @@
     if (r.error && !r.bridgeMode) return '<div class="form-error">' + esc(r.error) + '</div>';
     var mode = r.bridgeMode || (r.summary && r.summary.bridgeMode) || '';
     var badgeHtml = '';
-    if (mode === 'autonomous_full') badgeHtml = '<span class="badge badge-green">全真实自主闭环</span>';
-    else if (mode === 'bridged_with_sandbox_fixture') badgeHtml = '<span class="badge badge-amber">外部参数缺失·含沙箱夹具</span>';
+    if (mode === 'autonomous_full') badgeHtml = '<span class="badge badge-green">已自动完成</span>';
+    else if (mode === 'bridged_with_sandbox_fixture') badgeHtml = '<span class="badge badge-amber">部分需手动补充</span>';
     else if (mode) badgeHtml = '<span class="badge badge-purple">' + esc(mode) + '</span>';
 
     var steps = r.steps || (r.trace && r.trace.steps) || (Array.isArray(r.trace) ? r.trace : null) || r.timeline || r.results || [];
     if (!Array.isArray(steps)) steps = [];
 
-    var html = '<div class="row-between mb8"><strong>桥接执行结果</strong>' + badgeHtml + '</div>';
+    var html = '<div class="row-between mb8"><strong>场景执行结果</strong>' + badgeHtml + '</div>';
     if (r.summary && typeof r.summary === 'string') html += '<p class="small">' + esc(r.summary) + '</p>';
     else if (r.summary && r.summary.text) html += '<p class="small">' + esc(r.summary.text) + '</p>';
 
@@ -1446,7 +1452,7 @@
         input = JSON.parse(jsonRaw);
         if (!input || typeof input !== 'object' || Array.isArray(input)) input = { value: input };
       } catch (_) {
-        toast('高级 JSON 输入格式不正确，请修正后再桥接', true);
+        toast('高级 JSON 输入格式不正确，请修正后再场景', true);
         return;
       }
     }
@@ -1460,7 +1466,7 @@
     state.bridgeRunning = true;
     renderScenarioDetail();
     var resultBox = el('bridge-result-box');
-    if (resultBox) resultBox.innerHTML = '<div class="row"><span class="badge badge-teal">执行中</span><span class="muted small">' + (wavFile ? '正在处理音频 → 语音识别 → 场景桥接…' : '正在自动检查/安装官方插件并执行场景步骤…') + '</span></div>';
+    if (resultBox) resultBox.innerHTML = '<div class="row"><span class="badge badge-teal">执行中</span><span class="muted small">' + (wavFile ? '正在处理音频 → 语音识别 → 场景场景…' : '正在自动检查/安装官方插件并执行场景步骤…') + '</span></div>';
 
     try {
       if (wavFile) {
@@ -1482,7 +1488,7 @@
             if (!input.text || !String(input.text).trim()) input.text = transcript;
           }
         } catch (asrErr) {
-          toast('语音识别未就绪，已附带 audioBase64 继续走场景桥接', true);
+          toast('语音识别未就绪，已附带 audioBase64 继续走场景场景', true);
         }
       }
 
@@ -1710,9 +1716,9 @@
   function renderEcosystem() {
     var root = el('view-root');
     root.innerHTML =
-      '<div class="page-head"><div><h2 class="page-title">官方插件与 Core 生态</h2><p class="page-subtitle">能力全部由后端实时目录提供，不硬编码</p></div>' +
+      '<div class="page-head"><div><h2 class="page-title">插件与服务</h2><p class="page-subtitle">给你的小猪装上更多本领</p></div>' +
       '<button type="button" class="btn btn-sm btn-ghost" id="btn-refresh-eco">刷新</button></div>' +
-      '<div class="seg-control mb12"><button type="button" class="seg-btn" data-eco-sub="plugins">官方插件</button><button type="button" class="seg-btn" data-eco-sub="cores">Core 概览</button></div>' +
+      '<div class="seg-control mb12"><button type="button" class="seg-btn" data-eco-sub="plugins">官方插件</button><button type="button" class="seg-btn" data-eco-sub="cores">运行状态</button></div>' +
       '<div id="eco-body"></div>';
     root.querySelectorAll('[data-eco-sub]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -1736,8 +1742,8 @@
     if (!box) return;
 
     if (state.ecoSub === 'cores') {
-      if (state.coresLoading && !state.cores.length) { box.innerHTML = '<div class="muted">正在加载 18 个 Core 状态…</div>'; return; }
-      if (!state.cores.length) { box.innerHTML = '<div class="card muted">暂无 Core 数据，点击右上角刷新重试。</div>'; return; }
+      if (state.coresLoading && !state.cores.length) { box.innerHTML = '<div class="muted">正在加载服务状态…</div>'; return; }
+      if (!state.cores.length) { box.innerHTML = '<div class="card muted">暂无服务状态数据，点击右上角刷新重试。</div>'; return; }
       box.innerHTML = '<div class="grid grid-cores">' + state.cores.map(function (c, i) {
         var id = c.coreId || c.entry || c.id || String(i);
         var active = c.status === 'active' || c.instantiated === true || c.active === true;
@@ -1943,7 +1949,7 @@
       var hasAsr = caps.some(function (c) { return c.capabilityId === 'speech.transcribe'; });
       state.pluginTestResults[pluginId] = hasAsr
         ? '✅ 麦克风权限正常，speech.transcribe 已就绪。可到「对话」页切换「语音输入」录制测试。'
-        : '✅ 麦克风权限正常；speech.transcribe 尚未注册，可先在场景页自动桥接补装语音插件。';
+        : '✅ 麦克风权限正常；speech.transcribe 尚未注册，可先在场景页自动场景补装语音插件。';
     } catch (e) {
       state.pluginTestResults[pluginId] = '麦克风测试未通过：' + (e.message || e);
     }
@@ -1987,7 +1993,7 @@
       var d = await api('/v1/cores/status', { timeoutMs: 15000 });
       state.cores = (d && d.cores) || [];
     } catch (e) {
-      if (e.code !== 'PIG_UNAUTHENTICATED') toast(e.message || 'Core 状态加载失败', true);
+      if (e.code !== 'PIG_UNAUTHENTICATED') toast(e.message || '状态加载失败', true);
     } finally {
       state.coresLoading = false;
       if (state.tab === 'ecosystem') renderEcosystemBody();
@@ -1998,7 +2004,7 @@
     if (!core) return;
     var cid = String(core.entry || core.coreId || core.id || '');
     openSheet('<div class="row-between mb12"><h3 class="card-title" style="margin:0">' + esc(core.name || cid) + '</h3><button type="button" class="btn btn-sm btn-ghost" id="btn-sheet-close-core">关闭</button></div>' +
-      '<div class="muted">正在检查 Core 内部状态…</div>');
+      '<div class="muted">正在读取运行状态…</div>');
     el('btn-sheet-close-core').addEventListener('click', closeSheet);
     try {
       var d = await api('/v1/cores/inspect/' + encodeURIComponent(cid), { method: 'POST', body: {}, timeoutMs: 15000 });
@@ -2028,7 +2034,7 @@
       el('btn-sheet-close-core2').addEventListener('click', closeSheet);
     } catch (e) {
       var closeBtn = '<div class="row-between mb12"><h3 class="card-title" style="margin:0">' + esc(core.name || cid) + '</h3><button type="button" class="btn btn-sm btn-ghost" id="btn-sheet-close-core3">关闭</button></div>';
-      openSheet(closeBtn + '<div class="form-error">Core 详情拉取失败：' + esc(e.message || e) + '</div><p class="muted small mt8">' + esc(core.note || '') + '</p>');
+      openSheet(closeBtn + '<div class="form-error">详情加载失败：' + esc(e.message || e) + '</div><p class="muted small mt8">' + esc(core.note || '') + '</p>');
       el('btn-sheet-close-core3').addEventListener('click', closeSheet);
     }
   }
@@ -2036,75 +2042,65 @@
   // ---------------- 5. Device & Scopes ----------------
   function renderDevice() {
     var root = el('view-root');
-    var scopes = (state.scopes && state.scopes.length ? state.scopes : DEFAULT_SCOPES);
+    if (!root) return;
     var hasToken = !!state.token;
-
+    var host = location.hostname || '';
+    var channelLabel = (host === '127.0.0.1' || host === 'localhost') ? 'USB 数据线直连' : (host.indexOf('100.') === 0 ? 'Tailscale 安全网络' : '同一 Wi-Fi 网络');
+    var statusLabel = state.connecting ? '连接中…' : (state.online && !state.offlineMode ? '已连接' : '未连接');
     root.innerHTML =
-      '<div class="page-head"><div><h2 class="page-title">设备与权限</h2><p class="page-subtitle">令牌仅保存在本机浏览器，权限由电脑控制面板集中管理</p></div></div>' +
+      '<div class="page-head"><div><h2 class="page-title">设备与连接</h2><p class="page-subtitle">只要电脑开着小猪，手机就会自动找到并连上</p></div></div>' +
 
       '<div class="card">' +
-        '<h3 class="card-title">连接节点</h3>' +
-        '<div class="stack-form">' +
-          '<label class="field"><span>PIG 电脑节点地址（局域网填电脑 IP，例如 http://192.168.1.5:端口）</span>' +
-            '<input type="url" id="dev-base-url" value="' + esc(state.baseUrl || location.origin) + '" placeholder="http://192.168.x.x:端口"></label>' +
-          '<div class="row"><button type="button" class="btn btn-secondary" id="btn-dev-save-url">保存节点地址</button>' +
-          '<button type="button" class="btn btn-primary" id="btn-dev-health"' + (state.healthChecking ? ' disabled' : '') + '>测试连接（GET /health）</button></div>' +
-          (state.healthStatus ? '<div class="small muted">' + esc(state.healthStatus) + '</div>' : '') +
-        '</div>' +
+        '<div class="row-between"><h3 class="card-title" style="margin:0">电脑连接</h3><span class="status-dot ' + (state.online && !state.offlineMode ? 'online' : 'offline') + '"></span></div>' +
         '<div class="kv-list mt12">' +
-          '<div class="kv-row"><span class="kv-key">本设备状态</span><span class="kv-val">' + (hasToken ? '已配对（令牌已保存）' : (isLoopbackHost() ? '未配对 · 本机直连可用' : '未配对')) + '</span></div>' +
-          (state.deviceId ? '<div class="kv-row"><span class="kv-key">Device ID</span><span class="kv-val" style="font-size:11px">' + esc(state.deviceId) + '</span></div>' : '') +
-          '<div class="kv-row"><span class="kv-key">当前访问源</span><span class="kv-val" style="font-size:11px">' + esc(location.origin) + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">当前状态</span><span class="kv-val">' + statusLabel + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">连接方式</span><span class="kv-val">' + channelLabel + '</span></div>' +
+          '<div class="kv-row"><span class="kv-key">本机授权</span><span class="kv-val">' + (hasToken ? '已授权' : '本机直连 / 待授权') + '</span></div>' +
         '</div>' +
-        (hasToken ? '<button type="button" class="btn btn-danger btn-block mt12" id="btn-dev-clear-token">清除本机配对令牌</button>' : '') +
-        '<button type="button" class="btn btn-ghost btn-block mt8" id="btn-toggle-sas-pair">' + (state.pairFormOpen ? '收起 SAS 配对' : '使用 SAS 配对（新配对 / 切换节点）') + '</button>' +
+        '<div class="row mt12" style="gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-primary" id="btn-dev-auto-reconnect"' + (state.healthChecking ? ' disabled' : '') + '>重新自动连接</button>' +
+          '<button type="button" class="btn btn-secondary" id="btn-toggle-sas-pair">' + (state.pairFormOpen ? '收起配对' : '输入配对码连接') + '</button>' +
+        '</div>' +
+        (state.healthStatus ? '<div class="small muted mt8">' + esc(state.healthStatus) + '</div>' : '') +
+        '<input type="hidden" id="dev-base-url" value="' + esc(state.baseUrl || location.origin) + '">' +
         (state.pairFormOpen
           ? '<form class="stack-form mt12" id="dev-sas-form">' +
-            '<label class="field"><span>配对会话 pairingId（选填）</span><input type="text" id="dev-pair-id" placeholder="mp_…"></label>' +
-            '<label class="field"><span>6 位 SAS 配对码</span><input type="text" id="dev-sas-code" class="sas-input" inputmode="numeric" maxlength="6" placeholder="000000" required></label>' +
-            '<label class="field"><span>设备名称</span><input type="text" id="dev-device-name" value="' + esc(defaultDeviceName()) + '" required></label>' +
-            '<button type="submit" class="btn btn-primary btn-block" id="btn-dev-pair-submit">确认配对</button>' +
+            '<input type="hidden" id="dev-pair-id">' +
+            '<label class="field"><span>配对码</span><input type="text" id="dev-sas-code" class="sas-input" inputmode="numeric" maxlength="6" placeholder="输入 6 位数字" required></label>' +
+            '<label class="field"><span>给这台手机起个名字</span><input type="text" id="dev-device-name" value="' + esc(defaultDeviceName()) + '" required></label>' +
+            '<button type="submit" class="btn btn-primary btn-block" id="btn-dev-pair-submit">连接电脑</button>' +
           '</form>'
           : '') +
+        (hasToken ? '<button type="button" class="btn btn-ghost btn-block mt8" id="btn-dev-clear-token">解除本机连接授权</button>' : '') +
       '</div>' +
 
       '<div class="card">' +
-        '<h3 class="card-title">权限与隐私</h3>' +
-        '<div class="row">' + scopes.map(function (s) { return '<span class="badge badge-teal">' + esc(SCOPE_LABELS[s] || s) + '</span>'; }).join('') + '</div>' +
-        '<p class="muted small mt8">由电脑控制面板管理，可随时撤销。' + (hasToken ? '' : '（当前未配对，以上展示默认配对权限集）') + '</p>' +
-        '<div class="kv-list mt12">' +
-          '<div class="kv-row"><span class="kv-key">数据流向边界</span><span class="kv-val">owned_nodes_only（仅在你自己拥有的节点之间同步，不上传第三方云）</span></div>' +
-          '<div class="kv-row"><span class="kv-key">令牌存储</span><span class="kv-val">电脑端仅存 SHA-256 哈希；明文 token 仅在配对成功时返回一次</span></div>' +
-        '</div>' +
-        '<div class="kv-list mt12">' +
-          '<div class="kv-row"><span class="kv-key">浏览器麦克风权限</span><span class="kv-val">' + esc(state.permStatus.microphone) + '</span></div>' +
-          '<div class="kv-row"><span class="kv-key">浏览器摄像头权限</span><span class="kv-val">' + esc(state.permStatus.camera) + '</span></div>' +
-        '</div>' +
-        '<div class="row mt12"><button type="button" class="btn btn-sm btn-ghost" id="btn-req-mic">请求麦克风权限</button>' +
-        '<button type="button" class="btn btn-sm btn-ghost" id="btn-req-cam">请求摄像头权限</button></div>' +
+        '<h3 class="card-title">可用权限</h3>' +
+        '<div class="row">' + scopes.map(function (s) { return '<span class="badge badge-teal">' + esc(SCOPE_LABELS[s] || '功能使用') + '</span>'; }).join('') + '</div>' +
+        '<p class="muted small mt8">可在电脑端随时管理这些权限。</p>' +
+        '<div class="row mt12"><button type="button" class="btn btn-sm btn-secondary" id="btn-req-mic">允许麦克风</button>' +
+        '<button type="button" class="btn btn-sm btn-secondary" id="btn-req-cam">允许相机</button></div>' +
       '</div>' +
 
       '<div class="card">' +
-        '<div class="row-between"><h3 class="card-title" style="margin:0">能源与组网</h3><button type="button" class="btn btn-sm btn-ghost" id="btn-refresh-energy">刷新</button></div>' +
+        '<div class="row-between"><h3 class="card-title" style="margin:0">电量与连接详情</h3><button type="button" class="btn btn-sm btn-ghost" id="btn-refresh-energy">刷新</button></div>' +
         '<div id="energy-box" class="mt8">' + renderEnergyHtml() + '</div>' +
-        '<div class="mt12" id="tailscale-box">' + renderTailscaleHtml() + '</div>' +
+        '<details class="mt12"><summary class="small muted">高级连接信息</summary><div class="mt8" id="tailscale-box">' + renderTailscaleHtml() + '</div></details>' +
       '</div>';
 
-    el('btn-dev-save-url').addEventListener('click', function () {
-      var url = el('dev-base-url').value.trim().replace(/\/+$/, '');
-      if (url === location.origin) url = '';
-      state.baseUrl = url;
-      localStorage.setItem(LS.baseUrl, url);
-      toast('节点地址已保存：' + (url || location.origin));
+    var ar = el('btn-dev-auto-reconnect');
+    if (ar) ar.addEventListener('click', function () {
+      try { if (window.PigNativeBridge && window.PigNativeBridge.reconnect) { window.PigNativeBridge.reconnect(); } } catch (_) {}
+      testDeviceHealth();
     });
-    el('btn-dev-health').addEventListener('click', testDeviceHealth);
     var clearBtn = el('btn-dev-clear-token');
     if (clearBtn) clearBtn.addEventListener('click', function () {
-      saveSessionInfo('', '', [], state.baseUrl);
-      toast('本机配对令牌已清除');
+      saveSessionInfo('', '', [], '');
+      toast('已解除连接授权');
       renderDevice();
     });
-    el('btn-toggle-sas-pair').addEventListener('click', function () {
+    var tog = el('btn-toggle-sas-pair');
+    if (tog) tog.addEventListener('click', function () {
       state.pairFormOpen = !state.pairFormOpen;
       renderDevice();
     });
@@ -2115,24 +2111,22 @@
         e.preventDefault();
         var btn = el('btn-dev-pair-submit');
         btn.disabled = true;
-        btn.textContent = '配对中…';
+        btn.textContent = '正在连接…';
         try {
-          // Save typed node address too before pairing
-          var baseTyped = el('dev-base-url').value.trim();
           await confirmPairingRequest({
-            baseUrl: baseTyped,
-            pairingId: el('dev-pair-id').value,
+            baseUrl: location.origin,
+            pairingId: '',
             sasCode: el('dev-sas-code').value,
             deviceName: el('dev-device-name').value,
           });
           state.pairFormOpen = false;
-          toast('SAS 配对成功，令牌与权限已更新');
+          toast('连接成功，可以和电脑小猪聊天啦');
           renderDevice();
           loadDeviceExtras();
         } catch (err) {
-          toast(err.message || '配对失败', true);
+          toast(err.message || '连接失败，请重试', true);
           btn.disabled = false;
-          btn.textContent = '确认配对';
+          btn.textContent = '连接电脑';
         }
       });
     }
@@ -2144,7 +2138,7 @@
 
   async function testDeviceHealth() {
     state.healthChecking = true;
-    var baseDraft = el('dev-base-url') ? el('dev-base-url').value.trim() : '';
+    var baseDraft = location.origin;
     state.healthStatus = '正在测试连接…';
     renderDevice();
     var base = (baseDraft || location.origin).replace(/\/+$/, '');
@@ -2156,11 +2150,10 @@
       var data = await res.json().catch(function () { return {}; });
       state.online = res.ok;
       state.offlineMode = !res.ok;
-      state.nodeName = (data && (data.nodeName || data.nodeId)) || 'PIG 节点';
-      state.healthStatus = res.ok ? '✅ 连接正常（' + (data.status || 'ok') + '）' : ('HTTP ' + res.status + '：节点可达但健康检查异常');
+      state.healthStatus = res.ok ? '电脑连接正常，可以直接聊天' : '电脑暂时没有响应，请稍后再试';
     } catch (e) {
       state.online = false;
-      state.healthStatus = '❌ 连接失败：无法访问 ' + base + '/health（请确认手机与电脑同一局域网且地址端口正确）';
+      state.healthStatus = '暂时连不上电脑，请确认电脑小猪正在运行';
     } finally {
       state.healthChecking = false;
       updateStatusChrome();
@@ -2319,7 +2312,7 @@
     api('/health', { timeoutMs: 8000 }).then(function (d) {
       if (d) {
         state.nodeName = d.nodeName || d.nodeId || state.nodeName;
-        if (d.nodeId) state.nodeName = String(d.nodeId).slice(0, 24);
+        state.nodeName = '电脑小猪';
       }
       updateStatusChrome();
     }).catch(function () { /* silent; api() handles auth/network state */ });

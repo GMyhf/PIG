@@ -8,7 +8,7 @@
   <link rel="apple-touch-icon" href="/ui/assets/pwa-icon-192.png" />
   <title>PIG · 总控制台</title>
   <link rel="icon" type="image/png" href="/ui/assets/mecha.png" />
-  <link rel="stylesheet" href="/ui/styles.css?v=quad1" />
+  <link rel="stylesheet" href="/ui/styles.css?v=quad2" />
 </head>
 <body>
 <!-- Connect 接入动画开屏 -->
@@ -269,7 +269,7 @@
         <div><h1>对话与任务</h1><p class="sub-plain">日常输入输出与消息审批建议在猪球浮窗里完成；这里用于调试与下发流程任务</p></div>
         <div class="topbar-actions">
           <a class="btn primary" href="/pet" target="_blank">去浮窗对话</a>
-          <select id="chat-mode" style="width:auto"><option value="chat">猪伙伴快聊</option><option value="agent">智能工具模式</option></select>
+          <select id="chat-mode" style="width:auto"><option value="auto">智能路由（自动调外部智能体）</option><option value="external_agent">指定外部智能体（Codex/DSH等）</option><option value="chat">纯陪伴对话（不调工具）</option><option value="agent">内置任务模式</option></select>
         </div>
       </div>
       <div class="grid" style="grid-template-columns: 1.25fr 1fr" id="chat-grid-wrap">
@@ -425,6 +425,7 @@
 
 <div id="toast-wrap"></div>
 <div class="modal-mask" id="approval-modal"><div class="modal" id="approval-modal-body"></div></div>
-<script type="module" src="/ui/app.js?v=quad1"></script>
+<script src="/ui/markdown.js?v=quad2"></script>
+<script type="module" src="/ui/app.js?v=quad2"></script>
 </body>
 </html>

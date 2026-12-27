@@ -30,6 +30,8 @@ const BOOLEAN_FLAGS = new Set([
   'pretty',
   'legacy-tech',
   'legacyTech',
+  'allow-write',
+  'allowWrite',
 ]);
 
 function camelCase(key: string): string {
@@ -262,6 +264,8 @@ export const CLI_HELP = `PIG 命令行 (pig)
   pig model pull <modelKey> --dir <dataDir> [--file <localPath>] [--sha256 <hex>]
   pig provider add --dir <dataDir> --type openai-compatible --base-url <url> [--model <id>] [--provider-id <id>] [--api-key <key> | --api-key-env <ENV>]
   pig provider list --dir <dataDir>
+  pig agents list [--url <httpUrl>] [--json]
+  pig agents run --prompt "..." [--agent codex|dsh|opencode|kimi] [--cwd <dir>] [--allow-write] [--url <httpUrl>]
   pig memory add --dir <dataDir> --body "..." [--kind fact] [--url <httpUrl>]
   pig memory query --dir <dataDir> --q "..." [--url <httpUrl>]
   pig task run --dir <dataDir> --goal "..." [--dag <file.json>] [--sync] [--url <httpUrl>]
@@ -585,6 +589,66 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
       return 1;
     }
 
+    if (cmd === 'agents' || cmd === 'external-agents') {
+      const sub = positionals[1] && !positionals[1].startsWith('--') ? positionals[1] : 'list';
+      const url = flagStr(flags, 'url', 'runtime-url', 'runtimeUrl');
+      const dataDir = resolveDataDir(flags);
+
+      if (sub === 'list') {
+        if (url) {
+          const { data } = await httpPostJson(url, '/v1/capabilities/invoke', { capabilityId: 'agent.external.list', input: {} });
+          emitJson({ ok: true, via: 'http', result: data });
+          return 0;
+        }
+        const runtime = await createStartedRuntime(dataDir);
+        try {
+          const result = await (runtime as any).externalAgents.listAgents();
+          emitJson({ ok: true, via: 'local', result });
+          return 0;
+        } finally {
+          await runtime.stop();
+        }
+      }
+
+      if (sub === 'run') {
+        const prompt = flagStr(flags, 'prompt', 'text') || positionals.slice(2).join(' ');
+        if (!prompt || !String(prompt).trim()) {
+          err('agents run 缺少 --prompt "..." 或位置参数 prompt');
+          return 1;
+        }
+        const agentId = flagStr(flags, 'agent', 'agent-id', 'agentId');
+        const cwd = flagStr(flags, 'cwd');
+        const timeoutMs = Number(flags.timeoutMs ?? flags['timeout-ms'] ?? 180_000);
+        const input: Record<string, any> = {
+          prompt: String(prompt),
+          allowWrite: Boolean(flagBool(flags, 'allow-write', 'allowWrite')),
+          timeoutMs,
+        };
+        if (agentId) input.agentId = agentId;
+        if (cwd) input.cwd = cwd;
+
+        if (url) {
+          const { data } = await httpPostJson(url, '/v1/capabilities/invoke', { capabilityId: 'agent.external.invoke', input });
+          emitJson({ ok: true, via: 'http', result: data });
+          return 0;
+        }
+        const runtime = await createStartedRuntime(dataDir);
+        try {
+          const result = await (runtime as any).gateway.invoke('agent.external.invoke', input, {
+            riskClass: 'read_only',
+            caller: { type: 'user', id: 'local-user', principalType: 'user', principalId: 'local-user', isLocal: true },
+          });
+          emitJson({ ok: true, via: 'local', result });
+          return 0;
+        } finally {
+          await runtime.stop();
+        }
+      }
+
+      err(`未知 agents 子命令: ${sub}（支持 list / run）`);
+      return 1;
+    }
+
     if (cmd === 'task' && (positionals[1] === 'run' || flagBool(flags, 'run'))) {
       const goal = flagStr(flags, 'goal') || 'PIG CLI 默认演示任务';
       const dagFile = flagStr(flags, 'dag');
@@ -793,7 +857,10 @@ export async function runCli(argv: string[], opts: RunCliOptions = {}): Promise<
         reports,
       };
       if (!flagBool(flags, 'json')) {
-        for (const r of reports) out(`[${r.scenarioId}] ${r.title} -> ${r.status} (${r.bridgeMode})`);
+        for (const r of reports) {
+          const ma = r.matrixAcceptance ? ` | 矩阵12项: ${r.matrixAcceptance.verifiedCount}/12 verified (matrixReady=${r.matrixAcceptance.matrixReady})` : '';
+          out(`[${r.scenarioId}] ${r.title} -> ${r.status} (${r.bridgeMode})${ma}`);
+        }
       }
       emitJson(summary);
       const code = summary.failed > 0 ? 1 : 0;
