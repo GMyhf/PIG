@@ -22,19 +22,65 @@ export interface ConnectivityState {
   staleAfterMs: number;
 }
 
+export interface ConnectivityMonitorOptions {
+  nodeId?: string;
+  probeWan?: () => Promise<boolean> | boolean;
+  probePeers?: () => Promise<string[]> | string[];
+  /** 连续失败次数达到该阈值才判不可达（默认 3 次）。 */
+  failureThreshold?: number;
+  /** 或从首次失败起经过该窗口毫秒数仍失败也判不可达（默认 20_000，处于 15~30s 窗口）。 */
+  failureWindowMs?: number;
+  /** 恢复进入 reconciling 后执行的对账任务；抛错时保持 reconciling 待下轮重试。 */
+  reconcile?: () => Promise<void> | void;
+  /** 对账完成后、回到 online 前触发。 */
+  onReconciled?: () => void | Promise<void>;
+}
+
+async function defaultProbeWan(): Promise<boolean> {
+  try {
+    const res = await fetch('https://www.gstatic.com/generate_204', {
+      method: 'GET',
+      signal: AbortSignal.timeout(3000),
+    });
+    // 任何真实 HTTP 响应（含 204/3xx/4xx）都证明外网 TCP/HTTP 可达；只有网络异常/超时算不可达。
+    void res;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class ConnectivityMonitor {
   private nodeId: string;
-  private probeWan?: () => Promise<boolean>;
-  private probePeers?: () => Promise<string[]>;
+  private probeWan: () => Promise<boolean> | boolean;
+  private probePeers: () => Promise<string[]> | string[];
+  private explicitPeerProbe: boolean;
   private state: ConnectivityState;
   private expectedPeers: string[] = [];
   private listeners = new Set<(s: ConnectivityState) => void>();
   private staleAfterMs = 60_000;
+  private failureThreshold: number;
+  private failureWindowMs: number;
+  private consecutiveFailures = 0;
+  private firstFailureAt = 0;
+  private timer: NodeJS.Timeout | null = null;
+  private polling = false;
+  private reconcileTask?: () => Promise<void> | void;
+  private onReconciledCb?: () => void | Promise<void>;
+  private reconcilePromise: Promise<void> | null = null;
+  public lastReconcileError?: string;
 
-  constructor(opts?: { nodeId?: string; probeWan?: () => Promise<boolean>; probePeers?: () => Promise<string[]> }) {
+  constructor(opts?: ConnectivityMonitorOptions) {
     this.nodeId = opts?.nodeId ?? 'local-node';
-    this.probeWan = opts?.probeWan;
-    this.probePeers = opts?.probePeers;
+    this.probeWan = opts?.probeWan ?? defaultProbeWan;
+    this.explicitPeerProbe = Boolean(opts?.probePeers);
+    this.probePeers = opts?.probePeers ?? (async () => (
+      this.expectedPeers.length > 0 ? this.expectedPeers : this.state.reachableNodeIds
+    ));
+    this.failureThreshold = Math.max(1, Math.floor(opts?.failureThreshold ?? 3));
+    this.failureWindowMs = Math.max(0, Number(opts?.failureWindowMs ?? 20_000));
+    this.reconcileTask = opts?.reconcile;
+    this.onReconciledCb = opts?.onReconciled;
     this.state = {
       mode: 'online',
       wanReachable: true,
@@ -56,18 +102,39 @@ export class ConnectivityMonitor {
     return () => { this.listeners.delete(fn); };
   }
 
-  setMode(mode: ConnectivityMode, opts?: { wanReachable?: boolean; reachableNodeIds?: string[] }): void {
+  setReconcileHandler(fn?: () => Promise<void> | void, onReconciled?: () => void | Promise<void>): void {
+    this.reconcileTask = fn;
+    if (onReconciled !== undefined) this.onReconciledCb = onReconciled;
+  }
+
+  private commitMode(mode: ConnectivityMode, opts?: { wanReachable?: boolean; reachableNodeIds?: string[]; forceEmit?: boolean }): void {
+    const prev = this.state;
     const wan = opts?.wanReachable ?? (mode === 'online' || mode === 'reconciling');
-    const peers = opts?.reachableNodeIds ?? this.state.reachableNodeIds;
+    const peers = opts?.reachableNodeIds ?? prev.reachableNodeIds;
+    const sortedPeers = [...peers].sort();
+    const partitionViewHash = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ node: this.nodeId, peers: sortedPeers, wan }))
+      .digest('hex');
+    const changed = prev.mode !== mode
+      || prev.wanReachable !== wan
+      || prev.partitionViewHash !== partitionViewHash;
     this.state = {
       mode,
       wanReachable: wan,
       reachableNodeIds: [...peers],
-      partitionViewHash: crypto.createHash('sha256').update(JSON.stringify({ mode, peers: [...peers].sort(), node: this.nodeId })).digest('hex'),
+      partitionViewHash,
       detectedAt: new Date().toISOString(),
       staleAfterMs: this.staleAfterMs,
     };
-    this.emit();
+    if (changed || opts?.forceEmit) this.emit();
+  }
+
+  setMode(mode: ConnectivityMode, opts?: { wanReachable?: boolean; reachableNodeIds?: string[] }): void {
+    const wan = opts?.wanReachable ?? (mode === 'online' || mode === 'reconciling' || mode === 'grid_partition');
+    this.consecutiveFailures = 0;
+    this.firstFailureAt = 0;
+    this.commitMode(mode, { ...opts, wanReachable: wan, forceEmit: true });
   }
 
   expectPeers(nodeIds: string[]): void {
@@ -83,31 +150,139 @@ export class ConnectivityMonitor {
   }
 
   isInternetOffline(): boolean {
-    return this.state.mode === 'internet_offline' || this.state.mode === 'grid_partition' || this.state.mode === 'standalone';
+    return this.state.mode === 'internet_offline' || this.state.mode === 'standalone';
+  }
+
+  /** 定时轮询运行中状态。 */
+  isRunning(): boolean {
+    return this.timer !== null;
+  }
+
+  /** 启动后台定时轮询（默认 15s），定时器 unref 不阻塞退出。 */
+  start(intervalMs = 15_000): void {
+    if (this.timer) clearInterval(this.timer);
+    const ms = Math.max(200, intervalMs);
+    this.timer = setInterval(() => {
+      void this.poll(false).catch(() => {});
+    }, ms);
+    this.timer.unref?.();
+    void this.poll(false).catch(() => {});
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** 等待当前进行中的 reconciling 对账完成（若已失败保持 reconciling 也会 resolve，可检查 mode）。 */
+  async whenReconciled(): Promise<ConnectivityState> {
+    if (this.reconcilePromise) await this.reconcilePromise;
+    return this.getState();
+  }
+
+  private deriveMode(wan: boolean, reachable: string[]): ConnectivityMode {
+    const expected = this.expectedPeers;
+    if (expected.length > 0) {
+      const missing = expected.filter((p) => !reachable.includes(p));
+      if (missing.length === 0) return wan ? 'online' : 'internet_offline';
+      if (reachable.filter((r) => expected.includes(r)).length === 0 && !wan) return 'standalone';
+      return 'grid_partition';
+    }
+    if (wan) return 'online';
+    return reachable.length > 0 ? 'internet_offline' : 'standalone';
+  }
+
+  private startReconciliation(reachable: string[], wan: boolean): void {
+    if (this.reconcilePromise) return;
+    this.commitMode('reconciling', { wanReachable: wan, reachableNodeIds: reachable });
+    const p = (async () => {
+      try {
+        if (this.reconcileTask) await this.reconcileTask();
+        this.lastReconcileError = undefined;
+      } catch (err) {
+        // 对账失败保持 reconciling，下轮 poll 会重新尝试，绝不直接跳 online。
+        this.lastReconcileError = String((err as Error)?.message ?? err);
+        return;
+      }
+      if (this.onReconciledCb) {
+        try { await this.onReconciledCb(); } catch { /* onReconciled 回调异常不阻塞回到 online */ }
+      }
+      if (this.state.mode === 'reconciling') {
+        this.commitMode('online', { wanReachable: true, reachableNodeIds: reachable, forceEmit: true });
+      }
+    })();
+    this.reconcilePromise = p.finally(() => {
+      this.reconcilePromise = null;
+    });
   }
 
   async poll(force = false): Promise<ConnectivityState> {
-    void force;
-    const wan = this.probeWan ? await this.probeWan() : this.state.wanReachable;
-    const reachable = this.probePeers ? await this.probePeers() : this.state.reachableNodeIds;
-    const expected = this.expectedPeers;
+    if (this.polling) return this.getState();
+    this.polling = true;
+    try {
+      let wan = this.state.wanReachable;
+      try { wan = Boolean(await this.probeWan()); } catch { wan = false; }
+      let reachable = this.state.reachableNodeIds;
+      try {
+        const r = await this.probePeers();
+        if (Array.isArray(r)) reachable = r.map(String);
+      } catch { /* 探针异常视为对端不可达 */ reachable = []; }
 
-    let mode: ConnectivityMode;
-    if (expected.length > 0) {
-      const missing = expected.filter((p) => !reachable.includes(p));
-      if (missing.length === 0) {
-        mode = wan ? 'online' : 'internet_offline';
-      } else if (reachable.filter((r) => expected.includes(r)).length === 0 && !wan) {
-        mode = 'standalone';
-      } else {
-        mode = 'grid_partition';
+      const rawMode = this.deriveMode(wan, reachable);
+      if (force) {
+        this.consecutiveFailures = 0;
+        this.firstFailureAt = 0;
+        if (rawMode === 'online' && this.state.mode !== 'online' && this.state.mode !== 'reconciling') {
+          this.startReconciliation(reachable, wan);
+          return this.getState();
+        }
+        if (rawMode === 'online' && this.state.mode === 'reconciling') {
+          // 强制轮询在已恢复可达时立即完成对账切换。
+          if (!this.reconcilePromise) this.commitMode('online', { wanReachable: wan, reachableNodeIds: reachable, forceEmit: true });
+          return this.getState();
+        }
+        this.commitMode(rawMode, { wanReachable: wan, reachableNodeIds: reachable });
+        return this.getState();
       }
-    } else {
-      if (wan) mode = 'online';
-      else mode = reachable.length > 0 ? 'internet_offline' : 'standalone';
+
+      if (rawMode === 'online') {
+        this.consecutiveFailures = 0;
+        this.firstFailureAt = 0;
+        if (this.state.mode === 'reconciling') {
+          // 正在对账中：若对账 promise 尚未建立则补触发。
+          if (!this.reconcilePromise) this.startReconciliation(reachable, wan);
+          return this.getState();
+        }
+        if (this.state.mode !== 'online') {
+          this.startReconciliation(reachable, wan);
+          return this.getState();
+        }
+        this.commitMode('online', { wanReachable: wan, reachableNodeIds: reachable });
+        return this.getState();
+      }
+
+      // rawMode 非 online：若已处于相应离线/分区状态，仅刷新探测可达信息，不重复计时。
+      if (this.state.mode !== 'online' && this.state.mode !== 'reconciling') {
+        this.commitMode(rawMode, { wanReachable: wan, reachableNodeIds: reachable });
+        return this.getState();
+      }
+
+      // 当前 online/reconciling，新探测到不可达：防抖累计，连续 3 次或 15~30s 窗口后才切换。
+      const now = Date.now();
+      this.consecutiveFailures += 1;
+      if (this.firstFailureAt === 0) this.firstFailureAt = now;
+      const elapsed = now - this.firstFailureAt;
+      if (this.consecutiveFailures >= this.failureThreshold || (this.failureWindowMs > 0 && elapsed >= this.failureWindowMs)) {
+        this.consecutiveFailures = 0;
+        this.firstFailureAt = 0;
+        this.commitMode(rawMode, { wanReachable: wan, reachableNodeIds: reachable });
+      }
+      return this.getState();
+    } finally {
+      this.polling = false;
     }
-    this.setMode(mode, { wanReachable: wan, reachableNodeIds: reachable });
-    return this.getState();
   }
 }
 

@@ -298,15 +298,17 @@ describe('OfflinePreflight and ConnectivityMonitor', () => {
     const modes: string[] = [];
     const off = mon.onChange((s) => modes.push(s.mode));
 
-    expect((await mon.poll()).mode).toBe('online');
+    // Wave 2 P1-CEN-8：非强制 poll 需连续 3 次/15~30s 防抖；此处用 force=true 验证状态分类映射本身
+    expect((await mon.poll(true)).mode).toBe('online');
     peers = ['p1'];
-    expect((await mon.poll()).mode).toBe('grid_partition');
+    expect((await mon.poll(true)).mode).toBe('grid_partition');
+    expect(mon.isInternetOffline()).toBe(false); // grid_partition 下 WAN 仍可达时不判为互联网离线（此处 wan 仍 true）
     peers = ['p1', 'p2'];
     wan = false;
-    expect((await mon.poll()).mode).toBe('internet_offline');
+    expect((await mon.poll(true)).mode).toBe('internet_offline');
     expect(mon.isInternetOffline()).toBe(true);
     peers = [];
-    expect((await mon.poll()).mode).toBe('standalone');
+    expect((await mon.poll(true)).mode).toBe('standalone');
     expect(mon.isStandaloneOffline()).toBe(true);
 
     off();
