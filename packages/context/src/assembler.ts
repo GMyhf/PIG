@@ -19,6 +19,9 @@ import {
   buildRefOnlyText,
   escapeXmlAttr,
   estimateTokens,
+  isUntrustedExternalCandidate,
+  pinnedSnapshotRef,
+  redactSensitiveText,
   sha256HexLocal,
   wrapProvisional,
   wrapUntrustedExternal,
@@ -183,7 +186,7 @@ export class ContextAssembler {
       const recent = entries.slice(-windowRounds);
       for (const e of recent) {
         for (const [ref, rev] of e.refToRev.entries()) {
-          merged.set(ref, rev);
+          if (rev !== undefined && rev !== null && String(rev) !== '') merged.set(ref, String(rev));
         }
       }
     }
@@ -209,14 +212,31 @@ export class ContextAssembler {
     const { candidate, gateResult } = entry;
     if (gateResult.action === 'deny') return gateResult.text;
 
+    const untrusted = isUntrustedExternalCandidate(candidate);
+    const isRedactedGate = gateResult.action === 'redact'
+      || gateResult.action === 'summary_only'
+      || Boolean(gateResult.redactionProfileId)
+      || candidate.sensitivity === 'sensitive';
+    // Fallback MUST use gate-filtered fullText; only re-read candidate.fullText when never redacted/summary-only.
+    const safeFullSource = gateResult.fullText !== undefined
+      ? gateResult.fullText
+      : (isRedactedGate ? redactSensitiveText(candidate.fullText) : candidate.fullText);
+    const rawSummaryCandidate = gateResult.summaryText !== undefined
+      ? gateResult.summaryText
+      : candidate.summaryText;
+    const safeSummarySource = rawSummaryCandidate !== undefined
+      ? (isRedactedGate ? redactSensitiveText(rawSummaryCandidate) : rawSummaryCandidate)
+      : undefined;
+
     const decorateSummaryOrRef = (raw: string, untrustedAlreadyWrapped: boolean): string => {
-      let body = raw;
-      if (candidate.isUntrustedExternal && !untrustedAlreadyWrapped) {
+      let body = isRedactedGate ? redactSensitiveText(raw) : raw;
+      if (untrusted && !untrustedAlreadyWrapped) {
         body = wrapUntrustedExternal(body, candidate.sourceKind ?? candidate.ref);
       }
       if (candidate.maturity === 'provisional') {
         body = wrapProvisional(body, candidate, fallbackTime);
       }
+      if (isRedactedGate) body = redactSensitiveText(body);
       return body;
     };
 
@@ -226,21 +246,22 @@ export class ContextAssembler {
       if (candidate.maturity === 'provisional') {
         body = wrapProvisional(body, candidate, fallbackTime);
       }
+      if (isRedactedGate) body = redactSensitiveText(body);
       return body;
     }
 
     if (tier === 'summary') {
       const summaryBudget = Math.max(1, maxTokens);
-      const preferredSummary = gateResult.summaryText ?? candidate.summaryText;
+      const preferredSummary = safeSummarySource;
       const rawSummary =
-        buildBoundedSummary(preferredSummary, candidate.fullText, summaryBudget, estimateTokens, 2) ??
-        (preferredSummary ? buildBoundedSummary(undefined, candidate.fullText, summaryBudget, estimateTokens, 2) : null);
+        buildBoundedSummary(preferredSummary, safeFullSource, summaryBudget, estimateTokens, 2) ??
+        (preferredSummary ? buildBoundedSummary(undefined, safeFullSource, summaryBudget, estimateTokens, 2) : null);
       if (rawSummary === null) return null;
       return decorateSummaryOrRef(rawSummary, false);
     }
 
     // ref_only: `[ref] 摘要标题前24字`
-    const refOnlyRaw = buildRefOnlyText(candidate.ref, gateResult.summaryText ?? candidate.summaryText, candidate.fullText);
+    const refOnlyRaw = buildRefOnlyText(pinnedSnapshotRef(candidate.ref, candidate.resolvedVersion), safeSummarySource, safeFullSource);
     return decorateSummaryOrRef(refOnlyRaw, false);
   }
 
@@ -362,7 +383,7 @@ export class ContextAssembler {
       if (c.pinned === true || slot === 'pinned') slot = 'pinned';
       // Defensive guard: provisional / non-core kinds must never enter memory_core.
       if (slot === 'memory_core') {
-        if (c.maturity === 'provisional') continue;
+        if (c.maturity === 'provisional' || c.maturity === 'contested') continue;
         if (c.kind !== undefined && !['profile', 'preference', 'fact'].includes(String(c.kind))) continue;
       }
       if (seenRefBySlot[slot].has(c.ref)) continue;
@@ -407,7 +428,10 @@ export class ContextAssembler {
 
     const isCooled = (entry: WorkingEntry, isPinned: boolean): boolean => {
       if (isPinned) return false;
-      const revKey = entry.candidate.rev !== undefined ? String(entry.candidate.rev) : '';
+      const rev = entry.candidate.rev;
+      // Dynamic / env_live / newly selected items without an explicit non-empty rev never cool down.
+      if (rev === undefined || rev === null || String(rev) === '') return false;
+      const revKey = String(rev);
       return recentRevMap.has(entry.candidate.ref) && recentRevMap.get(entry.candidate.ref) === revKey;
     };
 
@@ -537,14 +561,18 @@ export class ContextAssembler {
       for (const p of packedBySlot[slot]) {
         const c = p.entry.candidate;
         const renderedText = p.text;
+        const snapRef = pinnedSnapshotRef(c.ref, c.resolvedVersion);
         const item: ContextSnapshotItem & { renderedText: string } = {
           slot,
-          ref: c.ref,
+          ref: snapRef,
           contentHash: sha256HexLocal(renderedText),
           renderedTier: p.tier,
           policyDecisionId: p.entry.gateResult.policyDecisionId,
           renderedText,
         };
+        if (c.rev !== undefined || c.version !== undefined) item.rev = c.rev ?? c.version;
+        if (c.version !== undefined) item.version = c.version;
+        if (c.resolvedVersion !== undefined) item.resolvedVersion = c.resolvedVersion;
         if (c.sourceKind !== undefined) item.sourceKind = c.sourceKind;
         if (c.maturity !== undefined) item.maturity = c.maturity;
         if (c.confidence !== undefined) item.confidence = c.confidence;
@@ -569,8 +597,9 @@ export class ContextAssembler {
         outItems.push(item);
         renderedTexts.push(renderedText);
         if (slot !== 'pinned' && !c.pinned && p.entry.gateResult.action !== 'deny') {
-          const revKey = c.rev !== undefined ? String(c.rev) : '';
-          recallRecord.set(c.ref, revKey);
+          if (c.rev !== undefined && c.rev !== null && String(c.rev) !== '') {
+            recallRecord.set(c.ref, String(c.rev));
+          }
         }
       }
     }

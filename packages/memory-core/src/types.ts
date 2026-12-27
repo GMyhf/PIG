@@ -27,6 +27,9 @@ export interface MemoryEdge {
 
 export interface MemoryProvenance {
   sessionObjectRef?: string;
+  sessionId?: string;
+  sourceSessionIds?: string[];
+  evidenceBySource?: Record<string, string>;
   messageRange?: [number, number];
   sourceObjectRefs?: string[];
   sourceObjectRef?: string;
@@ -69,6 +72,7 @@ export interface MemoryItem {
   attrs: Record<string, unknown>;
   provenance: MemoryProvenance;
   allowedPurposes: string[];
+  pendingEdges?: boolean;
   epistemic: { sourceKind: SourceKind; confidence: number };
   scope: { aclNamespace: string; sensitivity: Sensitivity; allowedPurposes: string[] };
 }
@@ -112,6 +116,7 @@ export interface ProposeCandidate {
   supersedes?: string[];
   conflictGroupId?: string;
   episodeId?: string;
+  sessionId?: string;
   occurredAt?: string;
   category?: string;
   tags?: string[];
@@ -129,10 +134,14 @@ export interface ProposeCandidate {
 
 export interface ProposeContext {
   caller?: unknown;
+  actorContext?: unknown;
   permissionToken?: string;
   actor?: unknown;
   batchId?: string;
   episodeId?: string;
+  sessionId?: string;
+  verifiedUserStated?: boolean;
+  isAgentCaller?: boolean;
   [key: string]: unknown;
 }
 
@@ -198,6 +207,10 @@ export interface GraphQuery {
   };
   asOf?: string;
   includeSuperseded?: boolean;
+  includeContested?: boolean;
+  caller?: unknown;
+  subject?: { type?: string; id?: string };
+  aclCheck?: (caller: unknown, item: MemoryItem) => boolean | Promise<boolean>;
   filter?: {
     polarity?: 'positive' | 'negative' | 'neutral' | 'all' | string;
     maturity?: Maturity[] | string;
@@ -207,7 +220,26 @@ export interface GraphQuery {
 }
 
 export interface GraphQueryResult {
-  edges: Array<{ edge: MemoryEdge; memory: MemoryItem; hop: number }>;
+  edges: Array<{
+    edge: MemoryEdge;
+    memory: MemoryItem;
+    hop: number;
+    labelText?: string;
+    contestedNote?: string;
+    provenance?: GraphEdgeProvenance;
+  }>;
+}
+
+export interface GraphEdgeProvenance {
+  sourceKind: SourceKind;
+  confidence: number;
+  maturity: Maturity;
+  sensitivity: Sensitivity;
+  label: string;
+  contested: boolean;
+  restricted: boolean;
+  sessionId?: string;
+  sourceObjectRefs?: string[];
 }
 
 export interface FeedbackInput {
@@ -218,6 +250,7 @@ export interface FeedbackInput {
   ttlMs?: number;
   expiresAt?: string | number | null;
   caller?: unknown;
+  actorContext?: unknown;
   permissionToken?: string;
 }
 
@@ -265,7 +298,37 @@ export interface SkillIndexCard {
   successCount?: number;
   failCount?: number;
   tags?: string[];
+  inputContract?: Record<string, unknown> | string;
+  stepsSummary?: string[] | string;
+  metadata?: Record<string, unknown>;
 }
+
+export interface SkillDraft {
+  skillId?: string;
+  name: string;
+  description: string;
+  whenToUse: string;
+  inputContract?: Record<string, unknown> | string;
+  stepsSummary?: string[] | string;
+  version?: string;
+  entryObjectRef?: string;
+  requiredPermissions?: string[];
+  tags?: string[];
+  sourceMemoryIds?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface MemoryOpAuthRequest {
+  operation: string;
+  actorContext?: unknown;
+  permissionToken?: string;
+  item?: MemoryItem | null;
+  input?: unknown;
+}
+
+export type AuthorizeMemoryOpFn = (
+  req: MemoryOpAuthRequest,
+) => boolean | { allowed: boolean; reason?: string } | Promise<boolean | { allowed: boolean; reason?: string }>;
 
 export interface MemoryCoreOptions {
   db: any;
@@ -275,4 +338,9 @@ export interface MemoryCoreOptions {
   embeddingModelId?: string;
   aclCheck?: (caller: any, item: any) => boolean | Promise<boolean>;
   logger?: any;
+  requireVerifiedUserSource?: boolean;
+  enforcePermission?: boolean;
+  authorizeMemoryOp?: AuthorizeMemoryOpFn;
+  allowedPredicates?: string[];
+  allowedEntityTypes?: string[];
 }

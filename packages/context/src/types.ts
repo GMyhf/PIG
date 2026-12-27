@@ -100,6 +100,9 @@ export interface CandidateItem {
   allowedPurposes?: string[];
   isUntrustedExternal?: boolean;
   rev?: number | string;
+  version?: string | number;
+  resolvedVersion?: string;
+  attrs?: Record<string, unknown>;
   /** Memory/profile/preference/fact classification (used by memoryCore guard). */
   kind?: string;
   anchorIds?: string[];
@@ -166,15 +169,27 @@ export interface GateResult {
   reason?: string;
   /** Gate-filtered summary text available for summary tier / summary_only. */
   summaryText?: string;
+  /** Gate-filtered full text (redacted when action=redact, never wrapped twice) for tier fallbacks. */
+  fullText?: string;
   /** Whether untrusted external wrapper was applied to `text`. */
   untrustedWrapped?: boolean;
+}
+
+export interface PolicyGateDecisionObject {
+  action?: GateAction;
+  decision?: GateAction;
+  allow?: boolean;
+  reason?: string;
+  policyDecisionId?: string;
+  redactionProfileId?: string;
+  [key: string]: unknown;
 }
 
 export type PolicyGateCallback = (
   item: CandidateItem,
   caller?: CallerInfo,
   targetModel?: TargetModel,
-) => Promise<Partial<GateResult> | GateAction | string | null | undefined> | Partial<GateResult> | GateAction | string | null | undefined;
+) => Promise<Partial<GateResult> | PolicyGateDecisionObject | GateAction | string | null | undefined> | Partial<GateResult> | PolicyGateDecisionObject | GateAction | string | null | undefined;
 
 export interface ProfileConfig {
   inputRatio?: number;
@@ -222,6 +237,9 @@ export interface ContextSnapshotItem {
   collectedAt?: string;
   stale?: boolean;
   policyDecisionId: string;
+  rev?: number | string;
+  version?: string | number;
+  resolvedVersion?: string;
 }
 
 export interface UnavailableSource {
