@@ -293,6 +293,12 @@ export function createSyncHttpHandler(dataCore: DataCore, opts?: SyncHttpHandler
       if (pathname === '/v1/data/sync/manifest' && method === 'GET') {
         const ns = u.searchParams.get('ns');
         if (!ns) throw new PigException('PIG_INVALID_ARGUMENT', 'query parameter ns is required');
+        const nsExists = typeof (dataCore as any).getNsRow === 'function'
+          ? Boolean((dataCore as any).getNsRow(ns))
+          : (dataCore.listNamespaces?.() || []).some((x: any) => (typeof x === 'string' ? x : x?.namespace) === ns);
+        if (!nsExists) {
+          return { status: 404, body: { ok: false, error: { code: 'PIG_NOT_FOUND', message: `Namespace ${ns} not found` } } };
+        }
         const perm = await checkSyncPermission(dataCore, handlerOpts, explicitCaller, 'read', 'read', ns, undefined);
         if (!perm.ok) return { status: statusForCode(perm.code), body: { ok: false, error: { code: perm.code, message: perm.message } } };
 

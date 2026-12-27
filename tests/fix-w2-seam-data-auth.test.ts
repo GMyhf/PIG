@@ -90,5 +90,9 @@ describe('cross-seam HTTP DataCore verified principal binding', () => {
     const okHeaders = signRequestHeaders((peer as any).remote, '/v1/data/sync/manifest', '', { method: 'GET' });
     const okSync = await fetch(`${remoteBase}/v1/data/sync/manifest?ns=seam-grid&principal=alice`, { headers: okHeaders });
     expect(okSync.status).toBe(200);
+
+    const missHeaders = signRequestHeaders((peer as any).remote, '/v1/data/sync/manifest', '', { method: 'GET' });
+    const missingNs = await fetch(`${remoteBase}/v1/data/sync/manifest?ns=ns-does-not-exist-xyz`, { headers: missHeaders });
+    expect(missingNs.status).toBe(404);
   }, 60_000);
 });

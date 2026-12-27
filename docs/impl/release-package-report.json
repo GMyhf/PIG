@@ -1,41 +1,77 @@
 {
-  "generatedAt": "2026-12-26T16:24:58.110Z",
+  "generatedAt": "2026-12-27T06:41:05.957Z",
   "greenDir": "release\\pig-green",
   "zipPath": "release\\pig-0.1.0-green-win-x64.zip",
-  "zipSizeBytes": 183860280,
-  "zipSizeMB": 175.34,
-  "zipSha256": "5bad09ad48e278408f96f9019c2fbf0bce3d80d5c45f59c687f24ad45e38b4c0",
+  "zipSizeBytes": 185171929,
+  "zipSizeMB": 176.59,
+  "zipSha256": "b0863ae54e6c168af30b44153a3e0076637640b8208e7be54dda0cc2314d0da3",
+  "officialPluginDirsExpected": [
+    "email-suite",
+    "feishu-suite",
+    "ics-calendar",
+    "rss-reader",
+    "speech-suite",
+    "web-clipper"
+  ],
+  "extractedOfficialManifestCount": 6,
+  "pluginCatalogCount": 6,
+  "mobileCacheName": "pig-mobile-shell-quad3",
+  "mobileHtmlVersionObserved": "quad3",
   "isolatedZipSmokeOk": true,
   "smokeResults": [
     {
-      "cmd": "init --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-IxQ5P7\\test-data",
+      "cmd": "extracted plugins/official manifests >=6 & child scripts",
       "code": 0,
-      "ok": true
+      "ok": true,
+      "preview": "count=6, missing=none, childScriptsOk=true"
     },
     {
-      "cmd": "start --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-IxQ5P7\\test-data --once-check",
+      "cmd": "init --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-EeCAB8\\test-data",
       "code": 0,
-      "ok": true
+      "ok": true,
+      "preview": "{\n  \"ok\": true,\n  \"dataDir\": \"D:\\\\BuildTemp\\\\user\\\\Temp\\\\pig-zip-verify-EeCAB8\\\\test-data\",\n  \"nodeId\": \"node_e2bdc247029b468c\",\n  \"configPath\": \"D:\\\\BuildTemp\\\\user\\\\Temp\\\\pig-zip-verify-EeCAB8\\\\test-data\\\\pig.config.json\",\n  \"checks\": ["
     },
     {
-      "cmd": "memory add --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-IxQ5P7\\test-data --body 绿色发行包离线验证冷原子记忆",
+      "cmd": "start --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-EeCAB8\\test-data --once-check --port 0",
       "code": 0,
-      "ok": true
+      "ok": true,
+      "preview": "{\"ok\":true,\"url\":\"http://127.0.0.1:17392\",\"nodeId\":\"node_e2bdc247029b468c\",\"consoleUrl\":\"http://127.0.0.1:17392/console\",\"settingsUrl\":\"http://127.0.0.1:17392/settings\",\"petUrl\":\"http://127.0.0.1:17392/pet\",\"lanUrls\":[]}\n"
     },
     {
-      "cmd": "memory query --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-IxQ5P7\\test-data --q 冷原子",
+      "cmd": "memory add --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-EeCAB8\\test-data --body 绿色发行包离线验证冷原子记忆",
       "code": 0,
-      "ok": true
+      "ok": true,
+      "preview": "{\n  \"ok\": true,\n  \"via\": \"local\",\n  \"result\": {\n    \"status\": \"committed\",\n    \"memoryId\": \"mem_01MAV3NFX20RD2XSM98VZYJ4X4\",\n    \"diffBatchId\": \"batch_01MAV3NFV27QFMX8D26TXZF3GW\",\n    \"item\": {\n      \"memoryId\": \"mem_01MAV3NFX20RD2XSM98VZYJ"
     },
     {
-      "cmd": "scenario 5",
+      "cmd": "memory query --dir D:\\BuildTemp\\user\\Temp\\pig-zip-verify-EeCAB8\\test-data --q 冷原子",
       "code": 0,
-      "ok": true
+      "ok": true,
+      "preview": "{\n  \"ok\": true,\n  \"via\": \"local\",\n  \"result\": [\n    {\n      \"memoryId\": \"mem_01MAV3NFX20RD2XSM98VZYJ4X4\",\n      \"namespace\": \"personal\",\n      \"kind\": \"fact\",\n      \"subjectType\": \"user\",\n      \"subjectId\": \"local-user\",\n      \"subject\": {\n"
+    },
+    {
+      "cmd": "scenario 5 (matrix S05 解题和调配计算资源)",
+      "code": 0,
+      "ok": true,
+      "preview": "exit=0 scenarioId=5 title=解题和调配计算资源 status=succeeded bridgeMode=autonomous_full"
     },
     {
       "cmd": "http GET /model (embedded quadruped viewer)",
       "code": 0,
-      "ok": true
+      "ok": true,
+      "preview": "200 OK embedded viewer served from green zip"
+    },
+    {
+      "cmd": "http GET /v1/plugins/catalog >=6",
+      "code": 0,
+      "ok": true,
+      "preview": "HTTP 200, count=6"
+    },
+    {
+      "cmd": "http GET /mobile/ & /mobile/sw.js current cache version",
+      "code": 0,
+      "ok": true,
+      "preview": "expectedCache=pig-mobile-shell-quad3, htmlVer=quad3, htmlOk=true, swOk=true, bundleHasCache=true"
     }
   ]
 }
