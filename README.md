@@ -1,116 +1,433 @@
-# PIG — Personal Intelligence Grid（PIG 猪伙伴个人智能网格）
+# PIG — Personal Intelligence Grid
 
-> GitHub 仓库与发行下载：[github.com/Very12345/PIG](https://github.com/Very12345/PIG) · [Releases（含 Windows 绿色发行包、Android Debug APK 与四足机甲猪模型资产）](https://github.com/Very12345/PIG/releases)
+PIG（Personal Intelligence Grid，个人智能网格）是一个跨设备、模块化、能源感知、离线自治并具备受控自我演进能力的个人智能基础设施。它把多台设备组织为独立协同的 **Node**，通过统一的 **18 个 Core**、可组合 **Unit**、外部 **Connector** 与沙箱化 **Plugin** 接入模型、数据、长期记忆、权限和工作流。
 
-本仓库包含 PIG 依据 `docs/PIG-总体架构-v1.3.md` 与 44 条架构决策记录（ADR-0001~0044）实现的 **TypeScript / Node.js 非视觉核心软件系统**（Monorepo，共 28 个工作区包）。
+- **唯一权威总体规划**：[PLAN.md](./PLAN.md)（已合并原 v1.2 总体计划书、v1.3 架构修订与 ADR-0001~0044 决策）
+- **架构决策记录**：[docs/PIG-架构决策记录-ADR.md](./docs/PIG-架构决策记录-ADR.md)
+- **最近一轮整改验收报告**：[docs/impl/25-整改实施与最终验收报告.md](./docs/impl/25-整改实施与最终验收报告.md)
+- **发布说明**：仓库**只提供源码与配置方法，不随附预编译 Release 安装包**（GitHub 原测试 Release 与标签已在开源隐私清理时移除）。
 
-> **范围与模型边界（ADR-0040）**：本实现不含平面 UI 视觉设计（Display Core 仅提供通知、状态、Pet 指令数据与 UI 事件契约）。通用大模型（LLM）一律通过外部 Provider 接入，PIG **不内置、不预下载、不打包本地通用 LLM**。本地垂类小模型仅 ASR（Paraformer）与 Embedding（bge-m3），OCR 仅接口契约。单机彻底离线且无可用外部模型端点时，LLM 步骤会如实持久化为挂起（`paused_checkpoint` / `deferredReason: no_available_model_provider`）等待恢复，本地检索、纯脚本计算与已就绪垂类计算照常离线运行。
+![PIG Web 控制台概览](./docs/screenshots/console-overview.png)
 
-> **⚠️ 2026-12-27 核实修订说明（PIG 计划不符分批整改 Wave 2）**：
-> - **测试与审计状态以最新实跑为准**：此前 README 引用的“`audit-adr` 当前 8/8 PASS”与“`verification-report.json` 已证明当前代码全过（336/326/437 等数字）”均为 **2026-12-24 / 12-25 历史快照**，不能代表当前代码。本轮已修复 `verify-all.mjs` 漏判 `typecheck` 与 CLI 冒烟失败、未同步 UI bundle、未结构化解析 Vitest 失败文件等问题；全量测试与通过率**以最新一次运行 `node scripts/verify-all.mjs` 生成的 `docs/impl/verification-report.json`（或主代理 Wave 3 最终验收报告）为准**。`audit-adr.mjs` 现把 `plugins/official/**/*.mjs` 纳入扫描、去除 SetupCore/沙箱/动态加载硬编码假文案且 `--json` 只输出到 stdout；按当前源码实跑结果为 `WARN`（PASS=6 / WARN=2 / FAIL=0，其中 2 个 WARN 分别为内嵌 `mobile-bundle.ts` 前端文本触发的 ADR-0041 启发式匹配与插件解密失败日志形参 `${f.key}` 名称命中，详见审计 JSON 明细，不以硬编码掩盖为 8/8 PASS）。
-> - **场景编号不再混用（P1-SCN-1）**：`pig scenario <n>`（含 `pig scenario run <n>`）与 `pig demo` 默认运行《应用场景能力覆盖矩阵》**矩阵场景 1..15**（`ScenarioBridgeEngine`，返回 `suite: 'matrix_scenarios'`、矩阵 `title` 及诚实的 `status`/`bridgeMode`）。旧 impl08 脚本 15 个仅作回归用的流程改归**技术验证套件**（`T01..T15`、`suite: 'technical_verification'`），通过 `pig techcheck [n]`、`pig scenario <n> --legacy-tech` 或 `pig demo --legacy-tech` 运行。发布冒烟场景 5 现在真实检查矩阵 S05“解题和调配计算资源”，不再拿旧权限票脚本冒充。
-> - **ScenarioBridge 诚实口径**：`autonomous_full` 必须同时满足业务 `status === 'succeeded'`、Workflow 成功、无任何 mock/fixture/simulated/`hash-fallback` 标记、无部分/跳过步骤且无必需外部参数缺失；否则返回 `bridged_with_sandbox_fixture` 并在 `bridgeModeNote` 说明原因。审批挂起与失败步骤通过 Workflow 信封真正阻断下游并停止/挂起任务。默认短 TTS 样例音频标 `sampleAudioFixture:true`，S10 配置真实 IMAP 后不再强塞 `.eml` 夹具，S11 无远端平板 endpoint 不拿本机内存事件冒充平板回执。
-> - **绿色发行包**：现已打包完整 `plugins/official/`（6 个官方插件全部 `.mjs`/清单/库文件）、`unit-host-child.mjs` 与 `plugin-host-child.mjs`，打包前强制重跑 `bundle-cli.mjs` 内嵌当前 `mobile-bundle.ts`；隔离解压冒烟新增官方插件 ≥6、`GET /v1/plugins/catalog` 插件数 ≥6、`/mobile/` 当前缓存版本一致性以及矩阵场景 5 检查（支持 `--out-dir` / `--report` 输出到指定临时目录）。
+---
 
-## 快速开始
+## 目录
 
-环境要求：**Node.js ≥ 24.0.0**（已在 Node `v24.22.1` 验证）与 **pnpm**（`packageManager` 锁定 `pnpm@12.30.1`）。
+1. [仓库结构与架构概览](#1-仓库结构与架构概览)
+2. [环境要求与源码快速开始](#2-环境要求与源码快速开始)
+3. [详细配置方法](#3-详细配置方法)
+   - [3.1 主配置文件 `pig.config.json`](#31-主配置文件-pigconfigjson)
+   - [3.2 外部 LLM Provider 配置（通用对话/推理）](#32-外部-llm-provider-配置通用对话推理)
+   - [3.3 本地垂类小模型配置（ASR / Embedding）](#33-本地垂类小模型配置asr--embedding)
+   - [3.4 Core 运行参数与能源模式配置](#34-core-运行参数与能源模式配置)
+   - [3.5 官方插件配置](#35-官方插件配置)
+   - [3.6 局域网监听、节点互信与手机配对](#36-局域网监听节点互信与手机配对)
+   - [3.7 桌面小猪、Android 与 HarmonyOS 构建配置](#37-桌面小猪android-与-harmonyos-构建配置)
+4. [已完成（经代码与测试验证）](#4-已完成经代码与测试验证)
+5. [尚未完成](#5-尚未完成)
+6. [后续规划（Roadmap）](#6-后续规划roadmap)
+7. [当前存在的问题（诚实清单）](#7-当前存在的问题诚实清单)
+8. [测试验证与安全使用须知](#8-测试验证与安全使用须知)
+9. [隐私与开源清理说明](#9-隐私与开源清理说明)
+10. [许可证](#10-许可证)
 
-```bash
-# 1. 安装依赖（核心 Runtime 零 C++ 原生依赖编译）
-pnpm install
+---
 
-# 2. 按依赖拓扑顺序编译全部 28 个工作区包
-pnpm -r --sort build
+## 1. 仓库结构与架构概览
 
-# 3. 运行全量 Vitest 测试（单元 + 跨包集成 + 混沌故障注入）
-npx vitest run
+PIG 采用 TypeScript First、Native When Necessary 的 pnpm Monorepo（28 个 workspace 包）：
 
-# 4. 初始化数据目录并自检启动
-node apps/cli/dist/cli.js init --dir ./data
-node apps/cli/dist/cli.js start --dir ./data --once-check
-
-# 5. 运行《应用场景能力覆盖矩阵》15 场景桥接（默认）
-node apps/cli/dist/cli.js demo
-# 输出纯 JSON 报告：
-node apps/cli/dist/cli.js demo --json
-# 单独运行矩阵场景 5（解题和调配计算资源）：
-node apps/cli/dist/cli.js scenario 5
-# 如需运行旧 impl08 技术验证脚本（T01..T15，非矩阵编号）：
-node apps/cli/dist/cli.js techcheck 5
+```text
+apps/
+  cli/                # pig 命令行（init / start / provider / model / memory / task / preflight / scenario / demo）
+packages/
+  contract/           # Zod 契约、PigEnvelope、PigError、端口接口、DataFlow/权限类型
+  storage/            # node:sqlite 封装（WAL、SAVEPOINT 同步事务）、迁移、JCS、HLC
+  policy/             # Cedar WASM 策略、GrantManager、ExecutionPermit、风险分级、审计哈希链
+  vault/              # AES-256-GCM DEK/KEK 凭据库（Windows DPAPI / passphrase / file_key）
+  events/             # CloudEvents 风格事件、Outbox/Inbox/DLQ、幂等消费与空洞补拉
+  protocol/           # L1 HTTP/SSE 与 L2 节点签名传输、流式续传、取消与版本握手
+  data-core/          # Object/blob/record_set、256 桶 Merkle、Meta-first 同步、ACL、Pin/GC、合并
+  memory-core/        # memory_items + memory_ops 权威、1:1 图谱、五护栏、BM25+向量 RRF、Skill 子模块
+  context/            # 本地横向 Context Manager（Broker / Adapters / Policy&DataFlow Gate / Assembler）
+  provider-core/      # 外部 OpenAI 兼容 / Anthropic Provider、内置路由模块、熔断与 Token 用量
+  calc-core/          # 六层优先级 + L1 确定性评分 + L2 LLM 裁决、检查点迁移、TaskComputeProfile
+  energy-core/        # PowerSnapshot、能耗区间估算与 EWMA、预算账本与预留、五模式与离线约束
+  workflow-core/      # 持久 DAG/状态机、租约 fencing、检查点 Pin、uncertain 副作用保护、触发器
+  agent-core/         # 有界 ReAct、子 Agent 委派预算与污点继承、审批恢复
+  routine-core/       # 日程/周期规则、Life 主动服务子模块（ProactiveTrigger）
+  display-core/       # 通知收件箱、审批卡契约、屏幕路由与 UI 事件
+  connector-core/     # Connector Contract、Tier-P 子进程宿主、凭据/网络代理、Evolution 接口桥
+  evolution-core/     # 接口研究、Connector/Unit/Skill/Workflow 草稿生成、fixtures/shadow 门禁、回滚
+  runtime/            # NodeRuntime 总装配、CapabilityGateway、UnitHost、插件子进程沙箱、HTTP 服务
+adapters/             # mcp / ag-ui / a2a 外部协议适配桥
+units/                # ocr-contract（仅契约）、code-exec、power-pc、embedding-bge、asr-paraformer
+platforms/
+  android/            # Kotlin 原生 Android 宿主壳（Gradle 工程）
+  harmonyos/          # ArkTS / ArkUI HarmonyOS 客户端工程
+design/               # 小猪形象、3D/分层素材与生成脚本
+scripts/              # 构建、验证、审计、Android/Termux/HarmonyOS 辅助脚本
+tests/                # Vitest 单元、集成与安全回归测试
+docs/                 # 专项设计附件、ADR、实施与验收报告、干净 UI 截图
 ```
 
+![Core 拓扑视图](./docs/screenshots/eco-console-core-topology.png)
 
-## 内置图形界面（总控制台、设置与悬浮球）
+---
 
-运行 `node apps/cli/dist/cli.js start --dir ./data` 后，直接由 PIG 后端内嵌托管（零外部 CDN，离线可开）：
+## 2. 环境要求与源码快速开始
 
-| 界面 | 打开地址 | 功能 |
+### 2.1 基础环境
+| 依赖 | 要求 | 说明 |
 |---|---|---|
-| **总控制台** | `http://127.0.0.1:17890/console` | 运行总览、电源与预检、对话与任务（Agent 循环 / SSE 实时流）、审批中心、记忆库、自动化日程 |
-| **系统设置** | `http://127.0.0.1:17890/settings` | 外部模型 Provider 与 Vault 凭据、垂类模型显式下载进度、急停与隐私等级、主题（浅/深/自动）/5 档字号/双猪球皮肤 |
-| **悬浮球 Pet 页** | `http://127.0.0.1:17890/pet` | 双皮肤猪球（默认机械小猪，可切白团子小猪）、气泡提醒、快捷聊天、实时审批四按钮弹窗、趴窗探头/贴边收起模式 |
-| **3D 模型查看器** | `http://127.0.0.1:17890/model`（或 `/ui/assets/quadruped.html`） | 内嵌 Three.js + GLB 的四足机械小猪交互查看器（拖动旋转/缩放、正/侧/背面视角、17 个动作片段切换与进度拖动，零外部 CDN） |
-| **移动/平板 PWA** | `http://127.0.0.1:17890/mobile/` | 手机底部大 Tab / 平板侧栏分栏自适应客户端：对话与语音输入/语音通话、场景桥接、审批、官方插件配置、Core 概览、SAS 配对与设备权限，可直接跳到 3D 模型查看器 |
+| Node.js | **>= 24.0.0**（实测 v24.22.1） | 必须使用内置 `node:sqlite`，不依赖 `better-sqlite3` |
+| pnpm | **12.30.1**（`packageManager` 锁定） | 可用 `corepack enable` 或 `npm i -g pnpm@12.30.1` |
+| TypeScript | 5.9.3（开发依赖自带） | `pnpm install` 自动安装 |
+| 操作系统 | Windows 10/11（主力验证平台）、Linux | macOS 未做完整真机回归 |
 
-### 双皮肤新版四足小猪模型与桌面宠物链路
+可选组件：
+- **桌面 Python 小猪**：Python 3.10+，安装 `Pillow`、`numpy`（Windows 透明置顶窗口与动画播放；不装不影响 Web/CLI）。
+- **本地垂类模型推理**：`sherpa-onnx-node`（ASR）与 `@huggingface/transformers`（Embedding）在隔离运行时按需懒加载；不装时相关能力如实返回未就绪，不会崩溃主进程。
+- **Android 构建**：JDK 21、Android SDK（见 `platforms/android/README.md`）。
+- **HarmonyOS 构建**：DevEco Studio 与 HarmonyOS SDK API 24。
 
-- **双皮肤新模型**：`skin a` **机械小猪（冷白珍珠 + 青绿阳极氧化 + 冰蓝灯环）** 与 `skin b` **白团子小猪（暖奶白珍珠 + 蜜桃粉甲带/灯环 + 粉珊瑚紫光谱）**，两者都由同一套新四足骨骼模型 `design/tools/pig3d/mecha_pig.py` 生成（17 个动作片段、独立头/耳/腿/尾关节）。两套模型的 GLB 与 Blender 源在 `design/assets/pig3d/quadruped/`（`PIG-Quadruped.glb` / `.blend` 与 `PIG-Quadruped-mochi.glb` / `.blend`）。`/model` 网页查看器底部可用下拉切换两套皮肤。
-- **桌面序列帧管线（高帧率低采样、零重影）**：`scripts/render-pig3d-mecha.py --skin {a|b} --samples 4 --res 448 --publish` 在独立暂存区并行渲染：循环动作 `idle/run/walk` 采用 **30fps 密集渲染帧**，其余动作 24fps；转身过渡采用 **13 个精确方位角（每 4°）× 4 个 `walk` 迈步相位**，使转身时四条腿真实交替迈步，不再出现“钉脚原地旋转”。全部机位与投影元数据校验通过后才原子替换到 `a_fold*` / `b_fold*`。可用 `python scripts/render-all-quadruped-skins.py` 一键完整构建并发布两个皮肤（支持 `--resume` 断点续跑）。
-- **零重影单帧播放器**：`scripts/windows/pig3d_player.py` 保证屏幕任意一帧只来自**唯一一张 Cycles 渲染原图**，不在姿态、角度或机位之间做像素级叠加（彻底杜绝半透明重影）；动作调速保持播放相位，只在安静站立时按屏幕位置平滑转身（左半屏向右看、右半屏向左看，非待机动作不乱转头）。桌面端 `scripts/windows/desktop-pet-minimal.py` 以 ~50fps 定时刷新。
+### 2.2 安装、构建与验证
+```bash
+# 1. 安装依赖（严格按 lockfile）
+pnpm install --frozen-lockfile
 
-**Windows 一键桌面体验**：双击根目录 `start-pig-desktop.cmd`（或执行 `powershell -ExecutionPolicy Bypass -File scripts/windows/start-pig-desktop.ps1`）——会自动拉起后端、打开浏览器总控制台，并启动原生透明机械小猪。只启动桌宠和后端可双击 `start-transparent-pet.cmd`。可用 `-WebPet` 切换网页版，或用 `-NoBrowser` 禁止打开浏览器。默认使用仓库已有的 `data`，也可传入 `-DataDir`。原生桌宠需要 Python、Pillow 和 NumPy，可用环境变量 `PIG_PYTHON` 指定解释器。启动错误见 `logs/pig-*.err.log`。绿色发行 zip 内同样附带 `start-desktop.cmd` 且单文件 `cli.mjs` 已内嵌全部 UI 和 PNG 素材。
+# 2. 构建全部包（等价于 pnpm -r --sort build）
+pnpm build
 
-**手机 / 平板跨设备使用（网页 / PWA / 原生 Android 三方式）**：
-1. **手机或平板浏览器直连电脑**：电脑上执行 `node apps/cli/dist/cli.js start --dir ./data --host 0.0.0.0 --port 17890`，CLI 启动行会输出 `lanUrls` 局域网地址；手机与电脑同一 Wi-Fi 下打开 `http://<电脑局域网IP>:17890/console` 即可。界面已做窄屏响应式适配，并支持 PWA 添加到主屏幕（Android Chrome / iOS Safari）。
-2. **Android 原生 App 壳**：`platforms/android` 内含 `MainActivity.kt`（WebView 三标签：控制台/设置/猪球，原生按钮一键拉起 Termux 后端）与 `FloatingPetService.kt`（`WindowManager` **系统级原生悬浮猪球**，浮在手机所有 App 上方，原生 PNG 抠图、拖动、换肤，待审批时弹原生对话框真调 Once 票接口）。需在装有 Android SDK 的机器上用 Gradle 编译 APK。
+# 3. 类型检查
+pnpm typecheck
 
----
+# 4. 单元与集成测试
+pnpm test
 
+# 或者一键跑官方全量验收（build + typecheck + Vitest + CLI 冒烟）
+node scripts/verify-all.mjs
+```
 
-## 组网可视化、浮窗主交互与桌面 Connect 接入
+### 2.3 初始化与启动后端
+```bash
+# 初始化数据目录（默认生成 ./data/pig.config.json 与 Vault 目录）
+node apps/cli/dist/cli.js init --dir ./data
 
-- **组网拓扑可视化**：总控制台左侧「组网拓扑」页提供实时拓扑连线图与延迟标签；点击「启动三方模拟网格」可一键接入你的真实 SSH 服务器（通过 `~/.ssh/config` 别名免密连接，远端纯内存执行计算不留文件）和本机独立进程模拟器节点。独立验证脚本 `node scripts/run-mesh-simulation.mjs webserver` 已实测 7/7 项基本功能通过（报告见 `docs/impl/组网模拟验证报告.md`）。
-- **以浮窗为主交互**：`/pet` 默认展开为浮窗会话面板（对话、消息历史、审批与审批历史三视图，后端持久化历史），可缩成桌面小猪球；顶部猪球趴窗探头与侧边向导探头位置已预留（向导专属动画美术后续专项设计）。
-- **PIG 花体字标与可读性**：花体斜体衬线带拖尾卷曲线字标（纯色非渐变）；界面全面去除 `owned_nodes_only` 等内部英文枚举 ID，改为「仅限自有设备」等中文短语，文字对比度增强。
-- **桌面 Connect 壁纸动画**：在「组网拓扑 → 壁纸接入 Connect 动画」一键开启/关闭，开启时原山景/桌面背景右下角出现脉冲接入面板；关闭程序自动恢复原壁纸（即使进程被强杀，心跳看门狗也会在 ~22 秒内自动恢复）。
+# 启动本地后端（默认仅监听本机回环 127.0.0.1:17890）
+node apps/cli/dist/cli.js start --dir ./data --host 127.0.0.1 --port 17890
+```
 
----
-
-## 常用命令与脚本
-
-| 命令 | 作用 |
+启动后可访问的入口：
+| 地址 | 用途 |
 |---|---|
-| `pnpm build` | 拓扑顺序 `tsc` 编译所有 workspace 包到各自 `dist/` |
-| `pnpm test` | 运行 Vitest 全量测试 |
-| `pnpm pig <args>` | 调用 CLI（`init`, `start`, `model pull`, `provider add/list`, `memory`, `task`, `preflight`, `scenario`（矩阵）、`demo`（矩阵）、`techcheck`（技术验证）） |
-| `node scripts/verify-all.mjs` | 先同步内嵌桌面/移动 UI bundle，再全量构建 + 类型检查 + 全量 Vitest（JSON 统计）+ CLI 冒烟；任一失败 `ok=false` 且退出码非 0 |
-| `node scripts/package-release.mjs` | 重新打包最新 `cli.mjs` 并生成含 6 个官方插件、子进程脚本的自包含绿色 zip；解压隔离冒烟（支持 `--out-dir` / `--report`） |
-| `node scripts/generate-openapi.mjs` | 生成 OpenAPI 3.1 规范 `docs/api/openapi.json`（有测试保证 100% 路由同步） |
-| `node scripts/soak-test.mjs --duration 300` | 长稳运行故障注入测试（SIGKILL 子进程与模型断网恢复循环） |
-| `node scripts/bundle-cli.mjs` | 使用 esbuild 打包单文件绿色 CLI `dist-bundle/cli.mjs`（可选原生/WASM 依赖外部化） |
-| `node scripts/benchmark.mjs` | 运行性能基准（检索延迟、权限票吞吐、子进程 IPC 与崩溃恢复） |
-| `node scripts/audit-adr.mjs` | 运行 ADR 硬约束静态合规审计（覆盖官方插件 `.mjs`；默认写结果 JSON，`--json` 仅 stdout；结果以实跑为准） |
-| `node scripts/verify-live-llm.mjs` | 可选：用本机玻尔凭据联调真实外部 LLM 非流式 / SSE / Workflow |
-| `node scripts/verify-real-asr-e2e.mjs` | 可选：拉真实 Paraformer ONNX 在独立子进程跑中文语音识别 + Memory + 外部 LLM |
-| `node scripts/verify-real-embedding.mjs` | 可选：拉真实 BGE-M3 q8 ONNX 在独立子进程验证语义向量 |
+| `http://127.0.0.1:17890/console` | Web 总控制台（概览、Core 中心、场景 Studio、插件市场、权限与任务） |
+| `http://127.0.0.1:17890/settings` | 设置页 |
+| `http://127.0.0.1:17890/pet` | Web 悬浮小猪 |
+| `http://127.0.0.1:17890/mobile/` | 手机 / 平板自适应 PWA（支持语音输入、附件、审批、插件与场景） |
+| `http://127.0.0.1:17890/model` | 四足小猪 3D 内嵌预览 |
 
-## Monorepo 结构
+常用 CLI 命令（均支持 `--dir <数据目录>`）：
+```bash
+pnpm pig -- help                        # 或通过 node apps/cli/dist/cli.js 调用
+node apps/cli/dist/cli.js provider list --dir ./data
+node apps/cli/dist/cli.js model pull <modelKey> --dir ./data
+node apps/cli/dist/cli.js preflight --dir ./data
+node apps/cli/dist/cli.js health --dir ./data
+node apps/cli/dist/cli.js scenario run <编号1~15> --dir ./data
+node apps/cli/dist/cli.js demo --dir ./data
+```
 
-- `packages/contract`、`storage`、`policy`、`vault`、`events`、`protocol` — 基础契约、内置 `node:sqlite` 存储、Cedar WASM 权限与执行票、凭据保险库、CloudEvents Outbox/Inbox、HTTP/2+SSE RPC 协议。
-- `packages/data-core`、`memory-core`、`context` — 数据对象与版本 DAG/Merkle 清单/安全 GC/三路合并、长期记忆与五护栏/混合检索/图谱、四组件 Context Manager。
-- `packages/provider-core`、`calc-core`、`energy-core` — 外部模型适配与路由、能力匹配与选址评分、能耗估算与能源账本。
-- `packages/workflow-core`、`agent-core`、`routine-core`、`display-core` — DAG 执行与租约 fencing/流恢复、Agent 循环、日程与主动服务免打扰、通知与 UI 事件契约。
-- `packages/connector-core`、`evolution-core`、`packages/runtime` — 连接器沙箱（Tier-P 子进程 / WASM 白名单）与内置课表/文件/校园连接器、自修复门禁、总装配（Capability Gateway、子进程 Unit Host、ModelStore、PackageManager、离线 9 项预检、HTTP/SSE API，以及 Setup/Remote/Search/Chat/Analysis/Pet/Camera 模块）。
-- `adapters/` — MCP（stdio JSON-RPC 双向桥）、AG-UI、A2A 适配器。
-- `units/` — `ocr-contract`（仅契约）、`code-exec`、`power-pc`、`embedding-bge`、`asr-paraformer`。
-- `apps/cli` — 可执行 `pig` CLI。
-- `platforms/android` — ADR-0010 移动端 Android Kotlin 原生保活壳、Termux 桥、JNI ASR 桥源码（需 Android SDK 编译 APK）；`scripts/termux` 与 `scripts/windows` 提供部署脚本。
+---
 
-## 文档索引
+## 3. 详细配置方法
 
-- **架构与决策原文**：`docs/PIG-总体架构-v1.3.md`、`docs/PIG-架构决策记录-ADR.md` 及 7 份专项设计文档。
-- **代码实现文档（文档先行基线）**：`docs/impl/00` ~ `docs/impl/12`（总纲、各包契约与算法规格、NodeRuntime 总装配契约、补充 Core 规格、合规审计报告、用户部署手册等）。
-- **交付验收与增量记录**：`docs/impl/14-交付验收报告.md`、`docs/impl/15-增量能力与补充验证记录.md`、`docs/api/openapi.json`。
-- **运维与故障排查**：`docs/impl/16-运维与故障排查手册.md`（PigError 码表、权限票恢复、离线/模型断点续传、审计与 Windows 共享内存受限排障指南）。
-- **验证与基准产物**：`docs/impl/verification-report.json`、`docs/impl/performance-benchmark.json`、`docs/impl/performance-*.md`（运行脚本后生成）。
+### 3.1 主配置文件 `pig.config.json`
+初始化后位于 `<dataDir>/pig.config.json`（例如 `data/pig.config.json`）。默认结构如下（来自 `packages/runtime/src/setup-core.ts`）：
+
+```json
+{
+  "nodeId": "<自动生成的节点ID>",
+  "version": 1,
+  "listen": { "host": "127.0.0.1", "port": 17890 },
+  "nodeIdentityCredentialRef": "node-identity",
+  "quietHours": { "start": "23:00", "end": "08:00" },
+  "energyMode": "Balanced",
+  "deployment": { "reservePercent": 0.2, "energyMode": "Balanced" },
+  "life": {
+    "maxProactivePerHour": 4,
+    "quietHours": { "start": "23:00", "end": "08:00" }
+  },
+  "providers": [],
+  "peers": []
+}
+```
+
+字段说明：
+- `listen.host`：默认 `127.0.0.1` 只允许本机访问；改成 `0.0.0.0` 可开放局域网/手机访问，但**非回环请求会强制鉴权**（见 3.6）。
+- `energyMode`：`Balanced` / `Performance` / `Battery Saver` / `Emergency Reserve` / `Offline Completion`。
+- `deployment.reservePercent`：电池最低保留电量比例（默认 `0.2` 即 20%）。
+- `quietHours` 与 `life.maxProactivePerHour`：Life 主动提醒静默时段与每小时主动次数上限。
+- `providers` / `peers`：Provider 配置列表与互信节点列表（推荐用 CLI `provider add` 或控制台维护，会自动同步到运行实例）。
+- **安全约束**：配置文件和 API 返回的配置视图中**只保存 `credentialRef`（凭据引用），绝不保存明文 API Key/密码**；写入配置时明文 `apiKey` 字段会被剥离并转入 Vault。
+
+### 3.2 外部 LLM Provider 配置（通用对话/推理）
+按照 ADR-0040，**PIG 不内置本地通用大模型**；对话、推理、总结全部通过 Provider Core 调用外部模型服务（云端 API，或你自己在局域网/其他机器部署的 OpenAI 兼容服务）。
+
+#### 方式 A：CLI 添加（推荐，密钥进 Vault）
+先设置环境变量（以 PowerShell 为例）：
+```powershell
+$env:MY_LLM_API_KEY = "你的真实API密钥"
+# 永久保存到用户环境变量可用：setx MY_LLM_API_KEY "你的真实API密钥"（重开终端生效）
+```
+然后添加 Provider：
+```bash
+# OpenAI 兼容云端服务（支持 /v1/chat/completions 与 SSE 流式）
+node apps/cli/dist/cli.js provider add --dir ./data \
+  --provider-id my-llm \
+  --type openai-compatible \
+  --base-url https://api.example.com/v1 \
+  --model your-model-id \
+  --deployment cloud \
+  --api-key-env MY_LLM_API_KEY
+
+# 查看已配置 Provider（不会打印明文 Key）
+node apps/cli/dist/cli.js provider list --dir ./data
+```
+
+参数说明（`apps/cli/src/cli.ts` 实测参数）：
+- `--provider-id`：自定义唯一 ID（重复添加同 ID 会更新）。
+- `--type`：`openai-compatible`（默认，兼容 OpenAI/vLLM/Ollama 兼容端点/各类网关）或 `anthropic`（Anthropic `/v1/messages` 适配）。
+- `--base-url`：服务基础地址（OpenAI 兼容通常以 `/v1` 结尾）。
+- `--model`：默认模型 ID（可多次指定或按配置扩展模型列表）。
+- `--deployment`：`cloud`（外部云）或 `lan`（局域网/自有受信端点）。**注意**：`deployment: 'lan'` 是允许处理 `owned_nodes_only` 数据的前提；普通 `cloud` Provider 默认不会收到会议/电子书等 `owned_nodes_only` 内容。
+- 密钥传入三选一：`--api-key-env <环境变量名>`（推荐）、`--api-key <明文>`（会立即写入 Vault，不落 JSON）或不传（无鉴权本地端点）。
+- 也可直接在 Web 控制台「模型 / Provider」界面添加。
+
+#### 局域网自建模型端点示例
+如果你在另一台电脑跑了 vLLM / Ollama / LM Studio 等 OpenAI 兼容服务：
+```bash
+node apps/cli/dist/cli.js provider add --dir ./data \
+  --provider-id home-vllm \
+  --type openai-compatible \
+  --base-url http://192.168.1.50:8000/v1 \
+  --model qwen-local \
+  --deployment lan
+```
+这样断外网但局域网仍通时，PIG 仍可把 LLM 请求路由到 `home-vllm`；若单机彻底离线且无任何模型端点，需要 LLM 的步骤会如实挂起为 `paused_checkpoint`，不会伪造回答或自动下载本地大模型。
+
+### 3.3 本地垂类小模型配置（ASR / Embedding）
+本地只允许垂域专用小模型（语音转写 ASR、向量嵌入 Embedding），OCR 仅有接口契约。**模型不会静默下载**，需手动拉取或本地导入：
+
+```bash
+# 方式 1：按内置模型目录拉取（存入 <dataDir>/models，带 SHA-256 校验与断点续传）
+node apps/cli/dist/cli.js model pull <modelKey> --dir ./data
+
+# 方式 2：从本地文件导入并指定 SHA-256 校验
+node apps/cli/dist/cli.js model pull asr-paraformer --dir ./data \
+  --file /path/to/model.int8.onnx --sha256 <sha256hex>
+```
+
+| 垂类能力 | 模型与文件 | 运行时与配置 |
+|---|---|---|
+| 语音识别 ASR | Paraformer 中文/中英模型：`model.int8.onnx` + `tokens.txt` | `sherpa-onnx-node` 在**独立子进程**懒加载并单例复用，供 `official.speech-suite` 插件调用 |
+| 文本向量 Embedding | `Xenova/bge-m3`（1024 维，`pooling:'cls', normalize:true`） | `embedding.backend` 设为 `'transformers'`（生产神经向量）或 `'hash-fallback'`（开发回退，模型 ID 明确标为 `pig-deterministic-hash-1024`，不冒充神经向量） |
+| OCR | **未装模型** | `units/ocr-contract` 只提供接口契约包，选型待议 |
+
+其他说明：
+- 国内网络拉取 HuggingFace 模型可设置镜像环境变量：`PIG_HF_ENDPOINT=https://hf-mirror.com`。
+- 垂类模型在哪台设备上执行**不写死**（ADR-0041）：它们注册为标准 Compute Unit，由 Calc Core 根据各 Node 是否安装模型、负载与能源约束选择本机或远端 Node 执行。
+
+### 3.4 Core 运行参数与能源模式配置
+- **Web 控制台**：打开 `http://127.0.0.1:17890/console` → 「Core 中心」，可查看各 Core 部署/内部结构拓扑，并对支持配置的 Core 实时修改参数。
+- **HTTP 接口**：`GET /v1/cores/config` 查看当前配置；`POST /v1/cores/config` 提交更新（持久化到 `<dataDir>/core-configs.json` 并应用到运行中的 Core 实例）。
+- **能源模式切换**：支持五种模式 `Balanced`（默认均衡）、`Performance`（性能优先）、`Battery Saver`（省电优先）、`Emergency Reserve`（应急保电）、`Offline Completion`（离线任务保障完成）。可通过 Core 配置接口或 `pig.config.json` 的 `energyMode` 指定默认值。
+
+### 3.5 官方插件配置
+仓库内置 6 个官方插件，在 Web 控制台「插件市场」或移动 PWA「插件」页安装/启用/配置，也可调用 `/v1/plugins/*` 接口：
+
+| 插件 ID | 功能 | 关键配置项与行为 |
+|---|---|---|
+| `official.speech-suite` | 语音输入、VAD 语音通话、文件/会议录音转写 | 需先安装 Paraformer 模型文件；摘要默认 `owned_nodes_only` |
+| `official.feishu` | 飞书自定义机器人 Webhook 卡片/文本 + 自建应用消息 | `webhookUrl`（可选 `webhookSecret`）或 `appId` + `appSecret`；可配 `baseUrl`（仅允许飞书官方域名白名单）；未配置时如实报 `PIG_PLUGIN_NOT_CONFIGURED` |
+| `official.email` | SMTP 发信 + IMAP 收信 | `smtpHost/smtpPort/username/password`、`imapHost/imapPort`；非回环强制 TLS/STARTTLS；secret 字段存 Vault。仅在显式开启本地夹具模式时使用目录下 `.eml` 文件并标 `local_fixture`，不冒充真实邮箱 |
+| `official.ics-calendar` | ICS 日历导入、订阅同步、导出 | 本地 `.ics` 文件路径或 HTTPS 订阅 URL（带 SSRF 防护）；同步到 Routine Core |
+| `official.rss-reader` | RSS/Atom 抓取与兴趣排序 | 订阅源 URL 列表与兴趣关键词；SSRF 与重定向防护 |
+| `official.web-clipper` | 网页正文剪藏到 Data Core + 可选摘要 | 目标 URL；正文写 Data Core 返回 `pig://` 引用；LLM 摘要受 DataFlow 门控 |
+
+插件安全说明：
+- 插件脚本在**独立子进程**中执行，不能读取主进程内存或其他插件的凭据；`secret` 类型字段加密存 Vault，界面只回显掩码。
+- 外部/目录安装的第三方插件需要权限审批（`approvePending`）后才会从 `.pending` 切换到现役目录；插件声明的权限变化必须重新批准。
+
+### 3.6 局域网监听、节点互信与手机配对
+默认 `127.0.0.1` 只服务本机。若要让手机或另一台电脑访问：
+
+1. **后端以局域网模式启动**：
+   ```bash
+   node apps/cli/dist/cli.js start --dir ./data --host 0.0.0.0 --port 17890
+   ```
+   Windows 防火墙提示时**仅勾选“专用网络”**，不要对公共网络开放 17890。
+2. **非回环访问控制（自动生效）**：
+   - 非回环 `/v1/*` 请求必须携带 `Authorization: Bearer <设备token>` 或**互信节点的 Ed25519 请求签名**（绑定 `method + path + bodyHash + timestamp + nonce`）。
+   - 非回环访问 `/mcp` 和 `/a2a` **默认拒绝（401/403）**；只有请求带互信节点签名，或你在配置中显式设置 `allowRemoteExternalAdapters: true` 并提供管理级 token 才放行。
+   - 跨站 `Origin` 写请求与无 `application/json` 的 CSRF 简单请求会被拦截。
+3. **手机配对流程（SAS 双端核对）**：
+   - 在本机（回环）调用 `POST http://127.0.0.1:17890/v1/mobile/pair/start` 获取 `pairingId` 与 **6 位 SAS 验证码**（5 分钟有效）。
+   - 手机浏览器打开 `http://<电脑局域网IP>:17890/mobile/`，在配对界面输入该 SAS 码确认（对应 `POST /v1/mobile/pair/confirm`，请求体须带 `sasCode`）。
+   - 确认成功后服务端签发设备 `Bearer Token`（**明文只返回这一次**，本地只存 SHA-256 哈希），手机端自动保存在浏览器本地存储中。
+   - Token 带细粒度 **scope**（如 `chat`、`voice`、`memory:read`、`memory:write`、`approvals:read`、`approvals:write`、`scenarios:run`、`plugins:read`、`plugins:manage`、`cores:read` 等）；读取接口与写入/管理接口分别校验对应 scope，越权调用返回 403。
+   - 互信节点之间通过各自 `nodeId` + Ed25519 公钥与 SAS 用户确认后写入 `peers` 互信表，跨机调用能力与数据同步不依赖手机 token。
+4. **跨机数据同步地址**：在节点配置/对等节点（`peers`）中填写对方可达的 `http://<IP>:17890` 基础地址即可走签名同步通道；建议仅在可信局域网或 Tailscale 私网内开放。
+
+### 3.7 桌面小猪、Android 与 HarmonyOS 构建配置
+
+#### 桌面 Python 原生透明小猪（Windows）
+- 一键脚本（会自动检查/拉起本地后端并启动透明置顶宠物）：
+  - `start-pig-desktop.cmd`（完整桌面模式，内部调用 `scripts/windows/start-pig-desktop.ps1`）
+  - `start-transparent-pet.cmd`（纯透明宠物模式）
+- 如本机有多个 Python，可设置环境变量 `PIG_PYTHON` 指定带 `Pillow`/`numpy` 的解释器路径。
+- 宠物会轮询后端 `/v1/pet/activity`、`/v1/pet/orchestrator-events`、`/v1/display/inbox` 展示真实运行状态、审批角标与气泡。
+
+#### Android 原生壳（Kotlin）
+详细步骤与未合并补丁清单见 [platforms/android/README.md](./platforms/android/README.md)。要点：
+1. 在 `platforms/android/local.properties`（已被 `.gitignore` 忽略，**不要提交**）写入本机 SDK 路径：
+   ```properties
+   sdk.dir=D:/Code/Android/Sdk
+   ```
+   或设置环境变量 `ANDROID_HOME`、`JAVA_HOME`（JDK 21）、`GRADLE_USER_HOME`。
+2. 使用 Gradle 编译 Debug 包：
+   ```bash
+   cd platforms/android
+   ./gradlew assembleDebug
+   ```
+   产物在 `platforms/android/app/build/outputs/apk/debug/app-debug.apk`（本项目不发布预编译 Release APK）。
+3. **Termux 执行环境准备**：在 Android 设备安装 **F-Droid 版 Termux 与 Termux:API**（必须同签名源），参考 `scripts/termux/setup-termux.sh` 准备 Node.js 与运行目录。原生壳与 Termux 的协同细节及当前限制见第 7 节。
+
+#### HarmonyOS 客户端（ArkTS）
+- 需要安装 DevEco Studio 与 HarmonyOS SDK（API 24）。
+- 可用脚本构建未签名 HAP 包：
+  ```bash
+  node scripts/build-harmony-hap.mjs
+  ```
+- 未签名 HAP 不能直接安装到真机；真机调试需在 DevEco Studio 中配置你自己的签名证书（`.p12`/`.p7b` 已在 `.gitignore` 忽略，切勿提交）。
+
+---
+
+## 4. 已完成（经代码与测试验证）
+
+以下能力均有实际代码实现并通过了最近一次全量测试与集成验证（具体数字以 `docs/impl/verification-report.json` 为准）：
+
+1. **统一契约与运行时底座**：28 个 workspace 包全量 TypeScript 编译与 typecheck 通过；基于 `node:sqlite` 的真实文件数据库（WAL + SAVEPOINT 事务）与 `contract` Zod 校验；Ed25519 节点身份与请求签名。
+2. **权限与安全（本轮重点整改项）**：
+   - Cedar WASM 策略内核（`forbid` 优先、隐式拒绝）+ 8 维 Grant 与配额账本 + Ed25519 `ExecutionPermit`（参数哈希绑定、Once 原子核销防重放、跨机签发票验签）；
+   - Vault 信封加密（Windows 真实 DPAPI 保护主密钥、凭据目标域名固定防外泄、秘密回显剥离）；
+   - 非回环 `/mcp`、`/a2a` 强制鉴权，节点签名与手机 Bearer 双轨分流（互信节点跨机调用不再被手机 token 门误拦）；CSRF/Origin 防护与细粒度设备 scope；
+   - `read_only` 不再绕过 Policy 与急停；急停拦截代码执行并广播吊销与任务取消；外部工具污点（`paramsContainUntrusted`）触发非只读操作强制审批。
+3. **插件与 Connector 沙箱**：插件脚本、能力与模型入口全部在**独立子进程**执行，主进程不直接 `import` 插件代码；通过白名单 RPC `ctx` 代理服务，跨插件/外部 Vault 秘密读取返回 `PIG_FORBIDDEN`；权限差集审批（未批准不切换现役目录）、版本保留与回滚、属主能力注销保护。非白名单 Connector 强制走 `Tier-P` 子进程宿主与 Host 白名单网络代理。
+4. **Data Core**：`objectId/versionId` 分离、256 桶 Merkle 与签名 Manifest、`epoch` 单写者防脑裂与 pending 重放、Meta-first 同步与 blob SHA-256 校验、Placement/Pin/GC 保护、ACL 只收紧不放大并绑定已认证身份、三路合并与 `conflicted` 不喂普通检索。
+5. **Memory 与 Context**：`memory_items + memory_ops` 权威、1:1 图谱与 `pending_edges` 诚实降级、来源信任防伪造（非用户自报 `user_stated` 降级 provisional）、五护栏与因果墓碑合并；Context 7 槽预算、真实 `policyGate` 与 DataFlow 门控（`owned_nodes_only`）、redact 各层只输出脱敏文本、不可变 Snapshot。
+6. **Calc / Energy / 离线与工作流**：PowerSnapshot 缺失标 `unknown`、保守区间估算与账本预留、六层优先级与 L2 LLM 排序真实注入、OfflinePreflight 9 项检查与 ADR-0038 Task 票；Workflow 持久状态机、租约续约 fencing、检查点 Pin、外部副作用超时/丢失标 `uncertain` 并暂停等待人工核对（绝不盲重发）；跨机 `compute.code.exec` 真实执行与超时树杀。
+7. **插件生态与场景桥接**：6 个官方插件（speech-suite、feishu、email、ics-calendar、rss-reader、web-clipper）真实协议实现与安全修正；15 个场景在 `/console` 场景 Studio 与 CLI 可统一调度，诚实区分 `autonomous_full` 与替代/夹具模式。
+8. **多端与桌宠**：Web 控制台（Core 拓扑/内部视图/实时配置、插件市场）、移动/平板 PWA（quad3 壳、语音输入与通话、SAS 配对）、Windows 桌面四足/分层小猪与 3D 查看器；Android Debug APK 可真实 Gradle 编译，HarmonyOS 未签名 HAP 可脚本编译。
+9. **最近一次全量官方验收**：`verify-all.mjs` 结果 `ok: true`（build 0、typecheck 0、Vitest **647 通过 / 0 失败 / 1 跳过**、CLI 冒烟 0）。该结果是特定提交点的快照，后续改动请以重新运行 `node scripts/verify-all.mjs` 的结果为准。
+
+---
+
+## 5. 尚未完成
+
+以下功能**尚未实现或未达到计划书完整标准**，使用时请勿当成已完成能力：
+
+1. **ADR-0013 完整浏览器三级登录态宿主**：尚未实现 MV3 浏览器扩展“选 tab 绑定共享会话” + Playwright 持久独立 Profile 双通道完整宿主。场景 4（ChatGPT 网页版物理讨论）当前在无已绑定浏览器会话时会明确降级为普通 LLM 并标注“非 full 替代”。
+2. **外部平台专用 Connector 与账号参数**：
+   - 校内树洞、教务课表系统、PKUKnow、学校作业平台的专用登录与接口适配（对应 `U-01`~`U-04`）未预置真实站点参数，需用户填写地址/导出文件或使用通用接口；
+   - 机械猪实体硬件 BLE/串口协议（`U-05`）未定义，当前 Pet 主要为软件桌宠与通用 `PetAdapter` 接口；
+   - Android 微信 `NotificationListenerService` 原生通知监听桥尚未接通（场景 9 目前只能处理手动/接口送入的通知文本，不能直接读取手机微信通知栏）。
+3. **Android 原生壳深层集成**：
+   - 当前 Kotlin 壳以 WebView + 悬浮窗 + 保活服务框架为主，尚未完成把完整 Node Runtime 内嵌进 APK 并在应用内直接拉起；
+   - Termux 跨 UID 外部监管与 Node 子进程直接拉起未达到 ADR-0010 的完整无缝自启形态（详见 `platforms/android/README.md`）；
+   - NPU/GPU 硬件加速未做真机实测适配，不声明加速器可用。
+4. **WASM Tier-W 插件沙箱与官方 SDK 对齐**：插件/Connector 当前生产隔离为子进程（Tier-P）+ 内置白名单（Tier-N），Tier-W WASM 沙箱未接入执行链（显式拒绝未就绪声明）；MCP/A2A/AG-UI 适配器目前为自研协议桥（A2A wire 为 v0.3 风格、MCP 已落地 stdio 客户端），尚未全面切换为锁定的官方 SDK 完整实现（MCP Streamable HTTP + OAuth 2.1 客户端、A2A 最新规范对齐）。
+5. **分布式协调与流式传输深水区**：
+   - 跨分区独立的 `Lease Authority` 服务实例未单独部署；
+   - DataCore 跨机同步 blob 仍走 HTTP JSON base64，未实现流式 `.part` 分块落盘续传；
+   - 跨机 SSE `/v1/stream/:taskId` 在 `resumeTask` 切换 `attemptId` 后，旧在线订阅连接需客户端重连才能收到新 attempt 流。
+6. **Provider 商业账本与多目标智能成本**：Token 本地计数已有，但各云厂商订阅额度/实时单价/账单配额账本与按价格多目标自动排序未接入，不伪造美元成本估算。
+7. **HarmonyOS 真机验证与上架签名**：当前 HAP 仅未签名编译通过，未在真机或模拟器完成端到端运行验证，也未配置发布签名。
+8. **工程规范补充项**：ESLint `no-restricted-imports` 自动检查配置文件（ADR-0044 要求）尚未补齐（当前代码已人工核查符合无深路径 import 规则）；macOS Keychain / Linux Secret Service 原生 Vault 桥未实现（非 Windows 平台目前用 passphrase 或 file_key）。
+
+---
+
+## 6. 后续规划（Roadmap）
+
+按优先级与依赖关系分三档推进（对应 `PLAN.md` 第十五部分 Phase 5~8 的剩余工作）：
+
+### P0 — 安全闭环与隐私红线补强（优先）
+- 完成 ADR-0013 浏览器扩展宿主（用户显式选择绑定 tab、域名白名单、Cookie/会话只在本地浏览器内使用，或独立 Profile 加密存储）。
+- 接入 OS 级子进程资源与权限硬隔离（Windows Job Object 限额、低权限用户/AppContainer 或 Linux cgroup/seccomp 选项），把当前“进程隔离 + RPC 白名单”升级为 OS 强制边界。
+- 完成能力令牌跨跳单调衰减链（子 ⊆ 父密码学证明）与跨机撤销列表实时 gossip 补齐。
+- 落地 ESLint `no-restricted-imports` 与 CI 静态依赖边界门禁，消除 ADR 审计中的 2 个已知启发式 WARN。
+
+### P1 — 场景真实闭环与多端原生能力
+- 提供 `U-01`~`U-04` 外部参数后实现树洞、课表、讲座、作业平台与真实邮箱 OAuth/IMAP 的专用 Connector 与端到端验收；明确 `U-06` 隐私偏好开关界面。
+- Android 原生补齐：在用户确认的 `MainActivity` 版本中接入前台保活服务自启、WebView 文件选择（`WebChromeClient.onShowFileChooser`）与麦克风运行时权限；实现 `NotificationListenerService` 通知监听桥与 Termux 受控拉起。
+- HarmonyOS 在 DevEco 模拟器/真机完成签名安装、SAS 配对、聊天/语音/审批闭环测试。
+- 实现 DataCore blob 流式分块同步与断点续传、SSE 跨 `attemptId` 无缝续流、MCP Streamable HTTP + OAuth 2.1 官方 SDK 接入。
+
+### P2 — 生态开放、能源精算与自我演进常态化
+- 建设 Tier-W WASM 能力沙箱（Host Function 白名单代理）后再开放不可信第三方插件市场；完善 `.pigpkg` SBOM 与社区 Registry 信任链。
+- 接入系统原生电源事件推送（充电/拔电/休眠唤醒），完善运行期五步能源自治阶梯（迁移→倒计时提醒接电源→弹性降载→顺延→暂停）；支持按日程/场景自动切换能源模式。
+- 接入 Provider 真实价格/配额目录与多目标成本优化；跨分区独立 Lease Authority 与在线实例高可用协调。
+- Evolution 在严格 shadow 与权限不变前提下扩展对 Workflow/Skill/Unit 提案的自动化测试与热更新覆盖。
+
+---
+
+## 7. 当前存在的问题（诚实清单）
+
+以下问题在当前代码库中**仍然存在**，请在部署和依赖相关功能前知悉：
+
+1. **场景 4 不能自动操作你已登录的 ChatGPT 网页版**：因 ADR-0013 完整浏览器宿主未建，未配置外部模型 Provider 时该场景只能给出替代性文本回答（状态已如实标 `substitute`/非 `full`，不再伪装成功）。
+2. **15 个场景中多数校园/社交/硬件场景仍是“桥接就绪 + 外部参数待填”**：没有真实树洞/教务/PKUKnow/作业平台账号与接口参数、没有 Android 通知监听原生桥时，对应场景返回 `mock_fixture` 或明确缺失项说明，不能算真实场景已验收。
+3. **你本地正在使用的 Android 源码有未提交改动，且原生 WebView 体验不完整**：当前版本 `MainActivity.kt` 未启动 `PigKeepAliveService` 保活自启，WebView 缺少 `WebChromeClient` 文件选择器与 `onPermissionRequest` 麦克风授权处理——**这只影响 APK 内嵌 WebView**（表现为 APK 内无法弹出选文件/麦克风授权框、退后台容易被系统回收），用手机浏览器直接访问 `http://<电脑IP>:17890/mobile/` 不受此限制。
+4. **Workflow 步骤调度仍为串行 `await`**：状态机支持声明依赖关系，但同一层无依赖步骤尚未并发并行执行（吞吐受限）；Agent 子委派 `delegate` 也是父循环同步等待子 Agent 完成，尚无并行子 Agent 池。
+5. **沙箱隔离强度的边界**：Tier-P 插件与 Unit 子进程目前主要依赖“独立进程 + 干净环境变量 + 白名单 RPC 代理”，未默认施加 Windows 低完整性级别/AppContainer 或 Linux seccomp/namespace 强内核隔离；恶意原生代码若被直接编译进白名单原生模块仍拥有宿主用户权限。`node:vm` 已禁用。
+6. **跨机同步与大数据传输效率有限**：DataCore blob 通过 JSON base64 传输，大文件（数百 MB 视频/备份）跨机同步内存占用高、速度慢；`data-core` 256 桶全量清单在超大规模对象数下的增量同步效率仍可继续优化。
+7. **租约与状态一致性仍存在人工兜底环节**：外部邮件/消息等不支持幂等键的平台在网络闪断时可能已发出但客户端未收到确认——PIG 选择保守标 `uncertain` 并暂停，需要人工到发件箱核实后点“已发出/重试”（这是防重复发送的设计取舍，不是自动无感恢复）。跨机多分区同时写入非记忆类复杂结构仍依赖冲突人工裁决。
+8. **模型与离线体验限制**：
+   - 普通外部云模型在默认 `owned_nodes_only` 策略下收不到会议录音转写、微信摘要和个人电子书原文；若你希望用云端大模型总结会议，必须显式调整 DataFlow/策略（存在隐私外发风险，需自行权衡）。纯离线且无局域网模型端点时，LLM 步骤只会挂起等待恢复。
+   - Embedding 在未安装/未拉取 bge-m3 或使用 `hash-fallback` 时，语义检索退化为确定性哈希向量（效果远不如神经向量，且会明确标注 `pig-deterministic-hash-1024`）；ASR 识别质量受 Paraformer 模型文件与录音采样质量影响。
+9. **能耗估算为近似值**：PC 与 Android 缺乏统一精确到进程的瞬时功率计，`PowerSnapshot` 的功率/剩余时间部分是趋势估算（已标 `estimated`），长时间高负载或电池老化下保守预留 `E_cons` 可能偏保守或需 EWMA 积累校准；系统休眠时 JS 定时器不可靠，唤醒后补跑依赖恢复扫描。
+10. **HarmonyOS 与桌面运行环境限制**：HarmonyOS HAP 未签名、未真机跑通；桌面 Python 宠物依赖 Windows 透明分层窗口与 Pillow/NumPy，在部分高 DPI 多显示器缩放或远程桌面会话下可能出现坐标偏移或帧率下降。
+11. **线上运行进程不会自动热加载新代码**：如果你是从旧版本升级或刚拉取代码，已在后台运行的 `node apps/cli/dist/cli.js start` 进程内存中仍是旧逻辑，**必须重启后端进程**才能加载新构建的 `dist`。
+12. **ADR 静态审计存在 2 个非阻断 WARN**：`scripts/audit-adr.mjs` 当前为 `0 FAIL / 6 PASS / 2 WARN`（命中前端打包文案中的敏感字样和日志变量名 `${f.key}` 的启发式误报），按诚实原则保留未硬凑全 PASS。
+
+---
+
+## 8. 测试验证与安全使用须知
+
+### 8.1 测试验证
+- 全量测试会启动多个临时 Runtime 实例、子进程沙箱和监听随机端口的 HTTP 服务器。若并行跑多个重型构建/测试任务导致端口或 CPU 争抢，请串行运行 `node scripts/verify-all.mjs`。
+- 最近一次权威验收报告位于 `docs/impl/verification-report.json`；`scripts/verify-all.mjs` 每次运行会在本地生成 `docs/impl/last-vitest-output.txt`（该日志含本机临时路径与用户名，已被 `.gitignore` 忽略，不会提交）。
+
+### 8.2 安全使用须知（部署前必读）
+- **不要提交或分享你的数据目录**：`data/`、`.pig-data/`、`logs/`、`.env*`、`*.key`、`*.pem`、`*.p12`、`*.keystore`、`local.properties` 均已在 `.gitignore` 中排除。运行后的 `data/vault` 存有你加密后的 API Key 与节点私钥，分享备份前务必排除。
+- **不要把后端直接暴露到公网**：`--host 0.0.0.0` 只建议在可信家庭/校园专用网段或 Tailscale 私网使用。虽然非回环接口有强制鉴权，但当前开发态 L2 跨机链路默认可在应用层签名保护下走 HTTP（未默认强制 TLS 证书 pinning），对公网暴露应自行在前面套 HTTPS 反向代理或仅走 Tailscale。
+- **妥善保管设备 Token 与 SAS**：SAS 码 5 分钟内有效，只在确认是你自己的设备时输入；手机遗失后可在本机撤销对应移动设备 Token。
+- **插件来源**：只安装你信任来源的插件；安装第三方插件时仔细核对申请的权限（网络访问、数据读写、凭据引用）与目标域名。
+
+---
+
+## 9. 隐私与开源清理说明
+
+本仓库在转为公开前执行了全量隐私审查与 Git 历史重写，措施包括：
+- **从历史彻底清除**：所有包含桌面聊天侧栏（个人会话标题与用户名）、本地用户路径，以及拍到桌面微信联系人昵称、群名和聊天内容的全屏实拍/圈选截图，连同包含本机绝对路径的运行日志，从当前树和**全部历史提交**中移除（不只删除最新版本文件）。
+- **文本与源码脱敏**：将历史文档、验证 JSON 与 Kotlin 源码中的个人 Tailscale 私网 IP、局域网 IP、手机 ADB 序列号和 Windows 用户名统一替换为 RFC 5737 文档保留地址或示例占位符。
+- **旧 Release 与远端缓存清理**：原私有仓库中的测试 Release（其 APK 内嵌了个人 Tailscale IP）与旧标签已随远端仓库重建一并删除；开源仓库不包含任何 Release 二进制资产，不包含 `.env`、Vault 密钥文件或本地 `data/` 数据。
+- **凭据核验结论**：历史与当前代码中所有形似 `sk-...` 的字符串经逐条核查均为单元测试中的虚构测试值（如 `sk-live-super-secret-123456`），**未发现真实 API Key、GitHub Token 或私钥泄露**。
+
+---
+
+## 10. 许可证
+
+**当前未指定开源许可证（默认保留所有权利，All Rights Reserved）。**
+
+仓库公开仅用于源码查看与学术交流；在未添加明确 LICENSE 文件前，他人复制、修改、再分发或用于商业用途需先征得作者许可。后续计划补充正式开源许可证（候选：MIT 或 Apache-2.0，待作者最终确认后添加到根目录 `LICENSE`）。
