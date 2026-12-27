@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { z } from 'zod';
 import { PigException, toPigException } from '@pig/contract';
 import type { ComputeUnitSpec } from '@pig/contract';
@@ -16,6 +16,12 @@ export const CodeExecInputSchema = z
     maxOutputBytes: z.number().int().positive().default(65_536),
     env: z.record(z.string(), z.string()).optional(),
     allowedEnvKeys: z.array(z.string()).optional(),
+    /** Default true: only whitelist OS env + allowedEnvKeys + explicit env. */
+    cleanEnv: z.boolean().optional(),
+    /** Explicit dangerous opt-in required before cleanEnv:false can inherit full host env. */
+    allowUnsafeFullEnv: z.boolean().optional(),
+    /** When false, timeouts/cancellations flag uncertainOutcome for caller-side at-most-once handling. */
+    idempotent: z.boolean().optional(),
     keepSandbox: z.boolean().optional(),
   })
   .refine((v) => (v.code !== undefined) !== (v.scriptPath !== undefined), {
@@ -28,6 +34,7 @@ export interface UnitRunContext {
   signal?: AbortSignal;
   modelDir?: string;
   opId?: string;
+  idempotent?: boolean;
   [key: string]: unknown;
 }
 
@@ -47,6 +54,8 @@ export interface CodeExecOutput {
   sandboxDir: string;
   language: 'node' | 'python';
   errorCode?: string;
+  /** True when a non-idempotent run was interrupted by timeout/cancel and external side effects are uncertain. */
+  uncertainOutcome?: boolean;
 }
 
 const ENV_WHITELIST_KEYS = ['PATH', 'SystemRoot', 'TEMP', 'TMP', 'LANG', 'USERPROFILE'] as const;
@@ -63,7 +72,15 @@ function readHostEnvCaseInsensitive(key: string): string | undefined {
   return undefined;
 }
 
-export function buildCleanEnv(input: Pick<CodeExecInput, 'env' | 'allowedEnvKeys'>): Record<string, string> {
+export function buildCleanEnv(input: Pick<CodeExecInput, 'env' | 'allowedEnvKeys' | 'cleanEnv' | 'allowUnsafeFullEnv'>): Record<string, string> {
+  // cleanEnv:false alone is not enough to leak host secrets; it requires explicit allowUnsafeFullEnv:true.
+  if (input.cleanEnv === false && input.allowUnsafeFullEnv === true) {
+    const out: Record<string, string> = { ...process.env } as Record<string, string>;
+    for (const [key, val] of Object.entries(input.env ?? {})) {
+      if (typeof val === 'string') out[key] = val;
+    }
+    return out;
+  }
   const out: Record<string, string> = {};
   for (const key of ENV_WHITELIST_KEYS) {
     const val = readHostEnvCaseInsensitive(key);
@@ -115,6 +132,9 @@ function runSpawnAttempt(
         env: opts.env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        // POSIX: own process group so grandchildren can be killed via negative pgid without touching parent group.
+        // Windows: keep default detached:false and use taskkill /T /F for tree termination.
+        detached: process.platform !== 'win32',
       });
     } catch (err) {
       resolve({
@@ -143,7 +163,39 @@ function runSpawnAttempt(
     let settled = false;
     let spawnError: { code?: string; message?: string } | null = null;
 
+    let killRequested = false;
     const killChild = () => {
+      const pid = child.pid;
+      if (process.platform === 'win32') {
+        if (pid && pid > 0) {
+          try {
+            const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+            const taskkillPath = path.join(systemRoot, 'System32', 'taskkill.exe');
+            const taskkillExe = fs.existsSync(taskkillPath) ? taskkillPath : 'taskkill';
+            spawnSync(taskkillExe, ['/PID', String(pid), '/T', '/F'], {
+              shell: false,
+              stdio: 'ignore',
+              windowsHide: true,
+              timeout: 5000,
+            });
+          } catch {
+            // fall back to direct child kill below
+          }
+        }
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore kill race
+        }
+        return;
+      }
+      if (pid && pid > 0 && pid !== process.pid) {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // group may already be gone; fall back to direct kill
+        }
+      }
       try {
         child.kill('SIGKILL');
       } catch {
@@ -151,19 +203,26 @@ function runSpawnAttempt(
       }
     };
 
+    const ensureTreeKilled = () => {
+      if (killRequested) return;
+      killRequested = true;
+      killChild();
+    };
+
     const timer = setTimeout(() => {
       timedOut = true;
-      killChild();
+      ensureTreeKilled();
     }, opts.timeoutMs);
     timer.unref();
 
     const onAbort = () => {
       cancelled = true;
-      killChild();
+      ensureTreeKilled();
     };
     if (opts.signal) {
       if (opts.signal.aborted) {
         cancelled = true;
+        ensureTreeKilled();
       } else {
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
@@ -203,11 +262,12 @@ function runSpawnAttempt(
       clearTimeout(timer);
       opts.signal?.removeEventListener('abort', onAbort);
       const result: SpawnAttemptResult = {
-        exitCode: code,
-        signal: sig,
+        // Keep timeout/cancel contract deterministic across OS kill mechanisms (taskkill vs SIGKILL).
+        exitCode: timedOut || cancelled ? null : code,
+        signal: timedOut || cancelled ? (sig ?? 'SIGKILL') : sig,
         stdout: Buffer.concat(outChunks).toString('utf8'),
         stderr: Buffer.concat(errChunks).toString('utf8'),
-        timedOut: timedOut || cancelled,
+        timedOut,
         cancelled,
         truncated: stdoutTruncated || stderrTruncated,
         stdoutTruncated,
@@ -336,8 +396,10 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         });
       }
 
+      const nonIdempotent = parsed.idempotent === false || ctx?.idempotent === false;
+      const uncertainOutcome = nonIdempotent && (attempt.timedOut || attempt.cancelled);
       return finishOutput({
-        ok: attempt.exitCode === 0 && !attempt.timedOut && attempt.exitCode !== null,
+        ok: attempt.exitCode === 0 && !attempt.timedOut && !attempt.cancelled && attempt.exitCode !== null,
         exitCode: attempt.exitCode,
         signal: attempt.signal,
         stdout: attempt.stdout,
@@ -347,6 +409,7 @@ export class CodeExecUnit implements ComputeUnitSpec<CodeExecInput, CodeExecOutp
         truncated: attempt.truncated,
         stdoutTruncated: attempt.stdoutTruncated,
         stderrTruncated: attempt.stderrTruncated,
+        ...(uncertainOutcome ? { uncertainOutcome: true } : {}),
       });
     } catch (err) {
       if (err instanceof PigException) throw err;
