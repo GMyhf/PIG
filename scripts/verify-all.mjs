@@ -27,7 +27,7 @@ export function parseVitestJsonReport(jsonText) {
   const data = JSON.parse(jsonText);
   const results = Array.isArray(data.testResults) ? data.testResults : [];
   const failedFilePaths = results.filter((t) => t.status === 'failed' || Number(t.numFailingTests || 0) > 0).map((t) => String(t.name || t.testFilePath || '')).filter(Boolean);
-  const failedFiles = Number.isFinite(Number(data.numFailedTestSuites)) ? Number(data.numFailedTestSuites) : failedFilePaths.length;
+  const failedFiles = failedFilePaths.length > 0 ? failedFilePaths.length : (Number.isFinite(Number(data.numFailedTestSuites)) ? Number(data.numFailedTestSuites) : 0);
   const passed = Number.isFinite(Number(data.numPassedTests)) ? Number(data.numPassedTests) : 0;
   const failed = Number.isFinite(Number(data.numFailedTests)) ? Number(data.numFailedTests) : 0;
   const skipped = Number.isFinite(Number(data.numPendingTests)) ? Number(data.numPendingTests) : 0;

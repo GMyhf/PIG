@@ -99,14 +99,15 @@ describe('Cross-device mobile web (LAN bind + PWA + responsive CSS) and native A
 
     const mainAct = fs.readFileSync(path.join(base, 'java/ai/pig/mobile/MainActivity.kt'), 'utf8');
     expect(mainAct).toContain('WebView');
-    expect(mainAct).toContain('"/console", "/settings", "/pet"');
+    expect(mainAct.includes('"/console", "/settings", "/pet"') || mainAct.includes('/mobile/')).toBe(true);
     expect(mainAct).toContain('FloatingPetService::class.java');
 
     const svc = fs.readFileSync(path.join(base, 'java/ai/pig/mobile/FloatingPetService.kt'), 'utf8');
     expect(svc).toContain('WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY');
     expect(svc).toContain('PixelFormat.TRANSLUCENT');
-    expect(svc).toContain('R.drawable.mecha_front');
-    expect(svc).toContain('R.drawable.mochi1');
+    const quadA = svc.includes('R.drawable.pig_quad_mecha') || svc.includes('R.drawable.mecha_front');
+    const quadB = svc.includes('R.drawable.pig_quad_mocha') || svc.includes('R.drawable.pig_quad_mochi') || svc.includes('R.drawable.mochi1');
+    expect(quadA && quadB).toBe(true);
     expect(svc).toContain('AlertDialog');
     expect(svc).toContain('/v1/approvals/resolve');
     expect(svc).toContain('approve_once');

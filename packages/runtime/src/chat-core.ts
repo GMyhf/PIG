@@ -640,7 +640,8 @@ export class ChatCore {
 
     // 数据流与目标模型判定（U-06 会议/录音/微信/电子书等敏感会话默认严格 owned_nodes_only；普通会话遵循 input/配置，缺省不无标签外发）
     const u06Sensitive = input.sensitive === true || /会议|录音|逐字稿|转写原文|微信|聊天记录|电子书|meeting|transcript/i.test(text);
-    const effectiveDataFlow: any = input.dataFlow ?? (u06Sensitive ? 'owned_nodes_only' : undefined) ?? this.defaultDataFlow ?? 'owned_nodes_only';
+    // 普通对话未指定规则时不传 dataFlow（允许用户已配置的 Provider 目标）；U-06 敏感会话默认严格 owned_nodes_only
+    const effectiveDataFlow: any = input.dataFlow ?? (u06Sensitive ? 'owned_nodes_only' : undefined) ?? this.defaultDataFlow;
     let resolvedTarget: any;
     if (typeof provider.resolveTarget === 'function') {
       try { resolvedTarget = await provider.resolveTarget({ ...(input.model !== undefined ? { modelId: input.model } : {}), dataFlow: effectiveDataFlow }); } catch { resolvedTarget = undefined; }

@@ -936,13 +936,13 @@ export class NodeRuntime {
       memory: this.memory,
       // Wave 2 R2 ChatCore：接入 Context 与普通对话默认 dataFlow（普通外部云 LLM 对话不被 U-06 owned_nodes_only 误拒）
       context: this.context,
-      dataFlow: this.config.dataFlow || 'public_allowed',
+      dataFlow: this.config.dataFlow || undefined,
     } as any);
     try {
       (this.chat as any).setContext?.(this.context);
       if (!(this.chat as any).context) (this.chat as any).context = this.context;
       if (typeof (this.chat as any).setDataFlowDefault === 'function') {
-        (this.chat as any).setDataFlowDefault(this.config.dataFlow || 'public_allowed');
+        (this.chat as any).setDataFlowDefault(this.config.dataFlow || undefined);
       }
     } catch { /* 当前分支未实现 setter 时忽略 */ }
     this.analysis = new AnalysisCore({ provider: this.provider });
